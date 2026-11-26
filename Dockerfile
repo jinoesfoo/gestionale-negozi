@@ -36,6 +36,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # del container).
 ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
+# Keep-alive delle connessioni inattive, in millisecondi (01 FON-T07b, note del piano, «Keep-alive fra Caddy e l'app»):
+# Caddy le tiene aperte verso l'app per 2 minuti, Node le chiuderebbe dopo 5 secondi. Se Caddy riusa una connessione
+# proprio mentre Node la chiude, un POST (che Go non ripete) riceve un 502. Con 125 secondi chiude sempre prima Caddy.
+# Il server.js di Next.js in modalità standalone legge KEEP_ALIVE_TIMEOUT e lo passa a server.keepAliveTimeout.
+ENV KEEP_ALIVE_TIMEOUT=125000
 WORKDIR /app
 
 # server.js, package.json ("type": "module", vale anche per dist/), node_modules dell'app web e .next del server.

@@ -5,6 +5,9 @@ import { describe, expect, it } from 'vitest';
 // Il Dockerfile dell'immagine dell'app (01 §Contenuto dell'immagine dell'app e §Servizi Docker Compose, FON-T06),
 // letto come testo: le regole della specifica che si vedono nel file. La build vera e il contenuto dell'immagine si
 // provano con Docker nella lista di controllo docs/verifiche/fon-t06.md.
+// Il keep-alive (01 FON-T07b, note del piano, «Keep-alive fra Caddy e l'app»): Caddy tiene aperte le connessioni
+// inattive verso l'app per 2 minuti, Node le chiude dopo 5 secondi; con KEEP_ALIVE_TIMEOUT, che il server.js di Next.js
+// in modalità standalone passa a server.keepAliveTimeout, chiude sempre prima Caddy, e un POST non riceve un 502.
 
 const DOCKERFILE = fileURLToPath(new URL('../../../Dockerfile', import.meta.url));
 
@@ -63,5 +66,12 @@ describe('Dockerfile dell’immagine dell’app', () => {
 
   it('FON-006: il comando predefinito avvia il server standalone di Next.js (node server.js)', () => {
     expect(finalStage()).toContainEqual(expect.stringMatching(/^CMD\s+\[\s*"node"\s*,\s*"server\.js"\s*\]$/));
+  });
+
+  it('06§Caddy: la fase finale imposta KEEP_ALIVE_TIMEOUT=125000 (125 s, più dei 2 minuti di keep-alive di Caddy)', () => {
+    const values = finalStage()
+      .map((line) => /^ENV\s+KEEP_ALIVE_TIMEOUT[=\s]+"?([^"\s]*)"?$/.exec(line)?.[1])
+      .filter((value) => value !== undefined);
+    expect(values, 'una sola istruzione ENV KEEP_ALIVE_TIMEOUT nella fase finale').toEqual(['125000']);
   });
 });
