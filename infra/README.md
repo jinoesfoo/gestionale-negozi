@@ -2221,9 +2221,11 @@ Dopo il `read` incolla la chiave, copiata dalla sua voce del gestore di password
 
 I due id, quello della sandbox del server di test e quello della sandbox di produzione, devono essere diversi (D3): ogni server ha la sua sandbox.
 
-Id delle sandbox (D2, non sono segreti):
-- server di test: da annotare;
-- produzione: da annotare.
+Id delle sandbox (D2, non sono segreti), dell'account Stripe `foondaco`, create dall'utente il 27/11/2026 senza copiare le impostazioni dell'account reale:
+- server di test, sandbox `server-test`: `acct_1UgLV7PSPPQPeftn`;
+- produzione, sandbox `server-prod`: `acct_1UgLVXAEUZRXDGkz`.
+
+Le chiavi sono nelle voci `Stripe · server-test · sk_test` e `Stripe · server-prod · sk_test` del gestore di password. Le impostazioni del Dashboard delle due sandbox arrivano con BIL-T01, gli endpoint dei webhook con BIL-T02.
 
 #### 3. Chiavi di Brevo e «Authorised IPs» (D4, D5, E13, utente)
 
@@ -2255,8 +2257,8 @@ Le ultime due righe, come nel terminale delle chiavi di OPS-T03, fanno sì che n
 
 Ogni file si scrive in una copia `.nuovo`, che poi prende il posto del file vuoto con `mv`: così nessun programma legge mai un file a metà (`docs/due-postazioni.md`, «Variabili e valori dei server»). Tre modi di scrivere una riga:
 - **righe senza segreti**: un `printf` con il valore scritto nel comando. Dove il valore cambia fra i server ci sono due righe, «solo sul server di test» e «solo in produzione»: si lancia solo quella del server su cui sei;
-- **righe del punto 1**, già nella forma `NOME=valore`, dalla nota `app.env e worker.env · test` (in produzione `… · prod`): `read -rs L`, e un `printf` che scrive la riga incollata. Nella nota selezioni la riga intera, dal nome all'ultimo carattere (con un triplo clic sulla riga, oppure trascinando), la copi e la incolli. Con il doppio clic un valore base64 si taglierebbe a `+`, `/` o `=`;
-- **gli altri segreti**: `read -rs V`, e un `printf` che scrive la riga intera, con il nome e, negli indirizzi del database, le parti fisse attorno alla password. Le password vengono dalla nota `postgres.env · test` (in produzione `postgres.env · prod`), dalla riga che dice il commento: un doppio clic sui 64 caratteri dopo `: ` li seleziona tutti, come in OPS-T01a. Le chiavi S3, Stripe e Brevo vengono dalle loro voci, con il pulsante di copia del campo.
+- **righe del punto 1**, dalla nota `app.env e worker.env · test` (in produzione `… · prod`): `read -rs V`, e un `printf` che scrive il nome e il valore incollato. Va bene incollare la riga intera `NOME=valore` (triplo clic sulla riga) oppure il solo valore: `${V#NOME=}` toglie il nome, se c'è. Sul server di test (27/11/2026) il primo comando voleva la riga intera, l'utente aveva incollato i soli valori, e nel file mancavano i nomi. Un valore base64, che finisce con `=`, si seleziona trascinando dal primo carattere all'ultimo `=`, oppure con la riga intera: il doppio clic si fermerebbe a `+`, `/` o `=`;
+- **gli altri segreti**: `read -rs V`, e un `printf` che scrive la riga intera, con il nome e, negli indirizzi del database, le parti fisse attorno alla password. Le password vengono dalla nota `postgres.env · test` (in produzione `postgres.env · prod`), dalla riga che dice il commento, e le chiavi S3 dalla voce della chiave dei file. Per questi valori va bene la riga intera della nota, `Etichetta: valore` (triplo clic), perché `${V#*: }` toglie l'etichetta e i due punti, oppure il solo valore. Sul server di test (27/11/2026), con il doppio clic, la Secret key S3 risultava diversa nei tre file. Con la riga intera e `${V#*: }` è venuta uguale, di 40 caratteri. Le chiavi Stripe e Brevo vengono dalle loro voci, con il pulsante di copia del campo.
 
 Dopo ogni `read` il terminale aspetta: incolli (il valore non si vede) e premi Invio; se la riga incollata va a capo da sola, il `read` è già finito, e un Invio in più non fa nulla. Prima di copiare, guarda che nella nota sia selezionata una riga sola. Se ne incolli più di una, il `read` prende solo la prima, e le altre la shell le esegue come comandi: una riga `NOME=valore` passa in silenzio, altre danno un errore. Allora fermati, senza schermate: di' a Claude che hai incollato più righe, senza valori, e riscrivi la copia `.nuovo` dal primo `printf`, quello con `>`, che la ricomincia da capo. Con `set +o history` e `unset HISTFILE` quelle righe non restano nella cronologia. `ADMIN_ALERT_EMAIL` si scrive con `read -r E`, senza `-s`: l'indirizzo non è un segreto, quindi si vede mentre lo scrivi, come `ACME_EMAIL` in DOM-T02. Deve essere lo stesso nei tre file.
 
@@ -2265,24 +2267,26 @@ Dopo ogni `read` il terminale aspetta: incolli (il valore non si vede) e premi I
 ```bash
 printf 'NODE_ENV=production\nAPP_ENV=test\nPUBLIC_BASE_DOMAIN=foondaco.it\n' > /srv/app/env/app.env.nuovo        # solo sul server di test
 printf 'NODE_ENV=production\nAPP_ENV=prod\nPUBLIC_BASE_DOMAIN=foondaco.com\n' > /srv/app/env/app.env.nuovo       # solo in produzione
-read -rs V && printf 'DATABASE_URL=postgres://app_user:%s@postgres:5432/app\n' "$V" >> /srv/app/env/app.env.nuovo && unset V        # APP_USER_PASSWORD
-read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "$V" >> /srv/app/env/app.env.nuovo && unset V   # APP_JOBS_PASSWORD
-read -rs L && printf '%s\n' "$L" >> /srv/app/env/app.env.nuovo && unset L        # la riga BETTER_AUTH_SECRET=…
-read -rs L && printf '%s\n' "$L" >> /srv/app/env/app.env.nuovo && unset L        # la riga JOB_PAYLOAD_KEY=…
-read -rs L && printf '%s\n' "$L" >> /srv/app/env/app.env.nuovo && unset L        # la riga SHOP_SECRETS_KEY=…
+read -rs V && printf 'DATABASE_URL=postgres://app_user:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V        # APP_USER_PASSWORD
+read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V   # APP_JOBS_PASSWORD
+read -rs V && printf 'BETTER_AUTH_SECRET=%s\n' "${V#BETTER_AUTH_SECRET=}" >> /srv/app/env/app.env.nuovo && unset V        # BETTER_AUTH_SECRET, dalla nota del punto 1
+read -rs V && printf 'JOB_PAYLOAD_KEY=%s\n' "${V#JOB_PAYLOAD_KEY=}" >> /srv/app/env/app.env.nuovo && unset V        # JOB_PAYLOAD_KEY, dalla nota del punto 1
+read -rs V && printf 'SHOP_SECRETS_KEY=%s\n' "${V#SHOP_SECRETS_KEY=}" >> /srv/app/env/app.env.nuovo && unset V        # SHOP_SECRETS_KEY, dalla nota del punto 1
 read -rs V && printf 'STRIPE_SECRET_KEY=%s\n' "$V" >> /srv/app/env/app.env.nuovo && unset V          # la chiave sk_test_ della sandbox di questo server
 printf 'STRIPE_WEBHOOK_SECRET=placeholder-stripe-webhook\n' >> /srv/app/env/app.env.nuovo
 printf '%s\n' 'STRIPE_PORTAL_CONFIGURATION_ID="" # facoltativa' >> /srv/app/env/app.env.nuovo
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file-test\n' >> /srv/app/env/app.env.nuovo    # solo sul server di test
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file\n' >> /srv/app/env/app.env.nuovo         # solo in produzione
-read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "$V" >> /srv/app/env/app.env.nuovo && unset V           # Access key della chiave S3 dei file
-read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "$V" >> /srv/app/env/app.env.nuovo && unset V       # Secret key della stessa voce
-read -rs L && printf '%s\n' "$L" >> /srv/app/env/app.env.nuovo && unset L        # la riga EMAIL_WEBHOOK_TOKEN=…
+read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V           # Access key della chiave S3 dei file
+read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V       # Secret key della stessa voce
+read -rs V && printf 'EMAIL_WEBHOOK_TOKEN=%s\n' "${V#EMAIL_WEBHOOK_TOKEN=}" >> /srv/app/env/app.env.nuovo && unset V        # EMAIL_WEBHOOK_TOKEN, dalla nota del punto 1
 printf 'SENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/app.env.nuovo
-read -rs L && printf '%s\n' "$L" >> /srv/app/env/app.env.nuovo && unset L        # la riga HEALTH_TOKEN=…
+read -rs V && printf 'HEALTH_TOKEN=%s\n' "${V#HEALTH_TOKEN=}" >> /srv/app/env/app.env.nuovo && unset V        # HEALTH_TOKEN, dalla nota del punto 1
 read -r E && printf 'ADMIN_ALERT_EMAIL=%s\n' "$E" >> /srv/app/env/app.env.nuovo && unset E
 stat -c '%U %a %n' /srv/app/env/app.env.nuovo                     # deploy 600
 grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20: una riga per nome dell'esempio
+grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo | sort | uniq -c   # 20 nomi, ciascuno con 1 davanti: mostra solo i nomi
+grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo                   # 0: nessuna riga senza nome
 mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
 ```
 
@@ -2291,22 +2295,24 @@ mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
 ```bash
 printf 'NODE_ENV=production\nAPP_ENV=test\nPUBLIC_BASE_DOMAIN=foondaco.it\n' > /srv/app/env/worker.env.nuovo        # solo sul server di test
 printf 'NODE_ENV=production\nAPP_ENV=prod\nPUBLIC_BASE_DOMAIN=foondaco.com\n' > /srv/app/env/worker.env.nuovo       # solo in produzione
-read -rs V && printf 'DATABASE_URL=postgres://app_worker:%s@postgres:5432/app\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V    # APP_WORKER_PASSWORD
-read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V  # APP_JOBS_PASSWORD
-read -rs L && printf '%s\n' "$L" >> /srv/app/env/worker.env.nuovo && unset L        # la riga JOB_PAYLOAD_KEY=…
-read -rs L && printf '%s\n' "$L" >> /srv/app/env/worker.env.nuovo && unset L        # la riga SHOP_SECRETS_KEY=…
+read -rs V && printf 'DATABASE_URL=postgres://app_worker:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V    # APP_WORKER_PASSWORD
+read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V  # APP_JOBS_PASSWORD
+read -rs V && printf 'JOB_PAYLOAD_KEY=%s\n' "${V#JOB_PAYLOAD_KEY=}" >> /srv/app/env/worker.env.nuovo && unset V        # JOB_PAYLOAD_KEY, dalla nota del punto 1
+read -rs V && printf 'SHOP_SECRETS_KEY=%s\n' "${V#SHOP_SECRETS_KEY=}" >> /srv/app/env/worker.env.nuovo && unset V        # SHOP_SECRETS_KEY, dalla nota del punto 1
 read -rs V && printf 'STRIPE_SECRET_KEY=%s\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V          # la chiave sk_test_ della sandbox di questo server
 printf 'SDI_PROVIDER=placeholder-sdi\nSDI_API_KEY=placeholder-sdi-key\nSDI_API_URL=placeholder-sdi-url\n' >> /srv/app/env/worker.env.nuovo
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file-test\n' >> /srv/app/env/worker.env.nuovo    # solo sul server di test
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file\n' >> /srv/app/env/worker.env.nuovo         # solo in produzione
-read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V           # Access key della chiave S3 dei file
-read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V       # Secret key della stessa voce
+read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V           # Access key della chiave S3 dei file
+read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V       # Secret key della stessa voce
 read -rs V && printf 'EMAIL_API_KEY=%s\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V              # la chiave di Brevo di questo server (D4)
 printf 'EMAIL_FROM=noreply@foondaco.it\nEMAIL_PROVIDER=brevo\nSENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/worker.env.nuovo      # solo sul server di test
 printf 'EMAIL_FROM=noreply@foondaco.com\nEMAIL_PROVIDER=brevo\nSENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/worker.env.nuovo     # solo in produzione
 read -r E && printf 'ADMIN_ALERT_EMAIL=%s\n' "$E" >> /srv/app/env/worker.env.nuovo && unset E
 stat -c '%U %a %n' /srv/app/env/worker.env.nuovo                  # deploy 600
 grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env.nuovo      # 21: una riga per nome dell'esempio
+grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/worker.env.nuovo | sort | uniq -c   # 21 nomi, ciascuno con 1 davanti: mostra solo i nomi
+grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/worker.env.nuovo                   # 0: nessuna riga senza nome
 mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env
 ```
 
@@ -2315,23 +2321,25 @@ mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env
 ```bash
 printf 'NODE_ENV=production\nAPP_ENV=test\nPUBLIC_BASE_DOMAIN=foondaco.it\n' > /srv/app/env/migrate.env.nuovo        # solo sul server di test
 printf 'NODE_ENV=production\nAPP_ENV=prod\nPUBLIC_BASE_DOMAIN=foondaco.com\n' > /srv/app/env/migrate.env.nuovo       # solo in produzione
-read -rs V && printf 'DATABASE_OWNER_URL=postgres://app_owner:%s@postgres:5432/app\n' "$V" >> /srv/app/env/migrate.env.nuovo && unset V          # APP_OWNER_PASSWORD
-read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "$V" >> /srv/app/env/migrate.env.nuovo && unset V           # APP_JOBS_PASSWORD
-read -rs V && printf 'ISOLATION_APP_DATABASE_URL=postgres://app_user:%s@postgres:5432/app\n' "$V" >> /srv/app/env/migrate.env.nuovo && unset V  # APP_USER_PASSWORD
+read -rs V && printf 'DATABASE_OWNER_URL=postgres://app_owner:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V          # APP_OWNER_PASSWORD
+read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V           # APP_JOBS_PASSWORD
+read -rs V && printf 'ISOLATION_APP_DATABASE_URL=postgres://app_user:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V  # APP_USER_PASSWORD
 read -rs V && printf 'STRIPE_SECRET_KEY=%s\n' "$V" >> /srv/app/env/migrate.env.nuovo && unset V          # la chiave sk_test_ della sandbox di questo server
 printf '%s\n' 'STRIPE_TEST_CLOCK_SETUP="" # facoltativa' >> /srv/app/env/migrate.env.nuovo
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file-test\n' >> /srv/app/env/migrate.env.nuovo    # solo sul server di test
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file\n' >> /srv/app/env/migrate.env.nuovo         # solo in produzione
-read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "$V" >> /srv/app/env/migrate.env.nuovo && unset V           # Access key della chiave S3 dei file
-read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "$V" >> /srv/app/env/migrate.env.nuovo && unset V       # Secret key della stessa voce
+read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V           # Access key della chiave S3 dei file
+read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V       # Secret key della stessa voce
 read -r E && printf 'ADMIN_ALERT_EMAIL=%s\n' "$E" >> /srv/app/env/migrate.env.nuovo && unset E
 stat -c '%U %a %n' /srv/app/env/migrate.env.nuovo                 # deploy 600
 grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/migrate.env.nuovo     # 14: una riga per nome dell'esempio
+grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/migrate.env.nuovo | sort | uniq -c   # 14 nomi, ciascuno con 1 davanti: mostra solo i nomi
+grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/migrate.env.nuovo                   # 0: nessuna riga senza nome
 mv /srv/app/env/migrate.env.nuovo /srv/app/env/migrate.env
 exit
 ```
 
-L'utente detta a Claude le risposte di `stat` e del conteggio, poi «fatto»: una risposta per file (E8, E9, E10). Se un numero è diverso, la copia si riscrive dal primo `printf`, quello con `>`, che la ricomincia da capo; il `mv` solo dopo. Nessun valore in chat né in una schermata.
+L'utente detta a Claude le risposte dei quattro controlli, `stat`, il conteggio, l'elenco dei nomi (con quante volte compare ciascuno, mai un valore) e il conteggio delle righe senza nome, poi «fatto»: una risposta per file (E8, E9, E10). Se un numero è diverso, la copia si riscrive dal primo `printf`, quello con `>`, che la ricomincia da capo; il `mv` solo dopo. Nessun valore in chat né in una schermata.
 
 #### 5. Controllo dei tre file: `check-env-app.sh` (E11, Claude)
 
@@ -2444,7 +2452,7 @@ Su ciascun server, dopo i tre file. In Cloudflare, Email Routing della zona `foo
 Su ciascun server, per ultimo: nel gestore di password e nella copia sigillata (OPS-009) ci sono i valori nuovi dei tre file di quel server. Cioè la nota del punto 1 e la chiave di Brevo del punto 3, e in tutti e due un appunto su quali voci usano i tre file: la chiave `sk_test_` della sua sandbox, la chiave S3 dei file (`file-test` o `file-prod`), le password della nota `postgres.env · …` e l'indirizzo di `ADMIN_ALERT_EMAIL`. Rispondi a Claude «fatto», e Claude annota qui la data.
 
 Copia fuori linea di `app.env`, `worker.env` e `migrate.env`, nelle note `app.env e worker.env · test` e `app.env e worker.env · prod`, nelle voci delle chiavi e nella copia sigillata:
-- server di test: da annotare;
+- server di test: 27/11/2026;
 - produzione: da annotare.
 
 ### BIL-T01
@@ -2510,7 +2518,7 @@ Pubblicazioni del tag `bootstrap`:
 
 | Pubblicata | S (40 caratteri) | Digest |
 |---|---|---|
-| da annotare | — | — |
+| 26/11/2026 | `32effe7886f3f7f932b306f2b775a76b15d386ea` | `sha256:e806dd51885cac6afdb7faa72ecbade47c8b26f1075dbe26272c0949664ac294` |
 
 **Ripubblicazioni.** Il tag `bootstrap` si può ripubblicare solo dentro FON-T07b, prima dell'unione; dopo l'unione mai più, perché da FON-T08 i tag sono i commit. A ogni ripubblicazione S diventa il commit nuovo, con una riga nuova nella tabella: si rifanno le righe da B1 a B7 (B4 escluso: il tag c'è già) e, su ogni server già avviato:
 - E1, con un'esportazione nuova del commit nuovo, in una cartella nuova: la copia e il controllo con `rsync` partono sempre dall'esportazione, mai dalla cartella di lavoro, dove dopo B7 il README è già cambiato;
@@ -2591,7 +2599,15 @@ Con i comandi di «File di ambiente dei server», FON-T07b:
    ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -cE "ERROR|FATAL"'
    ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -cF "[riga nascosta dal filtro del token]"'
    ```
-   Attesi `1`, `0` e `0`. Con `0` il comando finisce con 1, perché `grep -c` senza righe finisce con 1: conta il numero stampato. Solo se un conteggio è diverso, l'utente legge le righe dal suo terminale, come `deploy` (`ssh -t test-admin sudo -iu deploy`, poi `/srv/app/dc logs --no-color postgres | grep -E "ERROR|FATAL"`), e dice a Claude di che errori si tratta, senza valori, senza copiare le righe e senza schermate:
+   Attesi `1`, `0` e `0`. Con `0` il comando finisce con 1, perché `grep -c` senza righe finisce con 1: conta il numero stampato.
+
+   Se il secondo conteggio è più di 0, Claude prima distingue le righe con altri conteggi, sempre sul server e senza leggerle. Le righe di errore di pgBackRest hanno la forma `ERROR: [055]: …`, con il codice fra parentesi quadre e senza la parola `archive-push`, mentre gli errori di PostgreSQL cominciano con `ERROR:` seguito da due spazi:
+   ```bash
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -E "ERROR|FATAL" | grep -cE "ERROR: \[[0-9]+\]"'
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -cF "archive command failed"'
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -E "ERROR|FATAL" | grep -vE "ERROR: \[[0-9]+\]" | grep -c .'
+   ```
+   Se i primi due numeri coincidono e il terzo è `0`, le righe di errore sono tutte tentativi di archiviare i WAL prima della stanza: è il caso ammesso, e si va avanti senza che l'utente legga il log. Sul server di test (27/11/2026) i numeri erano `12`, `12` e `0`. Altrimenti l'utente legge le righe dal suo terminale, come `deploy` (`ssh -t test-admin sudo -iu deploy`, poi `/srv/app/dc logs --no-color postgres | grep -E "ERROR|FATAL"`), e dice a Claude di che errori si tratta, senza valori, senza copiare le righe e senza schermate:
    - se sono solo errori dell'archiviazione dei WAL (righe di pgBackRest `archive-push` e `archive command failed`), possibili prima di E23 perché la stanza non c'è ancora, o righe `FATAL:  the database system is starting up` del controllo di salute nei primi istanti, si va avanti;
    - se è fallito `01-roles.sh` (per esempio `01-roles.sh: manca APP_USER_PASSWORD`, o un errore di `psql` sul modello dei ruoli), oppure il primo conteggio è `0`: «Se `01-roles.sh` fallisce», qui sotto;
    - con ogni altro errore ci si ferma.

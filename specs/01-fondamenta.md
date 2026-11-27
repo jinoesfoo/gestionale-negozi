@@ -223,7 +223,11 @@ Caricamento e validazione: in sviluppo `pnpm dev` legge `.env.app` (`DATABASE_UR
         - developers.brevo.com, pagine «OAuth scopes», «How it works», «IP security» e «Send a transactional email».
         - Per la risposta a `{}`: l'esito B1 di FON-T10 e la segnalazione sendinblue/APIv3-php-library#70 su GitHub (`{}` → 400 `missing_parameter`, «No input in body»).
         - Per le diciture del 401 sull'IP: wpmailsmtp.com.
-        - I livelli dei permessi delle chiavi (None, Read, Read/write, All: i riassunti non concordano) si conoscono solo dai riassunti della ricerca, perché il centro assistenza rifiuta le letture automatiche.
+        - I livelli dei permessi delle chiavi (None, Read, Read/write, All: i riassunti non concordano) si conoscono solo dai riassunti della ricerca, perché il centro assistenza rifiuta le letture automatiche. Esito in fase codice, dalla schermata dell'utente del 26/11/2026 della pagina «Generate new API Key»:
+          - accesso «Full» o «Restricted»;
+          - per «Transactional email» i livelli sono None, Read e All, e il riquadro di riepilogo dice che All permette di inviare («send emails»);
+          - altre risorse, per esempio «Transactional SMS», hanno anche Read/write;
+          - la chiave scade alla data scelta (un anno è la scelta proposta) e anche dopo 90 giorni senza uso.
       - **Ipotesi non documentata da Brevo: chiave, IP e permesso si controllano prima del corpo.**
         - Se fosse il contrario, ogni risposta sarebbe 400, e il controllo direbbe «riuscito» anche con l'IP non autorizzato.
         - La prova si fa una volta sul server di test, come dice la lista di controllo. Lo script si lancia prima che gli IP del server di test siano autorizzati, e deve dire che l'IP non è autorizzato. Solo dopo l'utente li aggiunge, e lo script deve dire «riuscito».
