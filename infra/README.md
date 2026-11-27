@@ -216,7 +216,7 @@ I pacchetti dell'host (`apt upgrade`, riavvii, e più avanti `rclone` e `k6`) li
 
 ## Firewall di Hostinger (FON-T07a)
 
-Secondo livello oltre a ufw (01 §Server). Lo imposta l'utente nel pannello di Hostinger, per **ciascuna** delle due VPS: VPS → Sicurezza → Firewall → nuova configurazione, associata alla VPS.
+Secondo livello oltre a ufw (01 §Server). Lo imposta l'utente nel pannello di Hostinger: VPS → Sicurezza → Firewall. Le due VPS usano la stessa configurazione, `gestionale-base`: dopo una modifica si sincronizzano tutte e due con «Sincronizza» (FON-T07b, righe D6 e D7).
 
 Regole in ingresso, nell'ordine:
 
@@ -225,9 +225,12 @@ Regole in ingresso, nell'ordine:
 | 1 | Accetta | TCP | 22 | qualsiasi |
 | 2 | Accetta | TCP | 80 | qualsiasi |
 | 3 | Accetta | TCP | 443 | qualsiasi |
-| 4 | Rifiuta | qualsiasi | qualsiasi | qualsiasi |
+| 4 | Accetta | ICMPv6 | qualsiasi | qualsiasi |
+| 5 | Rifiuta | qualsiasi | qualsiasi | qualsiasi |
 
 Niente UDP (HTTP/3 è disattivato). La prova delle porte dall'esterno (`nmap`, FON-T07b e collaudo C13) non distingue questo firewall da ufw: per questo l'utente legge le regole nel pannello e le detta a Claude, che le annota in `docs/verifiche/fon-t07a-esito.md`. A ogni modifica nel pannello si aggiorna questa tabella.
+
+Il 27/11/2026, in FON-T07b, l'utente ha aggiunto la regola 4, per la scoperta della MTU del percorso in IPv6 («Caddy e certificati», DOM-T02, «Firewall di Hostinger», «Rischio per le connessioni IPv6»). Lo stesso giorno ha tolto una regola «Accept · TCP · Any · Any», che accettava ogni porta TCP e non era fra le regole lette il 14/11/2026 (`docs/verifiche/fon-t07a-esito.md`, riga F1). Le regole dopo la modifica sono in `docs/verifiche/fon-t07b-esito.md`, riga D6. La regola 5 è quella fissa di Hostinger, sempre in fondo.
 
 ---
 
@@ -387,7 +390,7 @@ I rapporti DMARC di entrambe le zone arrivano a `dmarc@foondaco.com`, inoltrati 
 
 Nella versione precedente del pannello lo stesso si fa dalla zona: «Email» → «Email Routing» → «Get started», poi «Add records and enable».
 
-La destinazione deve restare la casella di `ADMIN_ALERT_EMAIL` (06 DOM-012). Oggi la variabile non esiste ancora sui server: l'utente la scrive in FON-T07b. In quel momento, e a ogni cambio della variabile, l'utente controlla che la destinazione di Email Routing coincida. Se non coincide, aggiunge la nuova destinazione, la verifica, ci sposta `dmarc@foondaco.com` e rifà la prova del punto 8.2.
+La destinazione deve restare la casella di `ADMIN_ALERT_EMAIL` (06 DOM-012). La variabile c'è sui server da FON-T07b, in `app.env`, `worker.env` e `migrate.env`, e la destinazione di Email Routing coincide: l'utente l'ha confermato il 27/11/2026 per tutti e due i server (esito di FON-T07b, riga E16). A ogni cambio della variabile l'utente controlla di nuovo che la destinazione coincida. Se non coincide, aggiunge la nuova destinazione, la verifica, ci sposta `dmarc@foondaco.com` e rifà la prova del punto 8.2.
 
 ### 5. Record di Brevo (utente), su ciascuna zona
 
@@ -522,8 +525,8 @@ Il tag è la versione di Caddy, un trattino e il numero di revisione (06 §Compi
 
 | Tag | Caddyfile | Commit | Digest | Pubblicata | Dove gira |
 |---|---|---|---|---|---|
-| `2.11.9-1` | di avvio: `respond "In arrivo - {remote_host}" 200` al posto di `reverse_proxy app:3000`, unica riga diversa | `082e5fc` | `sha256:58ad41dca747143904e76c5b1372273ad89443917904d3859f8097103550bc5a` | 24/11/2026 | server di test e produzione, fino a FON-T07b |
-| `2.11.9-2` | quello del repository, con `reverse_proxy app:3000` | `0aa6289` | `sha256:49f16de0dda82b10c3a9af19c0efa50e16053b6a20a018f3c81b68c820e46ec7` | 25/11/2026 | nessuno, è solo scaricata sul server di test: la mette in servizio FON-T07b |
+| `2.11.9-1` | di avvio: `respond "In arrivo - {remote_host}" 200` al posto di `reverse_proxy app:3000`, unica riga diversa | `082e5fc` | `sha256:58ad41dca747143904e76c5b1372273ad89443917904d3859f8097103550bc5a` | 24/11/2026 | non più in uso dal 27/11/2026: server di test e produzione fino a FON-T07b |
+| `2.11.9-2` | quello del repository, con `reverse_proxy app:3000` | `0aa6289` | `sha256:49f16de0dda82b10c3a9af19c0efa50e16053b6a20a018f3c81b68c820e46ec7` | 25/11/2026 | server di test e produzione, dal 27/11/2026 (FON-T07b) |
 
 La revisione di avvio esiste solo in un commit del ramo `dom-t02`, con il Caddyfile di avvio e `CADDY_TAG=2.11.9-1`. Il commit successivo ha rimesso la riga del `reverse_proxy` e `CADDY_TAG=2.11.9-2`. La risposta di avvio mostra a chi chiama il proprio indirizzo, come lo vede Caddy: così si prova che arriva l'indirizzo vero del client, in IPv4 e in IPv6 (06 §DNS).
 
@@ -658,15 +661,14 @@ Brevo non pubblica indirizzi IPv6 per i webhook: una sua chiamata in IPv6 riceve
 
 Le regole sono quelle di «Firewall di Hostinger (FON-T07a)». Controllo di DOM-T02, riga A2 dell'esito:
 - **Attivazione.** Il gruppo di regole (`gestionale-base`) si accende su ciascuna VPS con l'interruttore accanto al suo nome, nella pagina «Sicurezza» → «Firewall» della VPS. Non basta che il gruppo esista e compaia nella pagina. Il 24/11/2026 l'interruttore era spento su tutte e due le VPS. L'ha acceso l'utente il 24/11/2026, prima sul server di test e poi in produzione. Il pannello avverte che l'attivazione può richiedere fino a 5 minuti.
-- **Prova che è acceso**, dall'altro server: `ping` e `ping -6` non rispondono, `nc -z -v -w 5 <indirizzo> 22` risponde, in IPv4 e in IPv6. Con l'interruttore spento il ping risponde.
+- **Prova che è acceso**, dall'altro server: `nc -z -v -w 5 <indirizzo> 22` risponde, in IPv4 e in IPv6, e `ping -4` non risponde. Al controllo di DOM-T02 non rispondeva nemmeno `ping -6`; dal 27/11/2026 risponde, per la regola ICMPv6 (FON-T07b, riga D8). Con l'interruttore spento risponde anche `ping -4`.
 - **Porte senza ascolto.** Su questi server una porta consentita, ma senza niente in ascolto, non rifiuta la connessione: va in timeout, come una porta bloccata. Succedeva alle porte 80 e 443 prima dell'avvio di Caddy, anche con il firewall di Hostinger spento e con ufw che le consente (esito, riga A2). Quindi un timeout sulle porte 80 e 443 non dice se le blocca un firewall o se Caddy non è in ascolto: prima si controlla Caddy, con `/srv/app/dc ps`.
-- **IPv6 e ICMP.** Le regole valgono anche per IPv6. ICMP e ICMPv6 in ingresso non passano: nessuna regola li accetta, e la quarta scarta tutto il resto. Passano invece le risposte al traffico che parte dal server: ping, DNS, HTTPS verso Let's Encrypt, Cloudflare e GHCR.
+- **IPv6 e ICMP.** Le regole valgono anche per IPv6. ICMPv6 in ingresso passa: lo accetta la quarta regola, aggiunta il 27/11/2026 (FON-T07b, riga D6). ICMP in IPv4 in ingresso non passa: nessuna regola lo accetta, e la quinta scarta tutto il resto. Passano invece le risposte al traffico che parte dal server: ping, DNS, HTTPS verso Let's Encrypt, Cloudflare e GHCR.
 - **Rischio per le connessioni IPv6.** In IPv6 i router non spezzano i pacchetti troppo grandi per un tratto del percorso. Li scartano, e al server mandano un messaggio ICMPv6 «Packet Too Big», da cui il server impara la misura giusta: è la scoperta della MTU del percorso (PMTUD).
-  - Non si può provare se il firewall lascia passare questi messaggi.
-  - Se li scarta, con un client che ha un tratto di rete più stretto di 1500 byte (un tunnel, una VPN, alcune linee) la connessione si apre, ma i pacchetti grandi non arrivano: per esempio il certificato TLS o una pagina. Il client resta in attesa.
-  - In IPv4 può succedere lo stesso con i messaggi ICMP «Fragmentation Needed».
+  - Se il firewall scarta questi messaggi, con un client che ha un tratto di rete più stretto di 1500 byte (un tunnel, una VPN, alcune linee) la connessione si apre, ma i pacchetti grandi non arrivano: per esempio il certificato TLS o una pagina. Il client resta in attesa.
+  - In IPv6, dal 27/11/2026, la quarta regola accetta ICMPv6 da qualsiasi origine, quindi anche «Packet Too Big». È il rimedio della nota della revisione di DOM-T02 (06 §DNS), deciso dall'utente il 26/11/2026 («Primo avvio completo (FON-T07b)», «Prima dei server», punto 2). Il passaggio di «Packet Too Big» non si prova direttamente: `ping -6`, che risponde (FON-T07b, riga D8), prova che la regola è attiva.
+  - In IPv4 il rischio resta: lo stesso ruolo lo hanno i messaggi ICMP «Fragmentation Needed», e nessuna regola accetta ICMP in IPv4. Così `ping -4` resta la prova che il firewall è acceso (FON-T07b, riga D7).
   - Se qualcuno segnala pagine che si bloccano solo da certe reti, si controlla prima questo.
-  - Il rimedio è una regola che accetta ICMPv6 prima della quarta. Cambia le regole di FON-T07a: si decide nel piano di FON-T07b, prima che arrivi traffico vero (06 §DNS, nota della revisione di DOM-T02).
 
 #### Intervalli dei webhook di Brevo
 
@@ -697,7 +699,7 @@ La data del controllo si aggiorna qui.
 
 La sezione «DNS ed email (DOM-T01)», «Punti lasciati ai compiti successivi», aveva lasciato a DOM-T02 tre punti. Esito di ciascuno:
 - **Intervalli IP dei webhook di Brevo:** controllati e scritti nel Caddyfile («Intervalli dei webhook di Brevo», qui sopra).
-- **IPv6:** rete `edge` con IPv6 («IPv6», qui sopra). Le prove in IPv6 e quelle sull'indirizzo del client sono in `docs/verifiche/dom-t02-esito.md`. Il firewall di Hostinger copre anche IPv6, e ICMP e ICMPv6 in ingresso non passano («Firewall di Hostinger», qui sopra; esito, riga A2).
+- **IPv6:** rete `edge` con IPv6 («IPv6», qui sopra). Le prove in IPv6 e quelle sull'indirizzo del client sono in `docs/verifiche/dom-t02-esito.md`. Il firewall di Hostinger copre anche IPv6. Al controllo di DOM-T02 ICMP e ICMPv6 in ingresso non passavano (esito, riga A2); dal 27/11/2026 passa ICMPv6, non ICMP in IPv4 (FON-T07b, riga D6; «Firewall di Hostinger», qui sopra).
 - **Formato dei token e modulo di Caddy:** il modulo è fissato alla v0.2.4 nel Dockerfile, e lo controlla `tests/unit/infra/caddy.test.ts`. La forma del valore in `caddy.env` la controlla l'utente («File di ambiente dei server», DOM-T02), il token passa dal filtro qui sopra.
 
 ### FON-T07b
@@ -759,8 +761,8 @@ Passaggio alla `2.11.9-2` su ciascun server, con la data:
 
 | Server | Passaggio (E33–E36) | Certificati invariati (F1) |
 |---|---|---|
-| test | da annotare | da annotare |
-| produzione | da annotare | da annotare |
+| test | 27/11/2026 | 27/11/2026 |
+| produzione | 27/11/2026 | 27/11/2026 |
 
 #### Keep-alive fra Caddy e l'app
 
@@ -1907,7 +1909,7 @@ Il tag è la versione di PostgreSQL del `FROM`, un trattino e il numero di revis
 
 | Tag | Commit | Digest | pgBackRest, jq, ca-certificates | Pubblicata | Dove gira |
 |---|---|---|---|---|---|
-| `18.7-1` | `b445a51` | `sha256:b35aa4526edd3a11082b814be8be31a129534d8687c8688d0f423fcd4cf7c908` | `2.60.1-1.pgdg13+1`, `1.7.1-6+deb13u4`, `20250419+deb13u1` | 26/11/2026 | scaricata sul server di test e in produzione; PostgreSQL lo avvia FON-T07b |
+| `18.7-1` | `b445a51` | `sha256:b35aa4526edd3a11082b814be8be31a129534d8687c8688d0f423fcd4cf7c908` | `2.60.1-1.pgdg13+1`, `1.7.1-6+deb13u4`, `20250419+deb13u1` | 26/11/2026 | server di test e produzione, dal 27/11/2026: PostgreSQL l'ha avviato FON-T07b |
 
 Le versioni dei pacchetti non sono fissate nel Dockerfile: ogni costruzione prende quelle del giorno, e i server usano l'immagine pubblicata, fissata dal digest. Per questo, a ogni revisione nuova, le versioni si annotano nella tabella. Se pgBackRest è cambiato rispetto alla riga precedente:
 - si leggono le note di rilascio fra le due versioni (`https://pgbackrest.org/release.html`);
@@ -1955,7 +1957,7 @@ Docker gira fuori dalla sandbox solo con un comando semplice per riga. Un `docke
 
 #### Preparazione di un server (Claude, come `deploy`)
 
-Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `test`, e ogni comando verso `prod` lo conferma l'utente. PostgreSQL non si avvia: lo avvia FON-T07b.
+Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `test`, e ogni comando verso `prod` lo conferma l'utente. La preparazione non avvia PostgreSQL: l'ha avviato FON-T07b il 27/11/2026, su tutti e due i server.
 
 1. Copia di `infra/` del commit corrente, con `git status --short --ignored infra` vuoto:
    - copia: `rsync -rlpt --delete infra/ test:/srv/app/infra/`;
@@ -1965,7 +1967,7 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
 2. `/srv/app/.env`: `ssh test 'printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=18.7-1\n" > /srv/app/.env'`.
    - Controllo per impronta: `ssh test sha256sum /srv/app/.env` dà `8a2d6107735a3ace05a65c19438bffb9185ece5c0cd93050562a853237c38889`, la stessa di `printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=18.7-1\n" | sha256sum` su yoo.
    - Proprietario: `ssh test 'stat -c "%U %a %F" /srv/app/.env'` risponde `deploy 664 regular file`.
-   - Caddy resta sulla revisione di avvio e l'app su `bootstrap` fino a FON-T07b, che cambia quei due valori.
+   - Caddy è rimasto sulla revisione di avvio fino al 27/11/2026: quel giorno FON-T07b ha cambiato solo `CADDY_TAG`, da `2.11.9-1` a `2.11.9-2`, su tutti e due i server. `APP_TAG=bootstrap` resta: è il tag dell'immagine dell'app pubblicata da FON-T07b.
 3. `ssh test docker pull ghcr.io/jinoesfoo/gestionale-negozi-postgres:18.7-1`: il digest è quello della tabella.
 4. L'utente scrive `postgres.env`: «File di ambiente dei server», sottosezione OPS-T01a.
 5. Prova del bucket: `ssh test bash /srv/app/infra/scripts/check-pgbackrest-repo.sh`.
@@ -2239,7 +2241,7 @@ Un IP si autorizza solo dal pannello, mai dall'email di Brevo: per un IP sconosc
 
 Il worker raggiunge Brevo dall'IPv4 del server (la rete `internal` di Compose è solo IPv4); l'IPv6 sta nell'elenco perché è anch'esso un indirizzo del server (record `AAAA`).
 
-Livello delle email transazionali delle due chiavi (D4, il nome che mostra il pannello): da annotare.
+Livello delle email transazionali delle due chiavi (D4, il nome che mostra il pannello): «All» per tutte e due, `server-test` e `server-prod`, create il 26/11/2026 con scadenza il 26/11/2027.
 
 #### 4. I tre file (E8, E9, E10, utente, su ciascun server)
 
@@ -2453,7 +2455,7 @@ Su ciascun server, per ultimo: nel gestore di password e nella copia sigillata (
 
 Copia fuori linea di `app.env`, `worker.env` e `migrate.env`, nelle note `app.env e worker.env · test` e `app.env e worker.env · prod`, nelle voci delle chiavi e nella copia sigillata:
 - server di test: 27/11/2026;
-- produzione: da annotare.
+- produzione: 27/11/2026.
 
 ### BIL-T01
 
@@ -2757,10 +2759,19 @@ Conseguenze:
 Si registra subito dopo E36 in produzione, quando Caddy passa le chiamate all'app: sulla radice e su `www` lascia passare solo gli intervalli dei webhook di Brevo («Caddy e certificati», DOM-T02, «Intervalli dei webhook di Brevo»), e il gestore controlla il token `?k=` (FON-T10). L'indirizzo del webhook contiene il token: lo scrive solo l'utente, nel pannello di Brevo, e non va in chat né in una schermata.
 
 1. H1, prima di registrare il webhook: lo stesso conteggio di E15 («File di ambiente dei server», FON-T07b, punto 7). Atteso `1`: il token che scrivi in H2 è quello del server. Detta a Claude solo il numero.
-2. H2: in Brevo, la pagina dei webhook delle email transazionali. Il percorso, dalle guide e da confermare nel pannello (valgono i nomi che mostra): «Transactional» → «Settings» → «Webhook» → «Add a new webhook». Prima di cominciare manda a Claude una schermata della pagina, che non mostri indirizzi di webhook: se il pannello è diverso, si trova la strada insieme. Un webhook nuovo, di tipo **transazionale**. Indirizzo: `https://foondaco.com/api/webhooks/email?k=<EMAIL_WEBHOOK_TOKEN>`, cioè `https://foondaco.com/api/webhooks/email?k=` seguito da `EMAIL_WEBHOOK_TOKEN` della produzione, preso dalla nota `app.env e worker.env · prod`: i 64 caratteri dopo `EMAIL_WEBHOOK_TOKEN=`, che un doppio clic di solito seleziona tutti (sono solo cifre e lettere da `a` a `f`). Prima di salvare controlla il campo da solo, senza dettarlo né fotografarlo: subito dopo `?k=` vengono le prime cifre del token, le stesse della nota, e non `EMAIL_WEBHOOK_TOKEN` né un altro `=`; in fondo ci sono le ultime cifre del token, e dopo nient'altro, nemmeno uno spazio (con un clic in fondo al campo il cursore si ferma subito dopo l'ultima cifra). Altrimenti correggi il campo. Con un indirizzo sbagliato l'app risponde 403 a ogni chiamata di Brevo, e H4, che guarda solo le ultime cifre, non se ne accorgerebbe. Salva, e detta a Claude il tipo del webhook. Nessuna schermata che mostri l'indirizzo.
-3. H3: gli eventi del webhook sono solo `hard_bounce`, `spam` e `blocked` (FON-T10, nota (1)); nel pannello i nomi possono essere scritti in modo diverso. Detta a Claude i nomi che vedi.
-4. H4: le ultime cifre del token nell'indirizzo salvato in Brevo coincidono con quelle di `EMAIL_WEBHOOK_TOKEN` della nota: rispondi «coincidono», senza dettarle.
-5. H5: l'elenco dei webhook transazionali dell'account ne ha uno solo, quello di H2: nessun webhook verso `foondaco.it`. Detta a Claude quanti sono e il dominio di ciascuno.
+2. H2: il webhook nuovo. I nomi sono quelli del pannello di Brevo del 27/11/2026: se il pannello è cambiato, ci si ferma e si trova la strada insieme. Il percorso: «Plugins & Integrations» → scheda «Webhooks» → «Outbound webhook» → pulsante «Add webhook»; nella finestra che si apre, il riquadro «Outbound webhook» («Send events from Brevo to an external tool») → «Add webhook». Il webhook si crea in tre pagine:
+   - «Create outbound webhook»: in «Name» scrivi `Rimbalzi produzione`, poi «Continue».
+   - «Endpoint» («Where do you want to send events?»). Con il campo «URL» ancora vuoto puoi mandare a Claude una schermata della pagina: è l'unica schermata ammessa da H2 a H5. «Authentication method» resta «No authentication»: l'app legge il token solo da `?k=`, non da un'intestazione. «+ Add object» non si usa. Il pannello non offre la scelta fra «Send one at a time» e «Send by batch», e non serve: il gestore accetta sia un evento sia un elenco. Nel campo «URL» va l'indirizzo `https://foondaco.com/api/webhooks/email?k=<EMAIL_WEBHOOK_TOKEN>`, cioè `https://foondaco.com/api/webhooks/email?k=` seguito da `EMAIL_WEBHOOK_TOKEN` della produzione, preso dalla nota `app.env e worker.env · prod`: i 64 caratteri dopo `EMAIL_WEBHOOK_TOKEN=`, che un doppio clic di solito seleziona tutti (sono solo cifre e lettere da `a` a `f`). Copia il prefisso, cioè l'indirizzo fino a `?k=` compreso, e incollalo nel campo; poi, nella nota, fai doppio clic sui 64 caratteri, copiali e incollali in fondo al campo. Prima di «Continue» controlla il campo da solo con i tasti freccia, senza dettarlo né fotografarlo: subito dopo `?k=` vengono le prime cifre del token, le stesse della nota, e non `EMAIL_WEBHOOK_TOKEN` né un altro `=`; in fondo ci sono le ultime cifre del token, e dopo nient'altro, nemmeno uno spazio (con il tasto freccia a destra il cursore si ferma subito dopo l'ultima cifra). Altrimenti correggi il campo. Con un indirizzo sbagliato l'app risponde 403 a ogni chiamata di Brevo, e H4, che guarda solo l'inizio e gli ultimi 8 caratteri, potrebbe non accorgersene. Poi chiudi la nota e copia una parola qualsiasi, che negli appunti prende il posto del token. Da qui fino a H5 nessuna schermata, e non si dettano mai l'indirizzo né una parte del token. Infine «Continue».
+   - «Actions» («What events do you want to send?»): in «Event category» scegli «Transactional email»: il webhook è di tipo **transazionale**. Gli eventi e l'attivazione sono al punto 3.
+3. H3, nella stessa pagina «Actions»: gli eventi e l'attivazione.
+   - L'elenco «Events» ha un interruttore per riga, all'inizio tutti accesi. Lascia accesi solo «Hard Bounced» (`hard_bounce`), «Complaint» (`spam`) e «Blocked» (`blocked`), gli eventi di FON-T10, nota (1), e spegni tutti gli altri. Il 27/11/2026 gli altri erano «Clicked», due righe senza nome, «Soft Bounced», «Deferred», «First opening», «Opened», «Loaded by proxy», «Delivered», «Sent», «Invalid», «Unique opened», «Unsubscribed» ed «Error».
+   - «Send test request», nel menu dei tre puntini di una riga, non si usa mai: in produzione un evento di prova metterebbe per sempre un indirizzo vero nell'elenco di soppressione, e all'amministratore arriverebbe un avviso vero.
+   - Prima di attivare, detta a Claude i nomi rimasti accesi; poi «Activate webhook».
+   - Dopo l'attivazione, nell'elenco «Outbound webhook», il riquadro nuovo mostra il nome, «Active» e una riga grigia che comincia con il tipo, «Transactional»: detta a Claude il tipo e «Active» (è l'esito di H2), e niente altro della riga grigia.
+   - Poi apri il webhook con un clic sul suo nome: la pagina ha le schede «Monitoring», «Destination» ed «Events to sync». In «Events to sync» ricontrolla che siano accesi solo quei tre, e dillo a Claude.
+   - Claude conta le righe dell'elenco di soppressione della produzione: `ssh prod '/srv/app/dc exec -T -u postgres postgres psql -d app -tAc "select count(*) from public.email_suppressions"'`. Atteso `0` alla prima registrazione (27/11/2026): all'attivazione Brevo non ha mandato eventi di prova.
+4. H4: l'indirizzo salvato si vede nella pagina del webhook, nella scheda «Destination»: contiene il token, quindi nessuna schermata che lo mostri. Confronta da solo gli ultimi 8 caratteri con quelli di `EMAIL_WEBHOOK_TOKEN` nella nota, e controlla l'inizio come al punto 2: l'indirizzo fino a `?k=` compreso, seguito subito dalle prime cifre del token. Poi esci senza salvare. Rispondi a Claude «coincidono» per gli ultimi 8 caratteri e «sì» per l'inizio, senza dettarli.
+5. H5: nell'elenco «Outbound webhook» c'è un solo riquadro, quello di H2, con l'indirizzo di H4: nessun webhook verso `foondaco.it`. Prima di H2, il 27/11/2026, l'elenco era vuoto. Detta a Claude quanti riquadri ci sono e il nome di ciascuno.
 
 ### FON-008: porte aperte (I1–I8)
 
