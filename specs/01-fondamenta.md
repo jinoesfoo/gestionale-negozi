@@ -286,6 +286,9 @@ Caricamento e validazione: in sviluppo `pnpm dev` legge `.env.app` (`DATABASE_UR
         - la riga di OPS-T04 su `HEALTH_TOKEN`, che si scrive già in FON-T07b;
         - la data del controllo degli intervalli di Brevo, e la frase che li dà a «un compito», che contraddice `specs/README.md:73`;
         - con la regola ICMPv6, le righe di DOM-T02 e di FON-T07a sul firewall.
+      - Altre due correzioni dello stesso tipo, con il permesso dell'utente del 28/11/2026:
+        - in DOM-T02, la riga su chi aggiorna i tag di `/srv/app/.env`: `APP_TAG` è rimasto `bootstrap`;
+        - in OPS-T01a, il punto lasciato a FON-T07b in «Punti lasciati ai compiti successivi», ormai fatto.
     - **Keep-alive fra Caddy e l'app.** Caddy tiene aperte le connessioni inattive verso l'app per 2 minuti (`keepalive` predefinito del trasporto http di `reverse_proxy`); Node le chiude dopo 5 secondi. Se Caddy riusa una connessione proprio mentre Node la chiude, una richiesta che Go non ripete da sé, come il POST di un webhook, riceve un 502. Rimedio, deciso dall'utente il 26/11/2026 dentro questo compito: `ENV KEEP_ALIVE_TIMEOUT=125000` nella fase finale del `Dockerfile`, con il suo test in `tests/unit/infra/dockerfile.test.ts` (etichetta `06§Caddy`): così chiude sempre prima Caddy, e il Caddyfile non cambia. [VERIFICA] fatto il 26/11/2026:
       - il `server.js` di Next 16.4.6 in modalità standalone legge `KEEP_ALIVE_TIMEOUT` e lo passa a `server.keepAliveTimeout` (`node_modules/next/dist/build/utils.js`, `next/dist/server/lib/start-server.js`);
       - con Node 24.22.3, la versione dell'immagine, una connessione rimasta inattiva per 95 secondi, oltre `headersTimeout` (60 s), risponde ancora alla richiesta successiva: `headersTimeout` non va toccato.

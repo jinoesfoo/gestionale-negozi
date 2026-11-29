@@ -591,7 +591,7 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
    - Se il controllo automatico di Claude Code ferma la lettura, perché il file si chiama `.env` (è successo il 24/11/2026), si controlla per impronta: `ssh test sha256sum /srv/app/.env` deve dare `35bf9ab9919ab65b0bcfcaca716b26375a60bf251db82acf2eaed672d7496d4e`, la stessa di `printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=bootstrap\n" | sha256sum` su yoo.
    - Proprietario: `ssh test 'stat -c "%U %a %F" /srv/app/.env'` risponde `deploy 664 regular file`.
    - I tre tag servono a Compose per caricare il progetto, anche per un solo servizio (FON-002).
-   - `APP_TAG` lo aggiorna FON-T07b, `POSTGRES_TAG` lo aggiorna OPS-T01a.
+   - `POSTGRES_TAG` l'ha aggiornato OPS-T01a (`18.7-1`), `CADDY_TAG` FON-T07b (`2.11.9-2`, 27/11/2026). `APP_TAG=bootstrap` è rimasto: è il tag dell'immagine dell'app pubblicata da FON-T07b. Dai rilasci automatici il file lo riscrive `deploy.sh` (01, «CI/CD (GitHub Actions)», FON-T08).
    - Il file contiene solo tag, non segreti.
 5. `/srv/app/deploy-env`: `ssh test 'printf "test\n" > /srv/app/deploy-env'` (in produzione `prod`). Da qui `/srv/app/dc` sceglie `compose.test.yml` o `compose.prod.yml`, e `deploy.sh` non lo tocca mai.
    - Controllo: `ssh test cat /srv/app/deploy-env`, oppure per impronta, come al passo 4: `ssh test sha256sum /srv/app/deploy-env` dà `f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2` per `test` e `49d5c577f2810d67653c0031933534b8ce82dffe4676bd0222af797d379fc9fd` per `prod` (`printf "test\n" | sha256sum` su yoo).
@@ -2011,7 +2011,7 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
 
 #### Punti lasciati ai compiti successivi
 
-- **FON-T07b**: il primo avvio della configurazione completa, con `pgbackrest-init`; il primo backup completo (`bash /srv/app/infra/scripts/backup.sh full`); la prova OPS-001 sul server di test; la prova del file indicatore con le righe di `pgbackrest-init` (01, FON-T07b, nota del piano di OPS-T01a).
+- **FON-T07b**, fatto il 27/11/2026 («Primo avvio completo (FON-T07b)»): il primo avvio della configurazione completa, con `pgbackrest-init`, sui due server; il primo backup completo sui due server, lanciato con `systemctl --user start backup@full.service`, che esegue `backup.sh full` e prova anche il servizio dei timer; la prova OPS-001 e la prova del file indicatore con le righe di `pgbackrest-init` (01, FON-T07b, nota del piano di OPS-T01a), sul server di test. In produzione la seconda esecuzione di `pgbackrest-init` è stata quella di E26.
 - **OPS-T01b**: il comando vero `ops:record-backup`. Fino ad allora `backup.sh` salta la registrazione con l'avviso del codice 64. Poi la prova di ripristino mensile, con il file scritto a mano e le avvertenze di «Configurazione di pgBackRest».
 - **OPS-T04**: la notte del passaggio all'ora solare, fra il differenziale del sabato e il completo della domenica passano 25 ore, più la differenza di durata dei due backup: vicino alla soglia di 26 ore di OPS-010.
 - **FON-T08**: `deploy.sh` copia `infra/` ma non reinstalla i timer. Un compito che cambia `infra/systemd/` li reinstalla (passo 6 della preparazione).
@@ -2238,6 +2238,11 @@ Il worker invia con l'API di Brevo, con la chiave di `EMAIL_API_KEY` di `worker.
 3. **Gli indirizzi del server di test (E13)**, solo dopo la prova di controllo E12: aggiungi `145.14.158.72` e `2a02:4780:d:8458::1`. Una schermata, con gli altri indirizzi coperti come in D5: ci sono i quattro indirizzi dei due server, `145.14.158.72`, `2a02:4780:d:8458::1`, `91.108.122.251` e `2a02:4780:c:f90c::1`. Da lì restano.
 
 Un IP si autorizza solo dal pannello, mai dall'email di Brevo: per un IP sconosciuto Brevo può scrivere al titolare dell'account, con un link per autorizzarlo. Durante E12 quell'email è attesa, e il link non si apre.
+
+Com'è il pannello al 28/11/2026: «Settings» → «Security».
+- In alto, «Blocking unauthorized IP addresses», con due righe. Quella delle chiavi API dice «Activated», e così resta. Quella delle chiavi SMTP dice «Deactivated», il valore predefinito di Brevo: il progetto usa solo l'API.
+- In basso, «IP addresses by status», con le schede «Authorized IP addresses» e «Unauthorized IP addresses». Un IP bloccato compare nella seconda, e secondo il centro assistenza di Brevo si può autorizzare anche da lì: è il pannello, quindi va bene.
+- Nella prima scheda la colonna «Authorization method» dice «Manual» per un indirizzo scritto a mano e «Automatic» negli altri casi, che Brevo non spiega. «Automatic» non dice se l'IP è stato autorizzato dal pannello, dal link dell'email o da Brevo stesso (FON-T07b, E13).
 
 Il worker raggiunge Brevo dall'IPv4 del server (la rete `internal` di Compose è solo IPv4); l'IPv6 sta nell'elenco perché è anch'esso un indirizzo del server (record `AAAA`).
 
@@ -2779,17 +2784,20 @@ Dopo D7–D9, e dopo E, F e G su tutti e due i server (01, FON-008; decisioni de
 
 1. I1 e I2 (utente), dal tuo terminale di yoo, con `nmap` installato come dice `AVVIO.md` («Fuori da GitHub»), un comando alla volta:
    ```bash
-   nmap -Pn -p 1-65535 -T4 --reason 145.14.158.72
-   nmap -Pn -p 1-65535 -T4 --reason 91.108.122.251
+   nmap -Pn -p 1-65535 -T4 --reason -oX ~/i1.xml 145.14.158.72
+   nmap -Pn -p 1-65535 -T4 --reason -oX ~/i2.xml 91.108.122.251
    ```
-   Ognuno dura qualche minuto. Atteso, per tutti e due: aperte solo 22, 80 e 443 (`open`, con il motivo `syn-ack`); tutte le altre filtrate (`Not shown: 65532 filtered tcp ports (no-response)`). L'uscita contiene solo indirizzi e porte dei server: la puoi incollare a Claude.
+   Il 28/11/2026, da yoo, ognuno è durato da 34 a 67 minuti: una prova lunga non è un errore, non interromperla. Atteso, per tutti e due: aperte solo 22, 80 e 443 (`open`, con il motivo `syn-ack`); tutte le altre filtrate (`Not shown: 65532 filtered tcp ports (no-response)`). L'uscita contiene solo indirizzi e porte dei server: la puoi incollare a Claude. `-oX` salva la stessa prova in un file XML nella tua cartella personale, fuori dal progetto. Claude lo legge da sé: il file dice anche quali porte hanno ciascun motivo, l'uscita solo quante sono.
+
+   Se l'uscita conta delle porte `net-unreach` (per esempio `2 filtered tcp ports (net-unreach)`), quelle porte non sono state provate: il tentativo si è fermato per un errore di rete, sul computer che prova o lungo il percorso, prima di arrivare al server. Si ripete la prova. Il 28/11/2026 è successo in I1 (2 porte) e in I5 (46322 porte); le seconde prove erano pulite.
 2. I3 (utente): yoo ha IPv6? `curl -6 -s -o /dev/null -w '%{http_code}\n' https://foondaco.it/api/health` risponde `200` se sì; con un errore di connessione (`000`) no. Detta a Claude la risposta.
 3. I4 e I5 (utente), sugli indirizzi IPv6, con lo stesso atteso di I1:
    - se I3 dice sì, da yoo:
      ```bash
-     nmap -6 -Pn -p 1-65535 -T4 --reason 2a02:4780:d:8458::1
-     nmap -6 -Pn -p 1-65535 -T4 --reason 2a02:4780:c:f90c::1
+     nmap -6 -Pn -p 1-65535 -T4 --reason -oX ~/i4.xml 2a02:4780:d:8458::1
+     nmap -6 -Pn -p 1-65535 -T4 --reason -oX ~/i5.xml 2a02:4780:c:f90c::1
      ```
+     Il 28/11/2026 ognuno è durato da 6 a 8 minuti.
    - se no, ciascun server dall'altro, con `nmap` installato dall'utente amministrativo e tolto subito dopo la prova (decisione dell'utente del 26/11/2026). Per il server di test, dalla produzione:
      ```bash
      ssh -t prod-admin sudo apt-get update
@@ -2799,6 +2807,12 @@ Dopo D7–D9, e dopo E, F e G su tutti e due i server (01, FON-008; decisioni de
      ssh -t prod-admin sudo apt-get autoremove --purge
      ```
      L'ultimo comando elenca i pacchetti che toglie e chiede conferma: devono essere solo quelli arrivati con `nmap` (per esempio `nmap-common`); se ce ne sono altri, rispondi «n». Per la produzione gli stessi con `test-admin` e `2a02:4780:c:f90c::1`.
+
+   **La 43 in IPv6.** Il 28/11/2026, da yoo, la 43 è risultata `closed` (`conn-refused`) sui due server, solo in IPv6: qualcosa rifiuta la connessione invece di lasciarla senza risposta. Non è aperta: sui server niente ascolta sulla 43 (I7), quindi FON-008 vale. Con ogni probabilità il rifiuto non viene dal server ma da un apparecchio davanti a lui (esito di FON-T07b, righe I4 e I5). Con una porta `closed`, chi ripete la prova (per esempio nel collaudo, C13) lancia da yoo, con la porta e l'indirizzo giusti:
+   ```bash
+   sudo nmap -6 -sS -Pn -p 22,43 --reason 2a02:4780:d:8458::1
+   ```
+   Con `sudo`, `nmap` fa la prova SYN, che mostra il `ttl` di ogni risposta. Il server dà ai suoi rifiuti lo stesso `ttl` iniziale delle sue risposte. Se il `ttl` della porta `closed` è diverso da quello della 22, con ogni probabilità rifiuta un altro apparecchio (il 28/11/2026 sul server di test `syn-ack ttl 50` sulla 22 e `reset ttl 51` sulla 43; il 29/11/2026 sulla produzione `ttl 48` e `ttl 49`). Se è uguale, può rifiutare il server: ci si ferma e si guardano sul server `ss -ltnu` (I7) e `/srv/app/dc ps` (I8). Una porta `open` diversa da 22, 80 e 443 ferma sempre la prova.
 4. I6 (Claude), solo se I4 o I5 sono partiti da un server, dopo che l'utente ha tolto `nmap`: `ssh prod command -v nmap` (per la prova partita dalla produzione; `ssh test command -v nmap` per quella partita dal server di test) non stampa nulla: `nmap` non c'è più.
 5. I7 (Claude), su ciascun server: `ssh test ss -ltnu`. UDP si prova solo così, sul server: contro un firewall che scarta, `nmap` direbbe `open|filtered`. Su indirizzi diversi da loopback ascoltano solo 22, 80 e 443 in TCP, in IPv4 e in IPv6; nessun ascolto UDP fuori da loopback. Gli ascolti solo su loopback si elencano nell'esito.
 6. I8 (Claude), su ciascun server: `ssh test /srv/app/dc ps`. Porte pubblicate solo da `caddy`: 80 e 443 in TCP, su `0.0.0.0` e su `[::]`. Le porte senza indirizzo dell'host (per esempio `3000/tcp` di `app` e di `worker`, `5432/tcp` di `postgres`, `443/udp` e `2019/tcp` di `caddy`) le dichiarano le immagini, e non sono pubblicate.
