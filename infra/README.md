@@ -2239,10 +2239,10 @@ Il worker invia con l'API di Brevo, con la chiave di `EMAIL_API_KEY` di `worker.
 
 Un IP si autorizza solo dal pannello, mai dall'email di Brevo: per un IP sconosciuto Brevo può scrivere al titolare dell'account, con un link per autorizzarlo. Durante E12 quell'email è attesa, e il link non si apre.
 
-Com'è il pannello al 28/11/2026: «Settings» → «Security».
-- In alto, «Blocking unauthorized IP addresses», con due righe. Quella delle chiavi API dice «Activated», e così resta. Quella delle chiavi SMTP dice «Deactivated», il valore predefinito di Brevo: il progetto usa solo l'API.
+Com'è il pannello al 29/11/2026: «Settings» → «Security», scheda «Authorized IPs».
+- In alto, «Blocking unauthorized IP addresses», con due righe, tutte e due «Activated», e così restano. Quella delle chiavi API lo è almeno da FON-T10. Quella delle chiavi SMTP lo è dal 29/11/2026, prima era «Deactivated», il valore predefinito di Brevo. Il progetto non usa SMTP, e il relè SMTP di Brevo accetta solo le chiavi SMTP, che l'account non ha. Con il blocco acceso, una chiave SMTP creata più avanti funzionerebbe solo dagli indirizzi autorizzati. Il blocco per SMTP non tocca le chiamate dell'app a `/v3/smtp/email`, che usano le chiavi API: dopo il cambio `check-brevo-api.sh` sul server di test ha stampato ancora `riuscito: …` (FON-T07b, E13).
 - In basso, «IP addresses by status», con le schede «Authorized IP addresses» e «Unauthorized IP addresses». Un IP bloccato compare nella seconda, e secondo il centro assistenza di Brevo si può autorizzare anche da lì: è il pannello, quindi va bene.
-- Nella prima scheda la colonna «Authorization method» dice «Manual» per un indirizzo scritto a mano e «Automatic» negli altri casi, che Brevo non spiega. «Automatic» non dice se l'IP è stato autorizzato dal pannello, dal link dell'email o da Brevo stesso (FON-T07b, E13).
+- Nella prima scheda la colonna «Authorization method» dice «Manual» per un indirizzo scritto a mano e «Automatic» negli altri casi, che Brevo non spiega. «Automatic» non dice se l'IP è stato autorizzato dal pannello, dal link dell'email o da Brevo stesso (FON-T07b, E13). Secondo il centro assistenza di Brevo, un IP autorizzato in automatico vale per tutta la sua rete /24, 256 indirizzi (ricerca del 29/11/2026). Per questo l'indirizzo di un server non resta «Automatic»: si toglie con il cestino della sua riga, si riscrive a mano, e sul server `bash /srv/app/infra/scripts/check-brevo-api.sh` deve stampare `riuscito: …`. Il 29/11/2026 si è fatto per `145.14.158.72` (FON-T07b, E13).
 
 Il worker raggiunge Brevo dall'IPv4 del server (la rete `internal` di Compose è solo IPv4); l'IPv6 sta nell'elenco perché è anch'esso un indirizzo del server (record `AAAA`).
 
