@@ -216,7 +216,7 @@ I pacchetti dell'host (`apt upgrade`, riavvii, e più avanti `rclone` e `k6`) li
 
 ## Firewall di Hostinger (FON-T07a)
 
-Secondo livello oltre a ufw (01 §Server). Lo imposta l'utente nel pannello di Hostinger, per **ciascuna** delle due VPS: VPS → Sicurezza → Firewall → nuova configurazione, associata alla VPS.
+Secondo livello oltre a ufw (01 §Server). Lo imposta l'utente nel pannello di Hostinger: VPS → Sicurezza → Firewall. Le due VPS usano la stessa configurazione, `gestionale-base`: dopo una modifica si sincronizzano tutte e due con «Sincronizza» (FON-T07b, righe D6 e D7).
 
 Regole in ingresso, nell'ordine:
 
@@ -225,9 +225,12 @@ Regole in ingresso, nell'ordine:
 | 1 | Accetta | TCP | 22 | qualsiasi |
 | 2 | Accetta | TCP | 80 | qualsiasi |
 | 3 | Accetta | TCP | 443 | qualsiasi |
-| 4 | Rifiuta | qualsiasi | qualsiasi | qualsiasi |
+| 4 | Accetta | ICMPv6 | qualsiasi | qualsiasi |
+| 5 | Rifiuta | qualsiasi | qualsiasi | qualsiasi |
 
 Niente UDP (HTTP/3 è disattivato). La prova delle porte dall'esterno (`nmap`, FON-T07b e collaudo C13) non distingue questo firewall da ufw: per questo l'utente legge le regole nel pannello e le detta a Claude, che le annota in `docs/verifiche/fon-t07a-esito.md`. A ogni modifica nel pannello si aggiorna questa tabella.
+
+Il 27/11/2026, in FON-T07b, l'utente ha aggiunto la regola 4, per la scoperta della MTU del percorso in IPv6 («Caddy e certificati», DOM-T02, «Firewall di Hostinger», «Rischio per le connessioni IPv6»). Lo stesso giorno ha tolto una regola «Accept · TCP · Any · Any», che accettava ogni porta TCP e non era fra le regole lette il 14/11/2026 (`docs/verifiche/fon-t07a-esito.md`, riga F1). Le regole dopo la modifica sono in `docs/verifiche/fon-t07b-esito.md`, riga D6. La regola 5 è quella fissa di Hostinger, sempre in fondo.
 
 ---
 
@@ -387,7 +390,7 @@ I rapporti DMARC di entrambe le zone arrivano a `dmarc@foondaco.com`, inoltrati 
 
 Nella versione precedente del pannello lo stesso si fa dalla zona: «Email» → «Email Routing» → «Get started», poi «Add records and enable».
 
-La destinazione deve restare la casella di `ADMIN_ALERT_EMAIL` (06 DOM-012). Oggi la variabile non esiste ancora sui server: l'utente la scrive in FON-T07b. In quel momento, e a ogni cambio della variabile, l'utente controlla che la destinazione di Email Routing coincida. Se non coincide, aggiunge la nuova destinazione, la verifica, ci sposta `dmarc@foondaco.com` e rifà la prova del punto 8.2.
+La destinazione deve restare la casella di `ADMIN_ALERT_EMAIL` (06 DOM-012). La variabile c'è sui server da FON-T07b, in `app.env`, `worker.env` e `migrate.env`, e la destinazione di Email Routing coincide: l'utente l'ha confermato il 27/11/2026 per tutti e due i server (esito di FON-T07b, riga E16). A ogni cambio della variabile l'utente controlla di nuovo che la destinazione coincida. Se non coincide, aggiunge la nuova destinazione, la verifica, ci sposta `dmarc@foondaco.com` e rifà la prova del punto 8.2.
 
 ### 5. Record di Brevo (utente), su ciascuna zona
 
@@ -522,8 +525,8 @@ Il tag è la versione di Caddy, un trattino e il numero di revisione (06 §Compi
 
 | Tag | Caddyfile | Commit | Digest | Pubblicata | Dove gira |
 |---|---|---|---|---|---|
-| `2.11.9-1` | di avvio: `respond "In arrivo - {remote_host}" 200` al posto di `reverse_proxy app:3000`, unica riga diversa | `082e5fc` | `sha256:58ad41dca747143904e76c5b1372273ad89443917904d3859f8097103550bc5a` | 24/11/2026 | server di test e produzione, fino a FON-T07b |
-| `2.11.9-2` | quello del repository, con `reverse_proxy app:3000` | `0aa6289` | `sha256:49f16de0dda82b10c3a9af19c0efa50e16053b6a20a018f3c81b68c820e46ec7` | 25/11/2026 | nessuno, è solo scaricata sul server di test: la mette in servizio FON-T07b |
+| `2.11.9-1` | di avvio: `respond "In arrivo - {remote_host}" 200` al posto di `reverse_proxy app:3000`, unica riga diversa | `082e5fc` | `sha256:58ad41dca747143904e76c5b1372273ad89443917904d3859f8097103550bc5a` | 24/11/2026 | non più in uso dal 27/11/2026: server di test e produzione fino a FON-T07b |
+| `2.11.9-2` | quello del repository, con `reverse_proxy app:3000` | `0aa6289` | `sha256:49f16de0dda82b10c3a9af19c0efa50e16053b6a20a018f3c81b68c820e46ec7` | 25/11/2026 | server di test e produzione, dal 27/11/2026 (FON-T07b) |
 
 La revisione di avvio esiste solo in un commit del ramo `dom-t02`, con il Caddyfile di avvio e `CADDY_TAG=2.11.9-1`. Il commit successivo ha rimesso la riga del `reverse_proxy` e `CADDY_TAG=2.11.9-2`. La risposta di avvio mostra a chi chiama il proprio indirizzo, come lo vede Caddy: così si prova che arriva l'indirizzo vero del client, in IPv4 e in IPv6 (06 §DNS).
 
@@ -588,7 +591,7 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
    - Se il controllo automatico di Claude Code ferma la lettura, perché il file si chiama `.env` (è successo il 24/11/2026), si controlla per impronta: `ssh test sha256sum /srv/app/.env` deve dare `35bf9ab9919ab65b0bcfcaca716b26375a60bf251db82acf2eaed672d7496d4e`, la stessa di `printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=bootstrap\n" | sha256sum` su yoo.
    - Proprietario: `ssh test 'stat -c "%U %a %F" /srv/app/.env'` risponde `deploy 664 regular file`.
    - I tre tag servono a Compose per caricare il progetto, anche per un solo servizio (FON-002).
-   - `APP_TAG` lo aggiorna FON-T07b, `POSTGRES_TAG` lo aggiorna OPS-T01a.
+   - `POSTGRES_TAG` l'ha aggiornato OPS-T01a (`18.7-1`), `CADDY_TAG` FON-T07b (`2.11.9-2`, 27/11/2026). `APP_TAG=bootstrap` è rimasto: è il tag dell'immagine dell'app pubblicata da FON-T07b. Dai rilasci automatici il file lo riscrive `deploy.sh` (01, «CI/CD (GitHub Actions)», FON-T08).
    - Il file contiene solo tag, non segreti.
 5. `/srv/app/deploy-env`: `ssh test 'printf "test\n" > /srv/app/deploy-env'` (in produzione `prod`). Da qui `/srv/app/dc` sceglie `compose.test.yml` o `compose.prod.yml`, e `deploy.sh` non lo tocca mai.
    - Controllo: `ssh test cat /srv/app/deploy-env`, oppure per impronta, come al passo 4: `ssh test sha256sum /srv/app/deploy-env` dà `f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2` per `test` e `49d5c577f2810d67653c0031933534b8ce82dffe4676bd0222af797d379fc9fd` per `prod` (`printf "test\n" | sha256sum` su yoo).
@@ -658,27 +661,26 @@ Brevo non pubblica indirizzi IPv6 per i webhook: una sua chiamata in IPv6 riceve
 
 Le regole sono quelle di «Firewall di Hostinger (FON-T07a)». Controllo di DOM-T02, riga A2 dell'esito:
 - **Attivazione.** Il gruppo di regole (`gestionale-base`) si accende su ciascuna VPS con l'interruttore accanto al suo nome, nella pagina «Sicurezza» → «Firewall» della VPS. Non basta che il gruppo esista e compaia nella pagina. Il 24/11/2026 l'interruttore era spento su tutte e due le VPS. L'ha acceso l'utente il 24/11/2026, prima sul server di test e poi in produzione. Il pannello avverte che l'attivazione può richiedere fino a 5 minuti.
-- **Prova che è acceso**, dall'altro server: `ping` e `ping -6` non rispondono, `nc -z -v -w 5 <indirizzo> 22` risponde, in IPv4 e in IPv6. Con l'interruttore spento il ping risponde.
+- **Prova che è acceso**, dall'altro server: `nc -z -v -w 5 <indirizzo> 22` risponde, in IPv4 e in IPv6, e `ping -4` non risponde. Al controllo di DOM-T02 non rispondeva nemmeno `ping -6`; dal 27/11/2026 risponde, per la regola ICMPv6 (FON-T07b, riga D8). Con l'interruttore spento risponde anche `ping -4`.
 - **Porte senza ascolto.** Su questi server una porta consentita, ma senza niente in ascolto, non rifiuta la connessione: va in timeout, come una porta bloccata. Succedeva alle porte 80 e 443 prima dell'avvio di Caddy, anche con il firewall di Hostinger spento e con ufw che le consente (esito, riga A2). Quindi un timeout sulle porte 80 e 443 non dice se le blocca un firewall o se Caddy non è in ascolto: prima si controlla Caddy, con `/srv/app/dc ps`.
-- **IPv6 e ICMP.** Le regole valgono anche per IPv6. ICMP e ICMPv6 in ingresso non passano: nessuna regola li accetta, e la quarta scarta tutto il resto. Passano invece le risposte al traffico che parte dal server: ping, DNS, HTTPS verso Let's Encrypt, Cloudflare e GHCR.
+- **IPv6 e ICMP.** Le regole valgono anche per IPv6. ICMPv6 in ingresso passa: lo accetta la quarta regola, aggiunta il 27/11/2026 (FON-T07b, riga D6). ICMP in IPv4 in ingresso non passa: nessuna regola lo accetta, e la quinta scarta tutto il resto. Passano invece le risposte al traffico che parte dal server: ping, DNS, HTTPS verso Let's Encrypt, Cloudflare e GHCR.
 - **Rischio per le connessioni IPv6.** In IPv6 i router non spezzano i pacchetti troppo grandi per un tratto del percorso. Li scartano, e al server mandano un messaggio ICMPv6 «Packet Too Big», da cui il server impara la misura giusta: è la scoperta della MTU del percorso (PMTUD).
-  - Non si può provare se il firewall lascia passare questi messaggi.
-  - Se li scarta, con un client che ha un tratto di rete più stretto di 1500 byte (un tunnel, una VPN, alcune linee) la connessione si apre, ma i pacchetti grandi non arrivano: per esempio il certificato TLS o una pagina. Il client resta in attesa.
-  - In IPv4 può succedere lo stesso con i messaggi ICMP «Fragmentation Needed».
+  - Se il firewall scarta questi messaggi, con un client che ha un tratto di rete più stretto di 1500 byte (un tunnel, una VPN, alcune linee) la connessione si apre, ma i pacchetti grandi non arrivano: per esempio il certificato TLS o una pagina. Il client resta in attesa.
+  - In IPv6, dal 27/11/2026, la quarta regola accetta ICMPv6 da qualsiasi origine, quindi anche «Packet Too Big». È il rimedio della nota della revisione di DOM-T02 (06 §DNS), deciso dall'utente il 26/11/2026 («Primo avvio completo (FON-T07b)», «Prima dei server», punto 2). Il passaggio di «Packet Too Big» non si prova direttamente: `ping -6`, che risponde (FON-T07b, riga D8), prova che la regola è attiva.
+  - In IPv4 il rischio resta: lo stesso ruolo lo hanno i messaggi ICMP «Fragmentation Needed», e nessuna regola accetta ICMP in IPv4. Così `ping -4` resta la prova che il firewall è acceso (FON-T07b, riga D7).
   - Se qualcuno segnala pagine che si bloccano solo da certe reti, si controlla prima questo.
-  - Il rimedio è una regola che accetta ICMPv6 prima della quarta. Cambia le regole di FON-T07a: si decide nel piano di FON-T07b, prima che arrivi traffico vero (06 §DNS, nota della revisione di DOM-T02).
 
 #### Intervalli dei webhook di Brevo
 
 `not remote_ip 1.179.112.0/20 172.246.240.0/20` nel Caddyfile: solo IPv4.
 
-La fonte è l'articolo del centro assistenza di Brevo «Brevo IP ranges: List of publicly exposed services» (help.brevo.com, articolo 15127404548498), sezione «Webhook IP ranges». Il contenuto risulta modificato il 9/9/2026; il controllo è del 24/11/2026. Vale per i webhook di marketing, transazionali e delle automazioni.
+La fonte è l'articolo del centro assistenza di Brevo «Brevo IP ranges: List of publicly exposed services» (help.brevo.com, articolo 15127404548498), sezione «Webhook IP ranges». Il contenuto risulta modificato il 9/9/2026; il controllo è del 26/11/2026, fatto dall'utente nel browser, con la schermata della sezione «Webhook IP ranges»: intervalli invariati, gli stessi del Caddyfile. Vale per i webhook di marketing, transazionali e delle automazioni.
 
 Non si usa la pagina per sviluppatori «Secure webhook calls»: rimanda per errore all'articolo 208848409, che elenca gli indirizzi da cui Brevo invia le email.
 
-Come ripetere il controllo: si apre l'articolo e si confrontano gli intervalli della sezione «Webhook IP ranges» con la riga `not remote_ip` del Caddyfile. Si ripete prima di FON-T07b, che registra il webhook su Brevo, e a ogni nuova revisione dell'immagine.
+Come ripetere il controllo: si apre l'articolo e si confrontano gli intervalli della sezione «Webhook IP ranges» con la riga `not remote_ip` del Caddyfile. Si ripete a ogni nuova revisione dell'immagine di Caddy; quello prima di FON-T07b, che registra il webhook su Brevo, è stato fatto il 26/11/2026.
 
-Se gli intervalli sono cambiati, serve un compito con una revisione nuova dell'immagine, che cambia:
+Se gli intervalli sono cambiati serve una revisione nuova dell'immagine: al controllo di FON-T07b l'avrebbe fatta FON-T07b (`specs/README.md`, FON-T10); dopo, un compito aperto apposta. La revisione cambia:
 - il Caddyfile;
 - la costante `BREVO_WEBHOOK_RANGES` di `tests/unit/infra/caddy.test.ts`;
 - 06 §Caddy.
@@ -697,12 +699,84 @@ La data del controllo si aggiorna qui.
 
 La sezione «DNS ed email (DOM-T01)», «Punti lasciati ai compiti successivi», aveva lasciato a DOM-T02 tre punti. Esito di ciascuno:
 - **Intervalli IP dei webhook di Brevo:** controllati e scritti nel Caddyfile («Intervalli dei webhook di Brevo», qui sopra).
-- **IPv6:** rete `edge` con IPv6 («IPv6», qui sopra). Le prove in IPv6 e quelle sull'indirizzo del client sono in `docs/verifiche/dom-t02-esito.md`. Il firewall di Hostinger copre anche IPv6, e ICMP e ICMPv6 in ingresso non passano («Firewall di Hostinger», qui sopra; esito, riga A2).
+- **IPv6:** rete `edge` con IPv6 («IPv6», qui sopra). Le prove in IPv6 e quelle sull'indirizzo del client sono in `docs/verifiche/dom-t02-esito.md`. Il firewall di Hostinger copre anche IPv6. Al controllo di DOM-T02 ICMP e ICMPv6 in ingresso non passavano (esito, riga A2); dal 27/11/2026 passa ICMPv6, non ICMP in IPv4 (FON-T07b, riga D6; «Firewall di Hostinger», qui sopra).
 - **Formato dei token e modulo di Caddy:** il modulo è fissato alla v0.2.4 nel Dockerfile, e lo controlla `tests/unit/infra/caddy.test.ts`. La forma del valore in `caddy.env` la controlla l'utente («File di ambiente dei server», DOM-T02), il token passa dal filtro qui sopra.
 
 ### FON-T07b
 
-_Da scrivere in FON-T07b:_ revisione dell'immagine Caddy con `reverse_proxy` e aggiornamento di `CADDY_TAG`.
+FON-T07b mette in servizio su ciascun server la revisione `2.11.9-2`, quella con `reverse_proxy app:3000`, già pubblicata da DOM-T02 (tabella di «Revisioni e `infra/versions.env`», qui sopra). Il Caddyfile non cambia: gli intervalli di Brevo, ricontrollati il 26/11/2026, sono gli stessi («Intervalli dei webhook di Brevo», qui sopra), quindi non serve una revisione nuova, e `CADDY_TAG` di `infra/versions.env` resta `2.11.9-2`. Sul server cambia solo `CADDY_TAG` in `/srv/app/.env`, da `2.11.9-1` a `2.11.9-2`: `APP_TAG=bootstrap` e `POSTGRES_TAG=18.7-1` ci sono già (DOM-T02, OPS-T01a). La lista di controllo è `docs/verifiche/fon-t07b.md`, le cui righe (E4, E32, …) sono le sigle usate qui; gli esiti vanno in `docs/verifiche/fon-t07b-esito.md`.
+
+Caddy cambia per ultimo, al passo 8 di «Primo avvio completo (FON-T07b)», quando `app` e `worker` sono già in esecuzione: fino ad allora risponde la revisione di avvio. Per il server è un'immagine nuova, quindi valgono le regole di 06 §Caddy («Aggiornare Caddy o il modulo», qui sopra):
+- prima del passaggio si controlla la versione del modulo DNS nell'immagine (E5);
+- dal passo 2 al passo 8 (righe da E3 a E36) ogni comando `/srv/app/dc` passa dal filtro del token («Filtro del token», qui sopra), anche quando sta dentro uno script di controllo: allora passa dal filtro l'uscita dello script. Dopo E36, su quel server, il filtro non serve più.
+
+I certificati restano quelli del volume `app_caddy_data`: il container ricreato con l'immagine nuova li ritrova, e Caddy non ne chiede di nuovi. Lo provano le impronte lette dall'altro server prima (E7) e dopo (F1), e il log di Caddy (E36).
+
+#### Passaggio alla `2.11.9-2` (Claude, come `deploy`)
+
+Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `test`, e le prove dall'altro server partono da `test`. Ogni comando verso `prod` lo conferma l'utente, uno alla volta, anche quando prova il server di test. Nei comandi `/srv/app/dc` il filtro del token è scritto per intero, come in «Filtro del token», qui sopra: si lanciano così come sono.
+
+Al passo 2 di «Primo avvio completo (FON-T07b)»:
+
+1. Immagine (E4): `ssh test docker pull ghcr.io/jinoesfoo/gestionale-negozi-caddy:2.11.9-2`. Riuscito, con il digest della tabella, `sha256:49f16de0dda82b10c3a9af19c0efa50e16053b6a20a018f3c81b68c820e46ec7`.
+2. Modulo (E5): `ssh test docker run --rm ghcr.io/jinoesfoo/gestionale-negozi-caddy:2.11.9-2 caddy list-modules --versions --skip-standard` elenca un solo modulo non standard, `dns.providers.cloudflare v0.2.4`. Il comando nomina l'immagine con il suo tag, senza Compose: `/srv/app/dc` prenderebbe ancora la `2.11.9-1` di `/srv/app/.env`. Non legge `caddy.env`, quindi non può stampare il token.
+3. Filtro (E6): i due comandi di prova di «Filtro del token», qui sopra (in produzione con `prod`). Del primo la riga normale esce uguale e le altre quattro escono sostituite; il secondo risponde `esito-diverso-da-zero`: con `set -o pipefail;` un comando che fallisce dà un esito diverso da 0 anche passando dal filtro.
+4. Certificati serviti oggi (E7), dall'altro server: la radice e il jolly, chiesto con `app.`. Per il server di test:
+   ```bash
+   ssh prod 'openssl s_client -connect 145.14.158.72:443 -servername foondaco.it </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 -subject -issuer -dates'
+   ssh prod 'openssl s_client -connect 145.14.158.72:443 -servername app.foondaco.it </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 -subject -issuer -dates'
+   ```
+   Per la produzione gli stessi da `test`, con `91.108.122.251`, `foondaco.com` e `app.foondaco.com`. Attesi:
+   - il primo con `subject=CN=foondaco.it`, il secondo con `subject=CN=*.foondaco.it` (in produzione `foondaco.com`);
+   - due impronte (`sha256 Fingerprint=…`), da annotare nell'esito;
+   - emittente Let's Encrypt, senza «STAGING»;
+   - validità (`notBefore` e `notAfter`, in ora di Greenwich): sul server di test dal 24/11/2026 al 22/02/2027, in produzione dal 25/11/2026 al 23/02/2027.
+
+Al passo 8, dopo E31:
+
+5. Impronta prima (E32): `ssh test sha256sum /srv/app/.env` dà `8a2d6107735a3ace05a65c19438bffb9185ece5c0cd93050562a853237c38889`, l'impronta delle tre righe di OPS-T01a: `CADDY_TAG=2.11.9-1`, `APP_TAG=bootstrap`, `POSTGRES_TAG=18.7-1`. Con un'altra impronta ci si ferma: il file non è quello da cui il passaggio parte.
+6. Il file riscritto (E33): tutte e tre le righe, con la sola `CADDY_TAG` cambiata; poi l'impronta e il proprietario.
+   ```bash
+   ssh test 'printf "CADDY_TAG=2.11.9-2\nAPP_TAG=bootstrap\nPOSTGRES_TAG=18.7-1\n" > /srv/app/.env'
+   ssh test sha256sum /srv/app/.env
+   ssh test 'stat -c "%U %a %F" /srv/app/.env'
+   ```
+   L'impronta è `19fe598dd1bc970635755ab5a22db42ab741991ee041a4be4e548dfe6fd63dd1`, la stessa di `printf "CADDY_TAG=2.11.9-2\nAPP_TAG=bootstrap\nPOSTGRES_TAG=18.7-1\n" | sha256sum` su yoo. `stat` risponde `deploy 664 regular file`: il `>` riscrive il contenuto e lascia proprietario e permessi. Il file contiene solo i tag delle immagini; da FON-T08 lo riscrive `deploy.sh` a ogni rilascio.
+7. Avvio (E34): `ssh test 'set -o pipefail; /srv/app/dc up -d 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. Esito 0, nessuna riga nascosta dal filtro. Compose ricrea solo `caddy`; `pgbackrest-init` può ripartire e finire subito, con il file indicatore.
+8. Stato (E35): `ssh test 'set -o pipefail; /srv/app/dc ps 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. `caddy` con l'immagine `ghcr.io/jinoesfoo/gestionale-negozi-caddy:2.11.9-2`, «Up»; `postgres`, `app` e `worker` «Up» da prima di E34, cioè non ricreati.
+9. Log di Caddy (E36): `ssh test 'set -o pipefail; /srv/app/dc logs --no-color caddy 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. È il log del container ricreato in E34, che parte dalla ricreazione: il container vecchio non c'è più. Attesi:
+   - nessun rilascio di certificati, cioè nessuna voce «obtaining certificate» né «certificate obtained successfully»: Caddy usa quelli del volume `app_caddy_data`;
+   - per `srv0`, la voce «server running» con `"protocols":["h1","h2"]`;
+   - nessuna riga nascosta dal filtro e nessun errore (nessuna voce con `"level":"error"`). Gli avvisi «HTTP/2 skipped because it requires TLS» e «HTTP/3 skipped because it requires TLS», del server dei reindirizzamenti della porta 80, sono attesi («Avvio e controlli sul server», qui sopra).
+
+   Da qui, su questo server, il filtro non serve più.
+
+Al passo 9:
+
+10. Certificati invariati (F1): i due comandi del punto 4. Le stesse impronte e le stesse date di E7: nessun certificato nuovo.
+
+Se un esito non è quello atteso ci si ferma, e il passo successivo si decide con l'utente. Per tornare alla revisione di avvio bastano `/srv/app/.env` riscritto con `CADDY_TAG=2.11.9-1` (l'impronta di E32) e un `up -d` attraverso il filtro: il volume dei certificati resta lo stesso.
+
+Passaggio alla `2.11.9-2` su ciascun server, con la data:
+
+| Server | Passaggio (E33–E36) | Certificati invariati (F1) |
+|---|---|---|
+| test | 27/11/2026 | 27/11/2026 |
+| produzione | 27/11/2026 | 27/11/2026 |
+
+#### Keep-alive fra Caddy e l'app
+
+Caddy tiene aperte le connessioni inattive verso l'app per 2 minuti: è il `keepalive` predefinito del trasporto http di `reverse_proxy`, che il Caddyfile non cambia. Node, da solo, le chiude dopo 5 secondi. Se Caddy riusa una connessione proprio mentre Node la chiude, una richiesta che Go non ripete da sé, come il POST di un webhook, riceve un 502.
+
+Il rimedio l'ha deciso l'utente il 26/11/2026, dentro FON-T07b (01, note del piano, «Keep-alive fra Caddy e l'app»): `ENV KEEP_ALIVE_TIMEOUT=125000` nella fase finale del `Dockerfile` dell'app. Node tiene una connessione inattiva per 125 secondi, più dei 120 di Caddy: così chiude sempre prima Caddy, e il Caddyfile non cambia. La riga la vincola il test `06§Caddy` di `tests/unit/infra/dockerfile.test.ts`.
+
+[VERIFICA] del 26/11/2026, su Next 16.4.6 e Node 24.22.3, le versioni dell'immagine:
+- il `server.js` di Next in modalità standalone legge `KEEP_ALIVE_TIMEOUT` e lo passa a `server.keepAliveTimeout`;
+- una connessione rimasta inattiva per 95 secondi, oltre `headersTimeout` (60 s), risponde ancora alla richiesta successiva: `headersTimeout` non va toccato.
+
+Prove:
+- B6: nell'ambiente dell'immagine c'è `KEEP_ALIVE_TIMEOUT=125000` («Primo avvio completo (FON-T07b)», «Immagine dell'app `bootstrap`»);
+- E31: la risposta di `/api/health`, chiesta dall'interno del container `app` con `fetch` di Node, che tiene la connessione aperta, ha l'intestazione `keep-alive` con `timeout=125`: Node chiude una connessione inattiva dopo 125 secondi, cioè dopo Caddy. È la stessa richiesta di E30, con il comando del passo 7 di «Primo avvio completo (FON-T07b)». Con `timeout=5` l'immagine non ha la variabile: ci si ferma.
 
 ## Archivi S3 (OPS-T03)
 
@@ -1835,7 +1909,7 @@ Il tag è la versione di PostgreSQL del `FROM`, un trattino e il numero di revis
 
 | Tag | Commit | Digest | pgBackRest, jq, ca-certificates | Pubblicata | Dove gira |
 |---|---|---|---|---|---|
-| `18.7-1` | `b445a51` | `sha256:b35aa4526edd3a11082b814be8be31a129534d8687c8688d0f423fcd4cf7c908` | `2.60.1-1.pgdg13+1`, `1.7.1-6+deb13u4`, `20250419+deb13u1` | 26/11/2026 | scaricata sul server di test e in produzione; PostgreSQL lo avvia FON-T07b |
+| `18.7-1` | `b445a51` | `sha256:b35aa4526edd3a11082b814be8be31a129534d8687c8688d0f423fcd4cf7c908` | `2.60.1-1.pgdg13+1`, `1.7.1-6+deb13u4`, `20250419+deb13u1` | 26/11/2026 | server di test e produzione, dal 27/11/2026: PostgreSQL l'ha avviato FON-T07b |
 
 Le versioni dei pacchetti non sono fissate nel Dockerfile: ogni costruzione prende quelle del giorno, e i server usano l'immagine pubblicata, fissata dal digest. Per questo, a ogni revisione nuova, le versioni si annotano nella tabella. Se pgBackRest è cambiato rispetto alla riga precedente:
 - si leggono le note di rilascio fra le due versioni (`https://pgbackrest.org/release.html`);
@@ -1883,7 +1957,7 @@ Docker gira fuori dalla sandbox solo con un comando semplice per riga. Un `docke
 
 #### Preparazione di un server (Claude, come `deploy`)
 
-Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `test`, e ogni comando verso `prod` lo conferma l'utente. PostgreSQL non si avvia: lo avvia FON-T07b.
+Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `test`, e ogni comando verso `prod` lo conferma l'utente. La preparazione non avvia PostgreSQL: l'ha avviato FON-T07b il 27/11/2026, su tutti e due i server.
 
 1. Copia di `infra/` del commit corrente, con `git status --short --ignored infra` vuoto:
    - copia: `rsync -rlpt --delete infra/ test:/srv/app/infra/`;
@@ -1893,7 +1967,7 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
 2. `/srv/app/.env`: `ssh test 'printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=18.7-1\n" > /srv/app/.env'`.
    - Controllo per impronta: `ssh test sha256sum /srv/app/.env` dà `8a2d6107735a3ace05a65c19438bffb9185ece5c0cd93050562a853237c38889`, la stessa di `printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=18.7-1\n" | sha256sum` su yoo.
    - Proprietario: `ssh test 'stat -c "%U %a %F" /srv/app/.env'` risponde `deploy 664 regular file`.
-   - Caddy resta sulla revisione di avvio e l'app su `bootstrap` fino a FON-T07b, che cambia quei due valori.
+   - Caddy è rimasto sulla revisione di avvio fino al 27/11/2026: quel giorno FON-T07b ha cambiato solo `CADDY_TAG`, da `2.11.9-1` a `2.11.9-2`, su tutti e due i server. `APP_TAG=bootstrap` resta: è il tag dell'immagine dell'app pubblicata da FON-T07b.
 3. `ssh test docker pull ghcr.io/jinoesfoo/gestionale-negozi-postgres:18.7-1`: il digest è quello della tabella.
 4. L'utente scrive `postgres.env`: «File di ambiente dei server», sottosezione OPS-T01a.
 5. Prova del bucket: `ssh test bash /srv/app/infra/scripts/check-pgbackrest-repo.sh`.
@@ -1937,7 +2011,7 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
 
 #### Punti lasciati ai compiti successivi
 
-- **FON-T07b**: il primo avvio della configurazione completa, con `pgbackrest-init`; il primo backup completo (`bash /srv/app/infra/scripts/backup.sh full`); la prova OPS-001 sul server di test; la prova del file indicatore con le righe di `pgbackrest-init` (01, FON-T07b, nota del piano di OPS-T01a).
+- **FON-T07b**, fatto il 27/11/2026 («Primo avvio completo (FON-T07b)»): il primo avvio della configurazione completa, con `pgbackrest-init`, sui due server; il primo backup completo sui due server, lanciato con `systemctl --user start backup@full.service`, che esegue `backup.sh full` e prova anche il servizio dei timer; la prova OPS-001 e la prova del file indicatore con le righe di `pgbackrest-init` (01, FON-T07b, nota del piano di OPS-T01a), sul server di test. In produzione la seconda esecuzione di `pgbackrest-init` è stata quella di E26.
 - **OPS-T01b**: il comando vero `ops:record-backup`. Fino ad allora `backup.sh` salta la registrazione con l'avviso del codice 64. Poi la prova di ripristino mensile, con il file scritto a mano e le avvertenze di «Configurazione di pgBackRest».
 - **OPS-T04**: la notte del passaggio all'ora solare, fra il differenziale del sabato e il completo della domenica passano 25 ore, più la differenza di durata dei due backup: vicino alla soglia di 26 ore di OPS-010.
 - **FON-T08**: `deploy.sh` copia `infra/` ma non reinstalla i timer. Un compito che cambia `infra/systemd/` li reinstalla (passo 6 della preparazione).
@@ -2095,7 +2169,298 @@ Copia fuori linea di `postgres.env`, nelle note `postgres.env · test` e `postgr
 
 ### FON-T07b
 
-_Da scrivere in FON-T07b:_ `app.env`, `worker.env`, `migrate.env` (compresa la chiave `sk_test_` della sandbox Stripe di quel server).
+`app.env`, `worker.env` e `migrate.env`, al posto dei file vuoti di DOM-T02, dagli esempi di `infra/env.example/`. L'utente li scrive su ciascun server al passo 3 di «Primo avvio completo (FON-T07b)», dopo i preparativi dei punti 1–3 qui sotto (D1–D5), che si fanno prima di cominciare sui server. Le sigle (D1, E8, …) sono le righe di `docs/verifiche/fon-t07b.md`; gli esiti vanno in `docs/verifiche/fon-t07b-esito.md`.
+
+Regole dei tre file:
+- ogni file ha esattamente i nomi del suo esempio, una riga per nome, nella forma `NOME=valore`, senza apici, spazi o commenti in coda, tranne le due facoltative (sotto): 20 righe in `app.env`, 21 in `worker.env`, 14 in `migrate.env`. `migrate.env` ha anche `DATABASE_JOBS_URL` e `ISOLATION_APP_DATABASE_URL`, per `jobs:send` (C26) e `isolation-check` (C12). Lo controlla `check-env-app.sh` (punto 5);
+- nessun valore con `CAMBIA`, e valori veri fin dal primo avvio, compresi `HEALTH_TOKEN` (OPS-T04 scrive solo `SENTRY_DSN`) e, in tutti e tre i file, la chiave `sk_test_` della sandbox Stripe di quel server;
+- i segnaposto dell'avvio iniziale (01 §Variabili d'ambiente), che iniziano con `placeholder`, solo in `STRIPE_WEBHOOK_SECRET` (fino a BIL-T02), `SENTRY_DSN` (fino a OPS-T04), `SDI_PROVIDER`, `SDI_API_KEY` e `SDI_API_URL` (fino a BIL-T11);
+- le facoltative ancora senza valore come nell'esempio, `NOME="" # facoltativa`: `STRIPE_PORTAL_CONFIGURATION_ID` in `app.env` (fino a BIL-T01) e `STRIPE_TEST_CLOCK_SETUP` in `migrate.env`;
+- permessi 600 e proprietario `deploy`: si scrivono come `deploy`, con `umask 077`.
+
+Valori di ciascun server, che non sono segreti:
+
+| | Server di test | Produzione |
+|---|---|---|
+| `APP_ENV` | `test` | `prod` |
+| `PUBLIC_BASE_DOMAIN` | `foondaco.it` | `foondaco.com` |
+| `S3_BUCKET`, il bucket dei file | `foondaco-file-test` | `foondaco-file` |
+| Chiave S3 dei file (voce del gestore di password) | `Hetzner S3 · file-test · file-test` | `Hetzner S3 · file-prod · file-prod` |
+| `EMAIL_FROM` | `noreply@foondaco.it` | `noreply@foondaco.com` |
+| Chiave `sk_test_` | della sandbox Stripe del server di test | della sandbox Stripe di produzione |
+| Password del database (nota) | `postgres.env · test` | `postgres.env · prod` |
+| Segreti nuovi (nota, punto 1) | `app.env e worker.env · test` | `app.env e worker.env · prod` |
+
+Uguali sui due server: `NODE_ENV=production`, `S3_ENDPOINT=https://fsn1.your-objectstorage.com`, `S3_REGION=fsn1`, `EMAIL_PROVIDER=brevo`. `check-env-app.sh` accetta per ciascun server solo i suoi valori: il suo `APP_ENV`, il suo dominio in `PUBLIC_BASE_DOMAIN`, il suo bucket dei file ed `EMAIL_FROM` esattamente `noreply@` seguito dal suo dominio. `ADMIN_ALERT_EMAIL` è la casella degli avvisi dell'amministratore: la stessa nei tre file, e la destinazione di `dmarc@foondaco.com` in Email Routing (punto 8). Non è un segreto, ma non sta in questo README: l'utente la scrive sul server.
+
+#### 1. Segreti nuovi (D1, utente, su yoo)
+
+Cinque valori nuovi per server, mai uguali fra i due server:
+- `BETTER_AUTH_SECRET`, `EMAIL_WEBHOOK_TOKEN` e `HEALTH_TOKEN`: 64 caratteri esadecimali (`openssl rand -hex 32`);
+- `JOB_PAYLOAD_KEY` e `SHOP_SECRETS_KEY`: 32 byte in base64, cioè 44 caratteri con `=` in fondo (`openssl rand -base64 32`), come dice l'esempio.
+
+`EMAIL_WEBHOOK_TOKEN` è esadecimale perché va nell'indirizzo del webhook di Brevo (`?k=…`, «Primo avvio completo (FON-T07b)», H): il gestore lo legge con `searchParams.get('k')`, che trasforma un `+` di base64 in uno spazio, e il token non coinciderebbe più.
+
+Nel tuo terminale di yoo, non sul server, un solo comando stampa le cinque righe, già nella forma `NOME=valore`:
+
+```bash
+for n in BETTER_AUTH_SECRET EMAIL_WEBHOOK_TOKEN HEALTH_TOKEN; do printf '%s=%s\n' "$n" "$(openssl rand -hex 32)"; done; for n in JOB_PAYLOAD_KEY SHOP_SECRETS_KEY; do printf '%s=%s\n' "$n" "$(openssl rand -base64 32)"; done
+```
+
+Seleziona e copia le cinque righe tutte insieme, e incollale nel testo di una voce nuova del gestore di password di tipo **nota**, con il titolo `app.env e worker.env · test` (in produzione `app.env e worker.env · prod`). Salva la voce, riaprila e controlla che le righe siano cinque e intere. Poi aggiorna la copia sigillata con le stesse righe, e pulisci lo schermo con `clear`. Il comando si lancia una volta per server, perché ogni server ha i suoi valori. I valori non vanno mai in chat né in una schermata. Rispondi a Claude «fatto».
+
+#### 2. Chiave di Stripe (D2, D3, utente, su yoo)
+
+La chiave `sk_test_` della sandbox Stripe di quel server (`AVVIO.md` §7) si prova prima di scriverla sul server, dal tuo terminale di yoo. Passa a `curl` dallo standard input (`curl -K -`): non compare mai sulla riga di comando, né nella cronologia. Un comando alla volta:
+
+```bash
+read -rs K
+printf 'user = "%s:"\n' "$K" | curl -s -K - https://api.stripe.com/v1/account | jq -r .id
+unset K
+```
+
+Dopo il `read` incolla la chiave, copiata dalla sua voce del gestore di password con il pulsante di copia (non si vede), e premi Invio. Il secondo comando stampa solo l'`id` dell'account, `acct_…`: deve essere quello che il Dashboard di Stripe mostra per la sandbox di quel server. Dove lo mostra, dalla documentazione di Stripe e da confermare nel pannello (valgono i nomi che mostra): nella sandbox di quel server, scelta dal menu dell'account in alto a sinistra, le impostazioni (l'icona dell'ingranaggio) → «Business» → «Account details», con l'id sulla destra, alla voce «Account ID». Se non lo trovi, fermati e dillo a Claude, con una schermata solo del menu: la pagina dei dati dell'account può mostrare anche i tuoi dati. L'id non è un segreto: detta a Claude l'id, e nient'altro della risposta (D2). Con `null` la chiave non è valida o non è intera: la ricopi dalla voce e riprovi.
+
+I due id, quello della sandbox del server di test e quello della sandbox di produzione, devono essere diversi (D3): ogni server ha la sua sandbox.
+
+Id delle sandbox (D2, non sono segreti), dell'account Stripe `foondaco`, create dall'utente il 27/11/2026 senza copiare le impostazioni dell'account reale:
+- server di test, sandbox `server-test`: `acct_1UgLV7PSPPQPeftn`;
+- produzione, sandbox `server-prod`: `acct_1UgLVXAEUZRXDGkz`.
+
+Le chiavi sono nelle voci `Stripe · server-test · sk_test` e `Stripe · server-prod · sk_test` del gestore di password. Le impostazioni del Dashboard delle due sandbox arrivano con BIL-T01, gli endpoint dei webhook con BIL-T02.
+
+#### 3. Chiavi di Brevo e «Authorised IPs» (D4, D5, E13, utente)
+
+Il worker invia con l'API di Brevo, con la chiave di `EMAIL_API_KEY` di `worker.env`. Da FON-T10 (01, nota (15)) servono una chiave per server con il permesso delle email transazionali, e gli indirizzi del server in «Security» → «Authorised IPs»: l'account blocca le chiamate dagli IP che non conosce.
+
+1. **Una chiave per server (D4).** In Brevo, la pagina delle chiavi API. Il percorso, dalle guide di Brevo e da confermare nel pannello (valgono i nomi che mostra): «Settings» → «SMTP & API» → scheda «API Keys & MCP» (in versioni precedenti «API keys») → «Generate API key» (o «Generate a new API key»). Prima di creare la prima chiave manda a Claude una schermata della pagina, che non mostri chiavi: se il pannello è diverso, si trova la strada insieme. Poi una chiave nuova, con un nome che dice il server (per esempio `server-test` e `server-prod`): una chiave API, non una chiave SMTP (quelle della scheda SMTP, che cominciano con `xsmtpsib-`), con l'opzione MCP spenta, se il pannello la offre. Il permesso delle email transazionali deve avere un livello che permette l'invio, non solo «Read»: secondo i riassunti del centro assistenza i livelli sono None, Read, Read/write e All; valgono i nomi che mostra il pannello. La chiave si vede una volta sola: prima di chiudere la pagina la salvi in una voce nuova del gestore di password (per esempio `Brevo · API · server-test`), riapri la voce per controllare che il valore ci sia, poi la aggiungi alla copia sigillata. Rispondi a Claude «fatto» e detta il nome del livello scelto per le email transazionali, che non è un segreto. Nessuna schermata della chiave.
+2. **Solo gli indirizzi della produzione (D5)**, prima di cominciare sui server. «Security» → «Authorised IPs»: aggiungi `91.108.122.251` e `2a02:4780:c:f90c::1`. Gli indirizzi del server di test, `145.14.158.72` e `2a02:4780:d:8458::1`, fino a E13 non ci devono essere: se ci sono già, toglili. Il blocco degli IP sconosciuti resta attivo, come in FON-T10. Una schermata della pagina, che mostri anche se il blocco è attivo, quando il pannello lo mostra. Nella schermata si devono vedere solo gli indirizzi dei server: se nell'elenco ce ne sono altri (per esempio quello del computer di joo, autorizzato in FON-T10), prima di mandarla coprili o lasciali fuori, perché sono dati personali. Così la prova di controllo di `check-brevo-api.sh` (E12, punto 6) si fa sul server di test mentre i suoi indirizzi non sono autorizzati.
+3. **Gli indirizzi del server di test (E13)**, solo dopo la prova di controllo E12: aggiungi `145.14.158.72` e `2a02:4780:d:8458::1`. Una schermata, con gli altri indirizzi coperti come in D5: ci sono i quattro indirizzi dei due server, `145.14.158.72`, `2a02:4780:d:8458::1`, `91.108.122.251` e `2a02:4780:c:f90c::1`. Da lì restano.
+
+Un IP si autorizza solo dal pannello, mai dall'email di Brevo: per un IP sconosciuto Brevo può scrivere al titolare dell'account, con un link per autorizzarlo. Durante E12 quell'email è attesa, e il link non si apre.
+
+Com'è il pannello al 29/11/2026: «Settings» → «Security», scheda «Authorized IPs».
+- In alto, «Blocking unauthorized IP addresses», con due righe, tutte e due «Activated», e così restano. Quella delle chiavi API lo è almeno da FON-T10. Quella delle chiavi SMTP lo è dal 29/11/2026, prima era «Deactivated», il valore predefinito di Brevo. Il progetto non usa SMTP, e il relè SMTP di Brevo accetta solo le chiavi SMTP, che l'account non ha. Con il blocco acceso, una chiave SMTP creata più avanti funzionerebbe solo dagli indirizzi autorizzati. Il blocco per SMTP non tocca le chiamate dell'app a `/v3/smtp/email`, che usano le chiavi API: dopo il cambio `check-brevo-api.sh` sul server di test ha stampato ancora `riuscito: …` (FON-T07b, E13).
+- In basso, «IP addresses by status», con le schede «Authorized IP addresses» e «Unauthorized IP addresses». Un IP bloccato compare nella seconda, e secondo il centro assistenza di Brevo si può autorizzare anche da lì: è il pannello, quindi va bene.
+- Nella prima scheda la colonna «Authorization method» dice «Manual» per un indirizzo scritto a mano e «Automatic» negli altri casi, che Brevo non spiega. «Automatic» non dice se l'IP è stato autorizzato dal pannello, dal link dell'email o da Brevo stesso (FON-T07b, E13). Secondo il centro assistenza di Brevo, un IP autorizzato in automatico vale per tutta la sua rete /24, 256 indirizzi (ricerca del 29/11/2026). Per questo l'indirizzo di un server non resta «Automatic»: si toglie con il cestino della sua riga, si riscrive a mano, e sul server `bash /srv/app/infra/scripts/check-brevo-api.sh` deve stampare `riuscito: …`. Il 29/11/2026 si è fatto per `145.14.158.72` (FON-T07b, E13).
+
+Il worker raggiunge Brevo dall'IPv4 del server (la rete `internal` di Compose è solo IPv4); l'IPv6 sta nell'elenco perché è anch'esso un indirizzo del server (record `AAAA`).
+
+Livello delle email transazionali delle due chiavi (D4, il nome che mostra il pannello): «All» per tutte e due, `server-test` e `server-prod`, create il 26/11/2026 con scadenza il 26/11/2027.
+
+#### 4. I tre file (E8, E9, E10, utente, su ciascun server)
+
+Come `deploy`: `ssh -t test-admin sudo -iu deploy` (in produzione `prod-admin`), poi, **un comando alla volta**, all'inizio di ogni sessione:
+
+```bash
+hostname                      # srv2155002 per il test, srv1874119 per la produzione
+whoami                        # deploy
+umask 077
+set +o history                # da qui la shell non ricorda i comandi di questa sessione
+unset HISTFILE                # e all'uscita non scrive la cronologia
+```
+
+Le ultime due righe, come nel terminale delle chiavi di OPS-T03, fanno sì che nulla di questa sessione resti nella cronologia del server (`/home/deploy/.bash_history`), che Claude, come `deploy`, potrebbe leggere: neanche una riga incollata per errore al posto di un comando.
+
+Ogni file si scrive in una copia `.nuovo`, che poi prende il posto del file vuoto con `mv`: così nessun programma legge mai un file a metà (`docs/due-postazioni.md`, «Variabili e valori dei server»). Tre modi di scrivere una riga:
+- **righe senza segreti**: un `printf` con il valore scritto nel comando. Dove il valore cambia fra i server ci sono due righe, «solo sul server di test» e «solo in produzione»: si lancia solo quella del server su cui sei;
+- **righe del punto 1**, dalla nota `app.env e worker.env · test` (in produzione `… · prod`): `read -rs V`, e un `printf` che scrive il nome e il valore incollato. Va bene incollare la riga intera `NOME=valore` (triplo clic sulla riga) oppure il solo valore: `${V#NOME=}` toglie il nome, se c'è. Sul server di test (27/11/2026) il primo comando voleva la riga intera, l'utente aveva incollato i soli valori, e nel file mancavano i nomi. Un valore base64, che finisce con `=`, si seleziona trascinando dal primo carattere all'ultimo `=`, oppure con la riga intera: il doppio clic si fermerebbe a `+`, `/` o `=`;
+- **gli altri segreti**: `read -rs V`, e un `printf` che scrive la riga intera, con il nome e, negli indirizzi del database, le parti fisse attorno alla password. Le password vengono dalla nota `postgres.env · test` (in produzione `postgres.env · prod`), dalla riga che dice il commento, e le chiavi S3 dalla voce della chiave dei file. Per questi valori va bene la riga intera della nota, `Etichetta: valore` (triplo clic), perché `${V#*: }` toglie l'etichetta e i due punti, oppure il solo valore. Sul server di test (27/11/2026), con il doppio clic, la Secret key S3 risultava diversa nei tre file. Con la riga intera e `${V#*: }` è venuta uguale, di 40 caratteri. Le chiavi Stripe e Brevo vengono dalle loro voci, con il pulsante di copia del campo.
+
+Dopo ogni `read` il terminale aspetta: incolli (il valore non si vede) e premi Invio; se la riga incollata va a capo da sola, il `read` è già finito, e un Invio in più non fa nulla. Prima di copiare, guarda che nella nota sia selezionata una riga sola. Se ne incolli più di una, il `read` prende solo la prima, e le altre la shell le esegue come comandi: una riga `NOME=valore` passa in silenzio, altre danno un errore. Allora fermati, senza schermate: di' a Claude che hai incollato più righe, senza valori, e riscrivi la copia `.nuovo` dal primo `printf`, quello con `>`, che la ricomincia da capo. Con `set +o history` e `unset HISTFILE` quelle righe non restano nella cronologia. `ADMIN_ALERT_EMAIL` si scrive con `read -r E`, senza `-s`: l'indirizzo non è un segreto, quindi si vede mentre lo scrivi, come `ACME_EMAIL` in DOM-T02. Deve essere lo stesso nei tre file.
+
+**`app.env` (E8).**
+
+```bash
+printf 'NODE_ENV=production\nAPP_ENV=test\nPUBLIC_BASE_DOMAIN=foondaco.it\n' > /srv/app/env/app.env.nuovo        # solo sul server di test
+printf 'NODE_ENV=production\nAPP_ENV=prod\nPUBLIC_BASE_DOMAIN=foondaco.com\n' > /srv/app/env/app.env.nuovo       # solo in produzione
+read -rs V && printf 'DATABASE_URL=postgres://app_user:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V        # APP_USER_PASSWORD
+read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V   # APP_JOBS_PASSWORD
+read -rs V && printf 'BETTER_AUTH_SECRET=%s\n' "${V#BETTER_AUTH_SECRET=}" >> /srv/app/env/app.env.nuovo && unset V        # BETTER_AUTH_SECRET, dalla nota del punto 1
+read -rs V && printf 'JOB_PAYLOAD_KEY=%s\n' "${V#JOB_PAYLOAD_KEY=}" >> /srv/app/env/app.env.nuovo && unset V        # JOB_PAYLOAD_KEY, dalla nota del punto 1
+read -rs V && printf 'SHOP_SECRETS_KEY=%s\n' "${V#SHOP_SECRETS_KEY=}" >> /srv/app/env/app.env.nuovo && unset V        # SHOP_SECRETS_KEY, dalla nota del punto 1
+read -rs V && printf 'STRIPE_SECRET_KEY=%s\n' "$V" >> /srv/app/env/app.env.nuovo && unset V          # la chiave sk_test_ della sandbox di questo server
+printf 'STRIPE_WEBHOOK_SECRET=placeholder-stripe-webhook\n' >> /srv/app/env/app.env.nuovo
+printf '%s\n' 'STRIPE_PORTAL_CONFIGURATION_ID="" # facoltativa' >> /srv/app/env/app.env.nuovo
+printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file-test\n' >> /srv/app/env/app.env.nuovo    # solo sul server di test
+printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file\n' >> /srv/app/env/app.env.nuovo         # solo in produzione
+read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V           # Access key della chiave S3 dei file
+read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V       # Secret key della stessa voce
+read -rs V && printf 'EMAIL_WEBHOOK_TOKEN=%s\n' "${V#EMAIL_WEBHOOK_TOKEN=}" >> /srv/app/env/app.env.nuovo && unset V        # EMAIL_WEBHOOK_TOKEN, dalla nota del punto 1
+printf 'SENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/app.env.nuovo
+read -rs V && printf 'HEALTH_TOKEN=%s\n' "${V#HEALTH_TOKEN=}" >> /srv/app/env/app.env.nuovo && unset V        # HEALTH_TOKEN, dalla nota del punto 1
+read -r E && printf 'ADMIN_ALERT_EMAIL=%s\n' "$E" >> /srv/app/env/app.env.nuovo && unset E
+stat -c '%U %a %n' /srv/app/env/app.env.nuovo                     # deploy 600
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20: una riga per nome dell'esempio
+grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo | sort | uniq -c   # 20 nomi, ciascuno con 1 davanti: mostra solo i nomi
+grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo                   # 0: nessuna riga senza nome
+mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
+```
+
+**`worker.env` (E9)**: le sole righe del punto 1 che il suo esempio nomina, `JOB_PAYLOAD_KEY` e `SHOP_SECRETS_KEY`, e in più la chiave di Brevo del punto 3 in `EMAIL_API_KEY`.
+
+```bash
+printf 'NODE_ENV=production\nAPP_ENV=test\nPUBLIC_BASE_DOMAIN=foondaco.it\n' > /srv/app/env/worker.env.nuovo        # solo sul server di test
+printf 'NODE_ENV=production\nAPP_ENV=prod\nPUBLIC_BASE_DOMAIN=foondaco.com\n' > /srv/app/env/worker.env.nuovo       # solo in produzione
+read -rs V && printf 'DATABASE_URL=postgres://app_worker:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V    # APP_WORKER_PASSWORD
+read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V  # APP_JOBS_PASSWORD
+read -rs V && printf 'JOB_PAYLOAD_KEY=%s\n' "${V#JOB_PAYLOAD_KEY=}" >> /srv/app/env/worker.env.nuovo && unset V        # JOB_PAYLOAD_KEY, dalla nota del punto 1
+read -rs V && printf 'SHOP_SECRETS_KEY=%s\n' "${V#SHOP_SECRETS_KEY=}" >> /srv/app/env/worker.env.nuovo && unset V        # SHOP_SECRETS_KEY, dalla nota del punto 1
+read -rs V && printf 'STRIPE_SECRET_KEY=%s\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V          # la chiave sk_test_ della sandbox di questo server
+printf 'SDI_PROVIDER=placeholder-sdi\nSDI_API_KEY=placeholder-sdi-key\nSDI_API_URL=placeholder-sdi-url\n' >> /srv/app/env/worker.env.nuovo
+printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file-test\n' >> /srv/app/env/worker.env.nuovo    # solo sul server di test
+printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file\n' >> /srv/app/env/worker.env.nuovo         # solo in produzione
+read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V           # Access key della chiave S3 dei file
+read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V       # Secret key della stessa voce
+read -rs V && printf 'EMAIL_API_KEY=%s\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V              # la chiave di Brevo di questo server (D4)
+printf 'EMAIL_FROM=noreply@foondaco.it\nEMAIL_PROVIDER=brevo\nSENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/worker.env.nuovo      # solo sul server di test
+printf 'EMAIL_FROM=noreply@foondaco.com\nEMAIL_PROVIDER=brevo\nSENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/worker.env.nuovo     # solo in produzione
+read -r E && printf 'ADMIN_ALERT_EMAIL=%s\n' "$E" >> /srv/app/env/worker.env.nuovo && unset E
+stat -c '%U %a %n' /srv/app/env/worker.env.nuovo                  # deploy 600
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env.nuovo      # 21: una riga per nome dell'esempio
+grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/worker.env.nuovo | sort | uniq -c   # 21 nomi, ciascuno con 1 davanti: mostra solo i nomi
+grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/worker.env.nuovo                   # 0: nessuna riga senza nome
+mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env
+```
+
+**`migrate.env` (E10)**: nessuna riga del punto 1; è l'unico file con l'indirizzo del proprietario, `app_owner`.
+
+```bash
+printf 'NODE_ENV=production\nAPP_ENV=test\nPUBLIC_BASE_DOMAIN=foondaco.it\n' > /srv/app/env/migrate.env.nuovo        # solo sul server di test
+printf 'NODE_ENV=production\nAPP_ENV=prod\nPUBLIC_BASE_DOMAIN=foondaco.com\n' > /srv/app/env/migrate.env.nuovo       # solo in produzione
+read -rs V && printf 'DATABASE_OWNER_URL=postgres://app_owner:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V          # APP_OWNER_PASSWORD
+read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V           # APP_JOBS_PASSWORD
+read -rs V && printf 'ISOLATION_APP_DATABASE_URL=postgres://app_user:%s@postgres:5432/app\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V  # APP_USER_PASSWORD
+read -rs V && printf 'STRIPE_SECRET_KEY=%s\n' "$V" >> /srv/app/env/migrate.env.nuovo && unset V          # la chiave sk_test_ della sandbox di questo server
+printf '%s\n' 'STRIPE_TEST_CLOCK_SETUP="" # facoltativa' >> /srv/app/env/migrate.env.nuovo
+printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file-test\n' >> /srv/app/env/migrate.env.nuovo    # solo sul server di test
+printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file\n' >> /srv/app/env/migrate.env.nuovo         # solo in produzione
+read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V           # Access key della chiave S3 dei file
+read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "${V#*: }" >> /srv/app/env/migrate.env.nuovo && unset V       # Secret key della stessa voce
+read -r E && printf 'ADMIN_ALERT_EMAIL=%s\n' "$E" >> /srv/app/env/migrate.env.nuovo && unset E
+stat -c '%U %a %n' /srv/app/env/migrate.env.nuovo                 # deploy 600
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/migrate.env.nuovo     # 14: una riga per nome dell'esempio
+grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/migrate.env.nuovo | sort | uniq -c   # 14 nomi, ciascuno con 1 davanti: mostra solo i nomi
+grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/migrate.env.nuovo                   # 0: nessuna riga senza nome
+mv /srv/app/env/migrate.env.nuovo /srv/app/env/migrate.env
+exit
+```
+
+L'utente detta a Claude le risposte dei quattro controlli, `stat`, il conteggio, l'elenco dei nomi (con quante volte compare ciascuno, mai un valore) e il conteggio delle righe senza nome, poi «fatto»: una risposta per file (E8, E9, E10). Se un numero è diverso, la copia si riscrive dal primo `printf`, quello con `>`, che la ricomincia da capo; il `mv` solo dopo. Nessun valore in chat né in una schermata.
+
+#### 5. Controllo dei tre file: `check-env-app.sh` (E11, Claude)
+
+Claude lo lancia attraverso il filtro del token, che al passo 3 vale ancora: lo script prova `migrate.env` con `/srv/app/dc run`, quindi passa dal filtro la sua uscita.
+
+```bash
+ssh test 'set -o pipefail; bash /srv/app/infra/scripts/check-env-app.sh 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'
+```
+
+Lo script legge da sé `app.env`, `worker.env` e `migrate.env`, e di `postgres.env` e `caddy.env` solo le righe che servono; non li esegue e non stampa mai un valore. Controlla, fra l'altro, i nomi uguali a quelli dell'esempio (anche `DATABASE_JOBS_URL` e `ISOLATION_APP_DATABASE_URL` in `migrate.env`, la prova dei nomi del compito), i valori di quel server, gli indirizzi del database con il ruolo giusto e la password di `postgres.env`, la forma delle chiavi e i valori che devono essere uguali nei tre file; delle chiavi S3 dei file solo la forma, perché nessun codice le usa fino a BIL-T09. Alla fine prova `migrate.env` con lo schema del CLI, in un container usa e getta. Le regole sono nel commento in testa allo script e in 01, note del piano di FON-T07b.
+
+Riuscito: la riga finale `riuscito: app.env, worker.env e migrate.env controllati; migrate.env supera lo schema del CLI`, codice 0, nessun valore nell'uscita.
+
+Altrimenti codice 1, con una riga per problema, nella forma `fallito: <file> <NOME>: <motivo>`, `fallito: <file>: <motivo>` o `fallito: <file> riga <n>: <motivo>`, oppure una delle due righe della prova del CLI, `fallito: migrate.env: il CLI la rifiuta (codice 1: ambiente non valido)` e `fallito: migrate.env: docker compose o il CLI terminato con codice <n>`; in fondo `fallito: <n> problemi` (`fallito: 1 problema` se è uno solo). Le righe non contengono valori: Claude le riporta all'utente, che corregge il file come dice la tabella, come `deploy` e con `umask 077`, sempre in una copia `.nuovo` e poi con `mv`. Poi Claude rilancia lo script.
+
+| Riga | Che cosa fa l'utente |
+|---|---|
+| `fallito: <file>: permessi <n>, attesi 600` | con `umask 077`, `cp /srv/app/env/<file> /srv/app/env/<file>.nuovo`, poi `stat -c '%U %a %n' /srv/app/env/<file>.nuovo` (`deploy 600`) e il `mv`: la copia nasce con i permessi 600, e il contenuto non cambia |
+| `fallito: <file> <NOME>: …` (`manca`, `vuota`, `ripetuta`, `contiene CAMBIA`, `segnaposto non ammesso`, `non è …`, `ha meno di 32 caratteri`, `stessa chiave di JOB_PAYLOAD_KEY` e le altre) | riscrive la riga di quel nome («Una riga riscritta», qui sotto), con il valore della sua voce o della sua nota |
+| `fallito: <file> <NOME>: diversa da <altro file>` | riscrive la riga di quel nome in tutti e due i file: quale dei due sia sbagliato, lo script non lo sa |
+| `fallito: <file> S3_ACCESS_KEY_ID: uguale a PGBACKREST_REPO1_S3_KEY di postgres.env` | in quel file c'è la chiave dei backup: riscrive `S3_ACCESS_KEY_ID` e `S3_SECRET_ACCESS_KEY` con la chiave S3 dei file |
+| `fallito: <file> <NOME>: non è nell'esempio` | toglie le righe di quel nome, senza riscriverle |
+| `fallito: <file>: manca o non è un file normale`, `fallito: <file>: proprietario <utente>, atteso deploy`, `fallito: <file>: contiene un byte nullo`, `fallito: <file> riga <n>: formato non ammesso` | riscrive il file intero, con il suo blocco del punto 4. Una riga `riga <n>` non dice il nome, e quella riga non si guarda: potrebbe contenere un valore |
+| `fallito: migrate.env: il CLI la rifiuta …` o `fallito: migrate.env: docker compose o il CLI terminato con codice <n>`, insieme ad altre righe di `migrate.env` | corregge prima le altre righe di `migrate.env` |
+
+Con molti problemi nello stesso file l'utente può sempre riscrivere il file intero. Molte righe `manca` per lo stesso file vogliono dire, di solito, che il `mv` non c'è stato: l'utente, come `deploy`, guarda con `ls -l /srv/app/env/` se la copia `.nuovo` c'è ancora, e se c'è ne rifà i due controlli (`stat` e il conteggio delle righe) e il `mv`.
+
+**Una riga riscritta.** Al posto di `NOME` il nome della riga di `fallito`, al posto di `app.env` il suo file:
+
+```bash
+umask 077
+set +o history
+unset HISTFILE
+grep -v '^NOME=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
+```
+
+poi il comando di quella variabile, preso dal blocco del file al punto 4, che aggiunge la riga in fondo alla copia; poi:
+
+```bash
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20 per app.env, 21 per worker.env, 14 per migrate.env
+mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
+```
+
+`grep -v` copia tutte le righe tranne quelle di quel nome, senza mostrarle. Per due nomi insieme: `grep -vE '^(S3_ACCESS_KEY_ID|S3_SECRET_ACCESS_KEY)='`. Una riga senza segreti si riscrive con un `printf` della sola riga e `>>`, per esempio `printf 'S3_BUCKET=foondaco-file-test\n' >> /srv/app/env/app.env.nuovo`: i `printf` del blocco che scrivono più righe ripeterebbero le altre, e quelli con `>` cancellerebbero la copia.
+
+Fanno eccezione, e lì ci si ferma (Claude annota l'esito, e il passo successivo si decide con l'utente):
+- `fallito: deploy-env: …`, che esce da sola, senza il conteggio: `/srv/app/deploy-env` non è quello di DOM-T02;
+- `fallito: infra/env.example/…`: dipende dalla copia di `infra/` (E1), non da un file dell'utente;
+- le righe su `postgres.env` e `caddy.env`, file di OPS-T01a e di DOM-T02, che si correggono con la procedura del loro compito, decisa con l'utente. Vale anche per una riga che confronta con quei file (`… di postgres.env`, `… di caddy.env`) e resta dopo che l'utente ha riscritto il valore di questa sezione: allora è sbagliato l'altro file;
+- una riga del CLI che resta anche con i file corretti.
+
+#### 6. Controllo della chiave di Brevo: `check-brevo-api.sh` (E12, E14, Claude)
+
+```bash
+ssh test 'set -o pipefail; bash /srv/app/infra/scripts/check-brevo-api.sh 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'
+```
+
+Dal container del worker (`/srv/app/dc run --rm --no-deps -T worker node -e …`, per questo attraverso il filtro), cioè dall'IPv4 del server, lo script fa una sola richiesta all'API di Brevo con la chiave di `worker.env`: `POST https://api.brevo.com/v3/smtp/email` con il corpo `{}`. Senza destinatario, mittente, oggetto e contenuto nessuna email può partire. Stampa una sola riga, mai la chiave né la risposta di Brevo. Come le risposte di Brevo distinguono i casi, con le fonti: 01, note del piano di FON-T07b, [VERIFICA] di `check-brevo-api.sh`.
+
+**Prova di controllo (E12), solo sul server di test, una volta**, dopo E11 e prima di E13, mentre gli indirizzi del server di test non sono in «Authorised IPs» (punto 3). Brevo non documenta che chiave, IP e permesso si controllino prima del corpo: se fosse il contrario, ogni risposta sarebbe 400 e lo script direbbe «riuscito» anche con l'IP non autorizzato. Atteso esattamente, con codice 1:
+
+`fallito: Brevo rifiuta l'IP di questo server (401): aggiungere l'IPv4 e l'IPv6 del server in «Security» → «Authorised IPs»`
+
+In FON-T10 il permesso mancante (403) è arrivato prima dell'IP sconosciuto (401): da un IP non autorizzato, questa riga prova anche che la chiave ha il permesso di inviare. Brevo può scrivere al titolare dell'account per l'IP sconosciuto: l'utente non lo autorizza da quell'email, perché gli indirizzi si aggiungono dal pannello, in E13.
+- Con `riuscito: …`, prima l'utente manda una schermata nuova di «Authorised IPs», con gli indirizzi che non sono dei server coperti come in D5 (punto 3). Se il blocco degli IP sconosciuti è attivo e gli indirizzi del server di test non ci sono, lo script non vale (l'ipotesi del [VERIFICA] è falsa) e ci si ferma. Altrimenti si rimette D5 com'era e si rilancia E12.
+- Con un'altra riga `fallito` si fa come dice E14 per quella riga (tabella qui sotto), poi si rilancia E12.
+- Se `fallito: Brevo non riconosce la chiave …` resta anche dopo che l'utente ha ricopiato la chiave una volta, ci si ferma: qui l'IP non è autorizzato apposta, e quel 401 potrebbe essere il rifiuto dell'IP con parole diverse.
+
+Poi l'utente aggiunge gli indirizzi del server di test (E13, punto 3).
+
+**Controllo (E14)**: sul server di test dopo E13, in produzione subito dopo E11. Atteso, con codice 0:
+
+`riuscito: Brevo accetta la chiave di worker.env da questo server (IP autorizzato, permesso delle email transazionali)`
+
+Brevo accetta la chiave di `worker.env` dall'IPv4 del server, e nessuna email parte. Le altre righe, con codice 1:
+
+| Riga | Chi agisce, e come |
+|---|---|
+| `fallito: Brevo non riconosce la chiave EMAIL_API_KEY di worker.env (401): ricopiarla intera, oppure crearne una nuova per questo server` | l'utente ricopia la chiave in `worker.env` (E9, con «Una riga riscritta» del punto 5), oppure ne crea una nuova (D4, punto 3) |
+| `fallito: Brevo rifiuta l'IP di questo server (401): …` | l'utente controlla in «Authorised IPs» che ci siano i due indirizzi di quel server: quelli del server di test aggiunti in E13, quelli della produzione in D5. Non toglie quelli dell'altro server |
+| `fallito: la chiave EMAIL_API_KEY di worker.env non può inviare (403): …` | l'utente rifà D4, con il livello che permette l'invio, e scrive la chiave nuova in `worker.env` |
+| `fallito: EMAIL_API_KEY manca in worker.env o è un segnaposto: …` | l'utente corregge `worker.env` (E9) |
+| `fallito: Brevo non raggiungibile dal container del worker (…)`, `fallito: risposta inattesa di Brevo, codice <NNN>`, `fallito: risposta non riconosciuta`, `fallito: docker compose terminato con codice <n>` | ci si ferma |
+
+Dopo una correzione di `worker.env` Claude rilancia E11, poi E14.
+
+#### 7. Il token del webhook, in produzione (E15, H1, utente)
+
+Solo in produzione: il token che l'utente scriverà nel webhook di Brevo («Primo avvio completo (FON-T07b)», H2) deve essere quello del server. Lo si controlla senza stamparlo, come `CF_API_TOKEN` dopo un «Roll» (sottosezione DOM-T02, punto 2): dal tuo terminale, `ssh -t prod-admin sudo -iu deploy`, poi, un comando alla volta:
+
+```bash
+hostname                      # srv1874119
+whoami                        # deploy
+set +o history                # come al punto 4: le cifre non restano nella cronologia
+unset HISTFILE
+grep -c '^EMAIL_WEBHOOK_TOKEN=.*<ultime quattro cifre>$' /srv/app/env/app.env
+exit
+```
+
+Al posto di `<ultime quattro cifre>` scrivi gli ultimi quattro caratteri di `EMAIL_WEBHOOK_TOKEN` della nota `app.env e worker.env · prod`. Atteso `1`: il token del gestore di password è quello del server. Detta a Claude solo il numero, mai le cifre. Con `0` ci si ferma, prima del webhook.
+
+Si fa due volte: al passo 3 (E15) e subito prima di registrare il webhook (H1).
+
+#### 8. `ADMIN_ALERT_EMAIL` ed Email Routing (E16, utente)
+
+Su ciascun server, dopo i tre file. In Cloudflare, Email Routing della zona `foondaco.com` («DNS ed email», punto 4): la destinazione di `dmarc@foondaco.com` deve essere la casella di `ADMIN_ALERT_EMAIL` scritta nei tre file. Rispondi a Claude «coincide». Nessuna schermata: la pagina mostra la tua casella. Altrimenti si segue «DNS ed email», punto 4: si aggiunge la destinazione nuova, la si verifica, ci si sposta `dmarc@foondaco.com`, poi si rifà la prova del punto 8.2.
+
+#### 9. Copia fuori linea (E17, utente)
+
+Su ciascun server, per ultimo: nel gestore di password e nella copia sigillata (OPS-009) ci sono i valori nuovi dei tre file di quel server. Cioè la nota del punto 1 e la chiave di Brevo del punto 3, e in tutti e due un appunto su quali voci usano i tre file: la chiave `sk_test_` della sua sandbox, la chiave S3 dei file (`file-test` o `file-prod`), le password della nota `postgres.env · …` e l'indirizzo di `ADMIN_ALERT_EMAIL`. Rispondi a Claude «fatto», e Claude annota qui la data.
+
+Copia fuori linea di `app.env`, `worker.env` e `migrate.env`, nelle note `app.env e worker.env · test` e `app.env e worker.env · prod`, nelle voci delle chiavi e nella copia sigillata:
+- server di test: 27/11/2026;
+- produzione: 27/11/2026.
 
 ### BIL-T01
 
@@ -2111,11 +2476,346 @@ _Da scrivere in BIL-T11:_ variabili del fornitore SDI.
 
 ### OPS-T04
 
-_Da scrivere in OPS-T04:_ `SENTRY_DSN`, `HEALTH_TOKEN`.
+_Da scrivere in OPS-T04:_ `SENTRY_DSN`. `HEALTH_TOKEN` si scrive già in FON-T07b, con il valore vero (sottosezione FON-T07b, qui sopra).
 
 ## Primo avvio completo (FON-T07b)
 
-_Da scrivere in FON-T07b:_ prima immagine dell'app (`bootstrap`), aggiornamento di `/srv/app/.env` e `/srv/app/infra/`, `pull`, `run --rm migrate`, `up -d`, primo backup completo, webhook dei rimbalzi email di Brevo (`/api/webhooks/email?k=…`).
+Specifica: 01, FON-T07b, con le note del piano (le decisioni dell'utente del 26/11/2026). Lista di controllo: `docs/verifiche/fon-t07b.md`, le cui righe (A1–J11) sono le sigle usate qui. Esiti: `docs/verifiche/fon-t07b-esito.md`.
+
+Il primo avvio della configurazione completa sui due server: la prima immagine dell'app (`bootstrap`), costruita e pubblicata a mano; PostgreSQL, con i ruoli, le migrazioni e la stanza di pgBackRest; `app` e `worker`; Caddy con il `reverse_proxy`; il primo backup completo; OPS-001; il webhook dei rimbalzi di Brevo; la prova delle porte (FON-008). `deploy.sh` arriva in FON-T08: ciò che farà lui, qui si fa a mano. Si parte da ciò che c'è già su ciascun server: Caddy con la revisione di avvio `2.11.9-1`, PostgreSQL fermo e i timer dei backup attivi (DOM-T02, OPS-T01a), `/srv/app/.env` con `APP_TAG=bootstrap`, `/srv/app/deploy-env`, `/srv/app/dc`, `postgres.env` e i file vuoti di `app`, `worker` e `migrate`.
+
+**Ordine.** A e B; poi C (solo alla prima pubblicazione) e D; poi E, F e G per intero sul server di test; poi E, F e G per intero in produzione, con H subito dopo E36; infine I e J.
+
+**Chi.**
+- Claude: Docker in locale su yoo, un comando per riga; sui server con `ssh test` e `ssh prod`, come `deploy`. Ogni comando verso `prod` lo conferma l'utente, uno alla volta, anche quando serve a provare il server di test.
+- L'utente: dal suo terminale (per i file di `/srv/app/env/` con `test-admin` o `prod-admin`, poi `sudo -iu deploy`) e dai pannelli di GitHub, Stripe, Brevo, Cloudflare e Hostinger. Detta a Claude l'esito: una risposta o una schermata per riga, mai un «ok» per più righe.
+
+**Regole per ogni riga.**
+- Token, chiavi e password non passano mai in chat, nelle schermate, in git né nei file del progetto. Sui server i controlli dei file di ambiente rispondono con numeri o con «riuscito» e «fallito», mai con i valori; le altre righe mostrano solo valori che non sono segreti (impronte, nomi di ruoli e di segmenti, indirizzi IP dei server).
+- **Filtro del token.** Su ciascun server, dal passo 2 al passo 8 (righe da E3 a E36), Claude lancia ogni comando `/srv/app/dc` (`up`, `run`, `exec`, `logs`, `ps`) attraverso il filtro di «Caddy e certificati», DOM-T02, «Filtro del token», anche quando il comando sta dentro uno script di controllo: allora passa dal filtro l'uscita dello script. Il filtro gira sul server, dopo `2>&1`, e il comando comincia con `set -o pipefail;`. In ogni comando di questa sezione la sua espressione è scritta per intero, `sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"`: i comandi si lanciano così come sono. Se una riga esce sostituita ci si ferma: vale «Token esposto» («DNS ed email», punto 2). Dopo E36, su quel server, il filtro non serve più.
+- Nel comando che gira sul server niente variabili né sostituzioni (`$NOME`, `${…}`, `$(…)`, apici inversi), nemmeno fra apici, e niente `cd -`: valori e cartelle si scrivono per intero. Un comando con una pipe o con `;` va tutto fra apici singoli, e dentro i suoi argomenti fra doppi apici.
+- Un'attesa è un comando a parte (per esempio `ssh test sleep 40`), mai dentro un altro comando.
+- Non si lavora sui server all'ora dei timer dei backup (le 3:30 di Roma) né durante la manutenzione di Object Storage di Hetzner del 02/12/2026, dalle 12 alle 24 ora italiana («Archivi S3 (OPS-T03)»).
+- Se un esito non è quello atteso ci si ferma: Claude annota nell'esito cosa ha visto, e il passo successivo si decide con l'utente.
+
+I comandi sono scritti per il server di test. In produzione si scrive `prod` al posto di `test` e si usano i valori della produzione; le prove «dall'altro server» del server di test partono da `prod`, quelle della produzione da `test`.
+
+| Server | IPv4 | IPv6 | Dominio | Prove «dall'altro server» da |
+|---|---|---|---|---|
+| test | `145.14.158.72` | `2a02:4780:d:8458::1` | `foondaco.it` | `prod` |
+| produzione | `91.108.122.251` | `2a02:4780:c:f90c::1` | `foondaco.com` | `test` |
+
+**S** è il commit del ramo `fon-t07b` da cui si costruisce l'immagine `bootstrap` (B2), scritto per intero, 40 caratteri (`<S>` nei comandi). È l'`APP_VERSION` dell'immagine, quindi la `version` di `/api/health` e la versione della riga «Worker avviato», ed è il commit da cui si copia `infra/` sui server, attraverso un'esportazione di S (E1). Dopo lo «Squash and merge» S non sta su `main`: la tabella delle pubblicazioni, qui sotto, tiene la corrispondenza fra data, commit e digest.
+
+### Immagine dell'app `bootstrap` (Claude, su yoo: B1–B7)
+
+`ghcr.io/jinoesfoo/gestionale-negozi-app:bootstrap`, costruita con il `Dockerfile` della radice (FON-T06) dalla cartella del progetto ferma a S. Docker gira fuori dalla sandbox: un comando per riga, con S scritto per intero.
+
+1. Controlli (B1): `pnpm lint`, `pnpm typecheck` e `pnpm test`, tutti verdi, compresi i test nuovi di FON-T07b.
+2. Commit (B2) sul ramo `fon-t07b`, con il codice, i controlli e le parti di questo README che servono all'utente (pacchetto, segreti, chiavi, file di ambiente, webhook, `nmap`). S è quello che stampa `git rev-parse HEAD`: si annota per intero nell'esito.
+3. Cartella pulita (B3): `git status --short`, subito dopo B2, non mostra file del repository modificati o nuovi. Nella sandbox possono comparire solo, con `??`, i file che la sandbox stessa monta nella radice (`.bashrc`, `.mcp.json`, `CLAUDE.local.md` e simili): nel repository non ci sono, fuori dalla sandbox non esistono e `.dockerignore` li esclude comunque.
+4. Il tag non esiste ancora (B4, solo alla prima pubblicazione): `docker manifest inspect ghcr.io/jinoesfoo/gestionale-negozi-app:bootstrap` fallisce senza mostrare un manifest (`manifest unknown`).
+5. Costruzione (B5): `docker build --build-arg APP_VERSION=<S> -t ghcr.io/jinoesfoo/gestionale-negozi-app:bootstrap .`. Riuscita, senza errori.
+6. Label e ambiente (B6): `docker image inspect --format '{{json .Config.Labels}} {{json .Config.Env}}' ghcr.io/jinoesfoo/gestionale-negozi-app:bootstrap`. La label `org.opencontainers.image.source` è `https://github.com/jinoesfoo/gestionale-negozi`; nell'ambiente ci sono `APP_VERSION=<S>`, `KEEP_ALIVE_TIMEOUT=125000` e `NODE_ENV=production`.
+7. Pubblicazione (B7): `docker push ghcr.io/jinoesfoo/gestionale-negozi-app:bootstrap`. Riuscita; il digest dell'ultima riga va nella tabella qui sotto, con la data e S. Se GHCR rifiuta per l'accesso («unauthorized», «denied»), l'utente rifà su yoo `docker login ghcr.io -u jinoesfoo` con il suo token `write:packages`.
+
+Con la riga nuova della tabella, dopo B7, il README del ramo non è più quello di S: per questo `infra/` si copia sui server da un'esportazione di S (E1), mai dalla cartella di lavoro.
+
+Pubblicazioni del tag `bootstrap`:
+
+| Pubblicata | S (40 caratteri) | Digest |
+|---|---|---|
+| 26/11/2026 | `32effe7886f3f7f932b306f2b775a76b15d386ea` | `sha256:e806dd51885cac6afdb7faa72ecbade47c8b26f1075dbe26272c0949664ac294` |
+
+**Ripubblicazioni.** Il tag `bootstrap` si può ripubblicare solo dentro FON-T07b, prima dell'unione; dopo l'unione mai più, perché da FON-T08 i tag sono i commit. A ogni ripubblicazione S diventa il commit nuovo, con una riga nuova nella tabella: si rifanno le righe da B1 a B7 (B4 escluso: il tag c'è già) e, su ogni server già avviato:
+- E1, con un'esportazione nuova del commit nuovo, in una cartella nuova: la copia e il controllo con `rsync` partono sempre dall'esportazione, mai dalla cartella di lavoro, dove dopo B7 il README è già cambiato;
+- E3;
+- E11 ed E14, solo se il commit nuovo cambia `infra/scripts/check-env-app.sh`, `infra/scripts/check-brevo-api.sh`, `infra/env.example/` o `src/config/env.ts` (E12 ed E13 no: la prova di controllo si fa una volta sola);
+- E21 ed E22, solo se il commit nuovo porta migrazioni nuove;
+- E26, che ricrea `app` e `worker` con l'immagine nuova, e le righe da E28 a E31.
+
+Dove Caddy è già ripartito (E36) si rifanno anche F2 e F3; sul server di test le righe da F9 a F14, in produzione F15. Dove E36 non c'è ancora stato vale ancora il filtro del token. Che cosa cambia fra i due commit lo dice, su yoo, `git diff --stat <S vecchio> <S nuovo> -- infra/scripts/check-env-app.sh infra/scripts/check-brevo-api.sh infra/env.example src/config/env.ts drizzle`.
+
+### Pacchetto su GitHub (utente: C1–C3, solo alla prima pubblicazione)
+
+Dopo B7, con l'account `jinoesfoo`, i tre passi di «Collegamento dei pacchetti al repository» (sezione «Accesso a GHCR dai server») per il pacchetto `gestionale-negozi-app`, con una schermata per riga:
+- C1: la pagina del pacchetto dice **Private**;
+- C2: il pacchetto è collegato a `gestionale-negozi` (con «Connect Repository», se compare);
+- C3: in «Package settings» → «Manage Actions access» c'è `gestionale-negozi` con il ruolo **Write**. GitHub mette da sé **Read**: lo si cambia a mano.
+
+### Prima dei server (D1–D9)
+
+1. **Segreti, chiavi e indirizzi autorizzati (D1–D5, utente):** «File di ambiente dei server», FON-T07b, punti 1–3. In «Authorised IPs» di Brevo, fino a E13, dei due server solo gli indirizzi della produzione.
+2. **ICMPv6 nel firewall di Hostinger (D6, utente).** Decisione dell'utente del 26/11/2026, per la scoperta della MTU del percorso in IPv6 («Caddy e certificati», DOM-T02, «Firewall di Hostinger», «Rischio per le connessioni IPv6»). Su ciascuna VPS: VPS → Sicurezza → Firewall → la configurazione della VPS → una regola che accetta ICMPv6 (Accetta, protocollo ICMPv6, origine qualsiasi), prima di quella che rifiuta tutto, se il pannello la offre. Le regole in ingresso diventano, nell'ordine: TCP 22, TCP 80, TCP 443, ICMPv6, poi tutto il resto rifiutato. ICMP in IPv4 resta rifiutato: `ping -4` resta la prova che il firewall è acceso. Una schermata per VPS. Se il pannello non offre ICMPv6 lo si annota: il rischio della MTU resta.
+3. **Il firewall acceso (D7–D9, Claude)**, per ciascun server dall'altro, almeno 5 minuti dopo D6 (il pannello avverte che una modifica può richiedere fino a 5 minuti). Per il server di test, da `prod`:
+   ```bash
+   ssh prod ping -4 -c 3 -W 2 145.14.158.72
+   ssh prod ping -6 -c 3 -W 2 2a02:4780:d:8458::1
+   ssh prod nc -z -v -w 5 145.14.158.72 22
+   ssh prod nc -z -v -w 5 2a02:4780:d:8458::1 22
+   ```
+   Per la produzione gli stessi da `test`, con `91.108.122.251` e `2a02:4780:c:f90c::1`. Attesi:
+   - D7, `ping -4`: nessuna risposta (`100% packet loss`): il firewall di Hostinger è acceso;
+   - D8, `ping -6`: risponde, se D6 ha aggiunto la regola ICMPv6; senza la regola, nessuna risposta;
+   - D9, `nc`: la connessione riesce (`succeeded`), in IPv4 e in IPv6.
+
+### Avvio su un server (passi 1–8: E1–E36)
+
+Prima il server di test, poi la produzione, ciascuno per intero insieme a F e G (passo 9). I passi seguono «Ordine sui server» (01, note del piano di FON-T07b): Caddy cambia per ultimo. Le righe «solo il server di test» o «solo la produzione» si fanno solo su quel server.
+
+#### Passo 1: `infra/` di S e timer fermi (E1, E2)
+
+1. Esportazione di S, su yoo, fuori dal progetto. `ESP` sta per una cartella nuova e vuota dello scratchpad di Claude, scritta per intero nei comandi (per esempio con i primi 7 caratteri di S nel nome). `mkdir` senza `-p`: se la cartella esiste già, il comando fallisce e se ne sceglie un'altra.
+   ```bash
+   mkdir ESP
+   git archive <S> infra | tar -x -C ESP
+   ```
+   In `ESP/infra/` c'è `infra/` di S, file per file, senza nulla della cartella di lavoro, dove dopo B7 il README è già cambiato.
+2. Copia (E1), dall'esportazione, poi il controllo con la stessa esportazione:
+   ```bash
+   rsync -rlpt --delete ESP/infra/ test:/srv/app/infra/
+   rsync -rlpcn --delete --itemize-changes ESP/infra/ test:/srv/app/infra/
+   ```
+   Il controllo non stampa nulla: sul server c'è `infra/` di S, file per file. La produzione usa la stessa esportazione, finché S non cambia.
+3. Timer dei backup fermati (E2):
+   ```bash
+   ssh test systemctl --user stop backup-full.timer backup-diff.timer
+   ssh test systemctl --user is-active backup-full.timer backup-diff.timer
+   ```
+   Il secondo risponde `inactive` due volte (e finisce con 3: è l'esito di `is-active` per un timer fermo). Restano fermi fino a G15, dopo il primo backup completo, perché `/srv/app/dc` non ha ancora il blocco di FON-T08: un backup notturno partirebbe in mezzo ai comandi del primo avvio. `stop` lascia i timer abilitati: se il server si riavvia prima di G15 ripartono, e si rifà E2.
+
+#### Passo 2: immagini, modulo di Caddy, filtro e certificati (E3–E7)
+
+Da qui fino a E36 vale il filtro del token.
+
+1. Immagine dell'app (E3): `ssh test docker pull ghcr.io/jinoesfoo/gestionale-negozi-app:bootstrap`. Riuscito, con il digest di B7 (riga `Digest:`).
+2. Caddy, con i comandi di «Caddy e certificati», FON-T07b, «Passaggio alla `2.11.9-2`»: l'immagine `2.11.9-2` con il suo digest (E4, punto 1), il modulo DNS nell'immagine (E5, punto 2), la prova del filtro sul server (E6, punto 3) e i due certificati serviti oggi, letti dall'altro server (E7, punto 4).
+
+#### Passo 3: file di ambiente (E8–E17)
+
+Con i comandi di «File di ambiente dei server», FON-T07b:
+- sul server di test: `app.env`, `worker.env` e `migrate.env` scritti dall'utente (E8–E10, punto 4); `check-env-app.sh` (E11, punto 5); la prova di controllo di `check-brevo-api.sh` (E12, punto 6); gli indirizzi del server di test in Brevo (E13, punto 3); `check-brevo-api.sh` (E14, punto 6); `ADMIN_ALERT_EMAIL` ed Email Routing (E16, punto 8); la copia fuori linea (E17, punto 9);
+- in produzione: E8–E10, E11, E14 subito dopo E11, il conteggio del token del webhook (E15, punto 7), E16 ed E17.
+
+#### Passo 4: PostgreSQL (E18–E20)
+
+1. Avvio (E18): `ssh test 'set -o pipefail; /srv/app/dc up -d --wait postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. Esito 0; `postgres` in salute. Sul volume ancora vuoto l'immagine inizializza il database, e `01-roles.sh` crea i ruoli con le password di `postgres.env`. Può durare un paio di minuti.
+2. Log di `postgres` (E19), subito dopo E18. Claude non lo legge mai: se `01-roles.sh` fallisce, il log può contenere un'istruzione `CREATE ROLE` fallita con la sua password. Solo tre conteggi, fatti sul server dopo il filtro:
+   ```bash
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -c "PostgreSQL init process complete"'
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -cE "ERROR|FATAL"'
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -cF "[riga nascosta dal filtro del token]"'
+   ```
+   Attesi `1`, `0` e `0`. Con `0` il comando finisce con 1, perché `grep -c` senza righe finisce con 1: conta il numero stampato.
+
+   Se il secondo conteggio è più di 0, Claude prima distingue le righe con altri conteggi, sempre sul server e senza leggerle. Le righe di errore di pgBackRest hanno la forma `ERROR: [055]: …`, con il codice fra parentesi quadre e senza la parola `archive-push`, mentre gli errori di PostgreSQL cominciano con `ERROR:` seguito da due spazi:
+   ```bash
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -E "ERROR|FATAL" | grep -cE "ERROR: \[[0-9]+\]"'
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -cF "archive command failed"'
+   ssh test 'set -o pipefail; /srv/app/dc logs --no-color postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/" | grep -E "ERROR|FATAL" | grep -vE "ERROR: \[[0-9]+\]" | grep -c .'
+   ```
+   Se i primi due numeri coincidono e il terzo è `0`, le righe di errore sono tutte tentativi di archiviare i WAL prima della stanza: è il caso ammesso, e si va avanti senza che l'utente legga il log. Sul server di test (27/11/2026) i numeri erano `12`, `12` e `0`. Altrimenti l'utente legge le righe dal suo terminale, come `deploy` (`ssh -t test-admin sudo -iu deploy`, poi `/srv/app/dc logs --no-color postgres | grep -E "ERROR|FATAL"`), e dice a Claude di che errori si tratta, senza valori, senza copiare le righe e senza schermate:
+   - se sono solo errori dell'archiviazione dei WAL (righe di pgBackRest `archive-push` e `archive command failed`), possibili prima di E23 perché la stanza non c'è ancora, o righe `FATAL:  the database system is starting up` del controllo di salute nei primi istanti, si va avanti;
+   - se è fallito `01-roles.sh` (per esempio `01-roles.sh: manca APP_USER_PASSWORD`, o un errore di `psql` sul modello dei ruoli), oppure il primo conteggio è `0`: «Se `01-roles.sh` fallisce», qui sotto;
+   - con ogni altro errore ci si ferma.
+3. Ruoli (E20), con una query senza stringhe (un apice singolo non si può scrivere dentro il comando remoto fra apici singoli):
+   ```bash
+   ssh test 'set -o pipefail; /srv/app/dc exec -T -u postgres postgres psql -d app -c "select rolname, rolsuper, rolbypassrls, rolcreatedb from pg_roles where oid >= 16384 order by 1" 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'
+   ```
+   Quattro righe: `app_jobs`, `app_owner`, `app_user`, `app_worker`. `rolbypassrls` vero (`t`) solo per `app_owner`; `rolsuper` e `rolcreatedb` falsi (`f`) per tutti.
+
+#### Se `01-roles.sh` fallisce
+
+Fino a E23 il volume `app_pgdata` non contiene dati né stanza: con l'utente lo si rifà da capo, e si riparte da E18.
+
+1. L'utente toglie la causa, di solito in `postgres.env` (procedura di «File di ambiente dei server», OPS-T01a), e lo dice a Claude.
+2. Claude, dopo il sì dell'utente, toglie il container di `postgres` e il volume, poi guarda l'elenco dei volumi:
+   ```bash
+   ssh test 'set -o pipefail; /srv/app/dc rm --stop --force postgres 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'
+   ssh test docker volume rm app_pgdata
+   ssh test docker volume ls
+   ```
+   `app_pgdata` non c'è più; restano `app_pgsocket`, `app_caddy_data` e `app_caddy_config`.
+3. Di nuovo da E18: il volume nuovo si inizializza da zero.
+
+Non si usa `/srv/app/dc down`: fermerebbe anche Caddy, e con `-v` toglierebbe anche il volume dei certificati. Dopo E23 la stanza c'è, e un volume nuovo non le corrisponderebbe più: allora vale «Se pgbackrest-init fallisce (FON-T07b e dopo)» («PostgreSQL e backup», OPS-T01a), con il filtro e con il log di `postgres` solo contato, come dice E23, e in produzione si decide con l'utente.
+
+#### Passo 5: migrazioni (E21, E22)
+
+1. E21: `ssh test 'set -o pipefail; /srv/app/dc run --rm -T migrate 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. `Migrazioni applicate.`, codice 0.
+2. E22: `ssh test 'set -o pipefail; /srv/app/dc exec -T -u postgres postgres psql -d app -tAc "select count(*) from drizzle.__drizzle_migrations" 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. Tante righe quante le voci di `drizzle/meta/_journal.json` nel commit S, che su yoo conta `git show <S>:drizzle/meta/_journal.json | grep -c '"idx"'`: 9 alla data del piano, da ricontare se prima di S il ramo si è allineato a `main` con migrazioni nuove.
+
+#### Passo 6: `pgbackrest-init` (E23–E25)
+
+1. E23: `ssh test 'set -o pipefail; /srv/app/dc run --rm -T pgbackrest-init 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. Codice 0. Le righe dei passi, nell'ordine: `pgbackrest-init: info: stanza 1`, `pgbackrest-init: stanza-create`, `pgbackrest-init: check`, `pgbackrest-init: file indicatore scritto`. In mezzo quelle di pgBackRest, con la fine riuscita di `stanza-create` e di `check` (`… command end: completed successfully`), e `<redacted>` al posto di chiave, segreto e `repo1-cipher-pass`. Le righe di Compose sullo stato dei container, se compaiono, non sono di `pgbackrest-init`. Se fallisce: «Se pgbackrest-init fallisce (FON-T07b e dopo)», OPS-T01a. Lì due regole di questo compito non sono scritte, e valgono ancora: fino a E36 i comandi `/srv/app/dc` passano dal filtro del token, scritto per intero come in questo passo; il log di `postgres` Claude non lo legge, ma conta sul server le righe che cerca (per esempio `archive command failed`), con un comando come quelli di E19, e le righe le legge l'utente.
+2. E24: `ssh test 'set -o pipefail; /srv/app/dc exec -T -u postgres postgres ls -l /var/lib/postgresql/.pgbackrest-stanza-ok 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. Il file indicatore c'è, sul volume `app_pgdata`.
+3. E25: `ssh test 'set -o pipefail; /srv/app/dc exec -T -u postgres postgres psql -d postgres -tAc "select archived_count, last_archived_wal, failed_count from pg_stat_archiver" 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. `archived_count` almeno 1 e `last_archived_wal` non vuoto. `failed_count` si annota: è il valore **N0** che OPS-001 confronta (G9). Può essere più di 0, per i tentativi falliti prima della stanza.
+
+#### Passo 7: `app` e `worker` (E26–E31)
+
+1. E26: `ssh test 'set -o pipefail; /srv/app/dc up -d app worker 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`, senza `--wait`. Esito 0. Compose esegue prima `pgbackrest-init`, poi avvia `app` e `worker`; Caddy resta quello di avvio.
+2. E27, subito dopo: `ssh test 'set -o pipefail; /srv/app/dc logs --no-color pgbackrest-init 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. Solo la riga `pgbackrest-init: file indicatore presente: nessuna chiamata al bucket`. In produzione è la seconda esecuzione di `pgbackrest-init` che il compito chiede (G).
+3. E28, due letture dello stato separate da un'attesa:
+   ```bash
+   ssh test 'set -o pipefail; /srv/app/dc ps 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'
+   ssh test sleep 40
+   ssh test 'set -o pipefail; /srv/app/dc ps 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'
+   ```
+   In tutte e due `app` e `worker` sono «Up», mai «Restarting». Nella seconda la durata di «Up» è di almeno 40 secondi e non è minore di quella della prima: `dc ps` arrotonda le durate, quindi non si chiede una differenza esatta di 40 secondi. Nessun riavvio.
+4. E29: `ssh test 'set -o pipefail; /srv/app/dc logs --no-color worker 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'`. Una sola riga `Worker avviato (versione <S>).` (due vorrebbero dire che il worker è ripartito), e nessun errore.
+5. E30 ed E31, con una sola richiesta a `/api/health`, dall'interno del container `app`, con `fetch` di Node, che tiene la connessione aperta:
+   ```bash
+   ssh test 'set -o pipefail; /srv/app/dc exec -T app node -e "fetch(\"http://127.0.0.1:3000/api/health\").then(async (r) => console.log(r.status, r.headers.get(\"keep-alive\"), await r.text()))" 2>&1 | sed -E "s/.*(cfut_|cfat_|CF_API_TOKEN|appears invalid).*/[riga nascosta dal filtro del token]/"'
+   ```
+   Il comando stampa una riga: il codice, l'intestazione `keep-alive` e il corpo.
+   - E30: `200`; nel corpo `status` e `db` uguali a `ok`, `version` uguale a S, `placeholders` vero.
+   - E31: `timeout=125`: Node chiude una connessione inattiva dopo 125 secondi, cioè dopo Caddy («Caddy e certificati», FON-T07b, «Keep-alive fra Caddy e l'app»).
+
+#### Passo 8: Caddy con il `reverse_proxy` (E32–E36)
+
+Con i comandi di «Caddy e certificati», FON-T07b, «Passaggio alla `2.11.9-2`»: l'impronta di `/srv/app/.env` prima (E32, punto 5), il file riscritto con `CADDY_TAG=2.11.9-2` e la sua impronta (E33, punto 6), `up -d` (E34, punto 7), lo stato (E35, punto 8) e il log di Caddy (E36, punto 9). Dopo E36, su questo server, il filtro non serve più. In produzione, subito dopo E36, il webhook dei rimbalzi (H, qui sotto).
+
+### Prove dall'altro server (passo 9: F1–F15)
+
+Per il server di test si lanciano da `prod`, per la produzione da `test`, con `foondaco.com` al posto di `foondaco.it`. Qui sotto i comandi per il server di test.
+
+- F1: i due certificati, con i comandi di E7 («Caddy e certificati», FON-T07b, «Passaggio alla `2.11.9-2`», punto 10): le stesse impronte e le stesse date di E7, nessun certificato nuovo.
+- F2 e F3: `/api/health`, in IPv4 e in IPv6:
+  ```bash
+  ssh prod 'curl -s -4 -w "\n%{http_code}\n" https://foondaco.it/api/health'
+  ssh prod 'curl -s -6 -w "\n%{http_code}\n" https://foondaco.it/api/health'
+  ```
+  `200`; `status` e `db` uguali a `ok`, `version` uguale a S, `placeholders` vero.
+- F4: `ssh prod curl -sI --http2 -4 https://foondaco.it/api/health`, e lo stesso con `-6`. `HTTP/2 200` in tutti e due i casi, senza un'intestazione `alt-svc`.
+- F5: `ssh prod curl -sI -4 https://foondaco.it/api/health`, e lo stesso con `https://app.foondaco.it/api/health` e con `https://prova-fon-t07b.foondaco.it/api/health`, un nome inventato del jolly. In tutte e tre `strict-transport-security: max-age=31536000; includeSubDomains`, senza `preload`.
+- F6: `ssh prod curl -sI -4 http://foondaco.it/`, e lo stesso con `-6`. `308` in tutti e due i casi, con `Location: https://foondaco.it/`.
+- F7: `ssh prod 'curl -s -o /dev/null -w "%{http_code}\n" -4 https://foondaco.it/api/webhooks/email'`; lo stesso con `-6`, poi tutti e due con `https://www.foondaco.it/api/webhooks/email`. `403` in tutti e quattro i casi: risponde Caddy (l'app risponderebbe 405).
+- F8: lo stesso su `https://app.foondaco.it/api/webhooks/email`, con `-4` e con `-6`. `405` in tutti e due i casi: risponde l'app. È lo stato fino a NEG-T04: sui sottodomini il matcher degli IP non c'è, e protegge solo il token.
+
+**Solo il server di test (F9–F14)**, la prova delegata da DOM-T02, da `prod`: `GET https://foondaco.it/api/health/echo-headers`, l'endpoint che rispecchia `x-middleware-subrequest`, `x-shop-id`, `x-nonce` e `x-forwarded-for` e che esiste solo con `APP_ENV=test`. Il comando remoto sta fra apici singoli, ogni header fra doppi apici, con valori riconoscibili; la terza richiesta manda due righe `x-forwarded-for`:
+
+```bash
+ssh prod 'curl -sv -4 -H "x-forwarded-for: 203.0.113.7" -H "x-middleware-subrequest: prova-fon-t07b-1" -H "x-shop-id: prova-fon-t07b-2" -H "x-nonce: prova-fon-t07b-3" https://foondaco.it/api/health/echo-headers'
+ssh prod 'curl -sv -6 -H "x-forwarded-for: 2001:db8::7" -H "x-middleware-subrequest: prova-fon-t07b-1" -H "x-shop-id: prova-fon-t07b-2" -H "x-nonce: prova-fon-t07b-3" https://foondaco.it/api/health/echo-headers'
+ssh prod 'curl -sv -4 -H "x-forwarded-for: 203.0.113.7" -H "x-forwarded-for: 198.51.100.9" -H "x-middleware-subrequest: prova-fon-t07b-1" -H "x-shop-id: prova-fon-t07b-2" -H "x-nonce: prova-fon-t07b-3" https://foondaco.it/api/health/echo-headers'
+```
+
+- F9: in tutte e tre, fra le righe mandate (quelle che cominciano con `>`) ci sono gli header con i loro valori, nella terza le due righe `x-forwarded-for`. Le risposte sono 200, con `cache-control: no-store`.
+- F10: nella risposta con `-4` (la prima), `x-middleware-subrequest`, `x-shop-id` e `x-nonce` sono tutti e tre `null`: i valori mandati dal client non arrivano all'app.
+- F11: nella stessa risposta, e in quella della terza richiesta, `x-forwarded-for` è `91.108.122.251`, l'indirizzo vero della produzione: nessuno degli indirizzi falsi mandati, neanche con due righe.
+- F12: nella risposta con `-6`, i tre header interni sono `null`.
+- F13: nella stessa risposta `x-forwarded-for` è `2a02:4780:c:f90c::1`, l'indirizzo IPv6 vero della produzione, non quello falso mandato.
+- F14: il log di `app`, dopo F9, non ha gli indirizzi (00 §4.2: l'endpoint non li scrive). Due conteggi, sul server di test:
+  ```bash
+  ssh test '/srv/app/dc logs --no-color app 2>&1 | grep -cF "91.108.122.251"'
+  ssh test '/srv/app/dc logs --no-color app 2>&1 | grep -cF "2a02:4780:c:f90c::1"'
+  ```
+  `0` e `0`.
+
+**Solo la produzione (F15)**, da `test`: `ssh test 'curl -s -o /dev/null -w "%{http_code}\n" -4 https://foondaco.com/api/health/echo-headers'` risponde `404`: in produzione l'endpoint non esiste.
+
+### Backup, OPS-001, `pgbackrest-init` e timer (passo 9: G1–G16)
+
+Dopo F, su ciascun server; E36 c'è già, quindi il filtro non serve più. OPS-001 e le prove di `pgbackrest-init` da G11 a G14 si fanno solo sul server di test. In produzione la seconda esecuzione di `pgbackrest-init` è quella di E26 (E27), e il file indicatore non si toglie: si aggiungerebbe una dipendenza dal bucket.
+
+**Primo backup completo, su ciascun server (G1–G4).**
+
+1. G1: `ssh test systemctl --user start backup@full.service`, che prova anche il servizio dei timer. Il servizio è `oneshot`: il comando aspetta la fine del backup e termina con 0.
+2. G2: `ssh test journalctl --user -u backup@full.service --no-pager`. Il journal ha tutta la storia del servizio, e conta solo la corsa di G1, riconoscibile dall'ora delle righe: una corsa del timer di una domenica alle 3:30 prima di E2, quando PostgreSQL era ancora fermo, ha la riga `backup.sh: il servizio postgres non è in esecuzione: backup saltato`, e non è quella di G1. Nella corsa di G1 ci sono le righe `backup.sh: avviso: ops:record-backup non ancora disponibile (codice 64): registrazione saltata` (il comando vero arriva con OPS-T01b) e `backup.sh: backup full riuscito (<etichetta>): <byte> byte nel repository, <secondi> s`. Nessun `ChecksumError`: se c'è, ci si ferma («Configurazione di pgBackRest», OPS-T01a). Le righe di pgBackRest hanno `<redacted>` al posto delle chiavi e della password di cifratura.
+3. G3: `ssh test /srv/app/dc exec -T -u postgres postgres pgbackrest-summary`: `stanza 0` e una riga `backup <etichetta> full <byte>`, con l'etichetta di G2.
+4. G4: `ssh test bash /srv/app/infra/scripts/check-pgbackrest-repo.sh`: `riuscito: bucket raggiungibile, stanza con backup (codice 0)`.
+
+**OPS-001, solo sul server di test (G5–G10).** Una tabella di prova nel database `postgres`, mai in `app`, con un `-c` separato per ogni comando: `psql` esegue ogni `-c` come una transazione a sé, quindi l'inserimento è confermato quando il comando finisce.
+
+5. G5: `ssh test '/srv/app/dc exec -T -u postgres postgres psql -d postgres -c "create table prova_ops001 (n integer)" -c "insert into prova_ops001 values (1)"'`: `CREATE TABLE` e `INSERT 0 1`.
+6. G6, subito dopo: `ssh test '/srv/app/dc exec -T -u postgres postgres psql -d postgres -tAc "select pg_walfile_name(pg_current_wal_insert_lsn()), now()"'`: il nome del segmento **W** (24 caratteri esadecimali) e l'ora, in UTC, da annotare.
+7. G7, entro 2 minuti dall'inserimento: un'attesa, `ssh test sleep 70`, poi `ssh test '/srv/app/dc exec -T -u postgres postgres psql -d postgres -tAc "select last_archived_wal, last_archived_time from pg_stat_archiver"'`. `last_archived_wal` è W o un segmento successivo: W è archiviato (con `archive_timeout = 60`, dopo un'attività PostgreSQL chiude il segmento in corso entro 60 secondi, e pgBackRest lo archivia). Se non lo è ancora, un'altra attesa, `ssh test sleep 30`, e una seconda lettura; oltre i 2 minuti dall'inserimento ci si ferma.
+8. G8: `ssh test /srv/app/dc exec -T -u postgres postgres pgbackrest --stanza=main info`: W sta fra il minimo e il massimo dell'archivio, nella riga `wal archive min/max`.
+9. G9: `ssh test '/srv/app/dc exec -T -u postgres postgres psql -d postgres -tAc "select failed_count from pg_stat_archiver"'`: uguale a N0 (E25), cioè nessuna archiviazione fallita dopo `pgbackrest-init`.
+10. G10: `ssh test '/srv/app/dc exec -T -u postgres postgres psql -d postgres -c "drop table prova_ops001"'`: `DROP TABLE`.
+
+**`pgbackrest-init` due volte, solo sul server di test (G11–G14)**, come dice la nota del piano di OPS-T01a (01, FON-T07b):
+
+11. G11, con il file indicatore presente: `ssh test /srv/app/dc run --rm -T pgbackrest-init`. Solo la riga `pgbackrest-init: file indicatore presente: nessuna chiamata al bucket`; codice 0, in pochi secondi. Le righe di Compose sullo stato dei container, se compaiono (per esempio quella del container di `postgres`, già in esecuzione), non sono di `pgbackrest-init`, come in E23.
+12. G12, il file indicatore tolto: `ssh test /srv/app/dc exec -T -u postgres postgres rm /var/lib/postgresql/.pgbackrest-stanza-ok`, poi `ssh test /srv/app/dc exec -T -u postgres postgres ls -l /var/lib/postgresql/.pgbackrest-stanza-ok` risponde «No such file or directory».
+13. G13: di nuovo `ssh test /srv/app/dc run --rm -T pgbackrest-init`. Codice 0. Le righe dei passi: `pgbackrest-init: info: stanza 0` (il backup completo di G1 c'è), `pgbackrest-init: check` con la fine riuscita di `check`, `pgbackrest-init: file indicatore scritto`. Nessuna riga `pgbackrest-init: stanza-create`: la stanza c'è già. Le righe di Compose sullo stato dei container, come in G11, non contano.
+14. G14: `ssh test /srv/app/dc exec -T -u postgres postgres ls -l /var/lib/postgresql/.pgbackrest-stanza-ok`: il file c'è di nuovo.
+
+**Timer, su ciascun server, per ultimi (G15, G16).**
+
+15. G15:
+    ```bash
+    ssh test systemctl --user enable --now backup-full.timer backup-diff.timer
+    ssh test systemctl --user is-enabled backup-full.timer backup-diff.timer
+    ssh test systemctl --user is-active backup-full.timer backup-diff.timer
+    ```
+    `enabled` due volte e `active` due volte.
+16. G16: `ssh test systemctl --user list-timers backup-full.timer backup-diff.timer`. Il prossimo completo è la prossima domenica alle 3:30 di Roma (2:30 UTC con l'ora solare, 1:30 UTC con l'ora legale), il prossimo differenziale la prossima notte dal lunedì al sabato, alla stessa ora.
+
+### Webhook dei rimbalzi di Brevo (utente, solo produzione: H1–H5)
+
+Decisione dell'utente del 26/11/2026 (01, note del piano di FON-T07b, opzione (a)): un solo webhook, quello della produzione. In Brevo i webhook transazionali valgono per tutto l'account e non si filtrano per dominio (il campo `domain` dell'API vale solo per i webhook «inbound»): con un secondo webhook il server di test riceverebbe gli indirizzi dei clienti veri della produzione. Scartate: (b) una correzione di joo, con l'ambiente scritto nelle email e un filtro nel gestore; (c) un secondo account Brevo per il dominio di test.
+
+Conseguenze:
+- FON-011 e il collaudo C27 valgono in produzione;
+- i rimbalzi e le segnalazioni di spam delle email del server di test arrivano alla produzione: l'indirizzo entra nell'elenco di soppressione della produzione (`email_suppressions`), e l'amministratore ne riceve l'avviso, all'indirizzo di `ADMIN_ALERT_EMAIL` della produzione;
+- il server di test non registra rimbalzi.
+
+Si registra subito dopo E36 in produzione, quando Caddy passa le chiamate all'app: sulla radice e su `www` lascia passare solo gli intervalli dei webhook di Brevo («Caddy e certificati», DOM-T02, «Intervalli dei webhook di Brevo»), e il gestore controlla il token `?k=` (FON-T10). L'indirizzo del webhook contiene il token: lo scrive solo l'utente, nel pannello di Brevo, e non va in chat né in una schermata.
+
+1. H1, prima di registrare il webhook: lo stesso conteggio di E15 («File di ambiente dei server», FON-T07b, punto 7). Atteso `1`: il token che scrivi in H2 è quello del server. Detta a Claude solo il numero.
+2. H2: il webhook nuovo. I nomi sono quelli del pannello di Brevo del 27/11/2026: se il pannello è cambiato, ci si ferma e si trova la strada insieme. Il percorso: «Plugins & Integrations» → scheda «Webhooks» → «Outbound webhook» → pulsante «Add webhook»; nella finestra che si apre, il riquadro «Outbound webhook» («Send events from Brevo to an external tool») → «Add webhook». Il webhook si crea in tre pagine:
+   - «Create outbound webhook»: in «Name» scrivi `Rimbalzi produzione`, poi «Continue».
+   - «Endpoint» («Where do you want to send events?»). Con il campo «URL» ancora vuoto puoi mandare a Claude una schermata della pagina: è l'unica schermata ammessa da H2 a H5. «Authentication method» resta «No authentication»: l'app legge il token solo da `?k=`, non da un'intestazione. «+ Add object» non si usa. Il pannello non offre la scelta fra «Send one at a time» e «Send by batch», e non serve: il gestore accetta sia un evento sia un elenco. Nel campo «URL» va l'indirizzo `https://foondaco.com/api/webhooks/email?k=<EMAIL_WEBHOOK_TOKEN>`, cioè `https://foondaco.com/api/webhooks/email?k=` seguito da `EMAIL_WEBHOOK_TOKEN` della produzione, preso dalla nota `app.env e worker.env · prod`: i 64 caratteri dopo `EMAIL_WEBHOOK_TOKEN=`, che un doppio clic di solito seleziona tutti (sono solo cifre e lettere da `a` a `f`). Copia il prefisso, cioè l'indirizzo fino a `?k=` compreso, e incollalo nel campo; poi, nella nota, fai doppio clic sui 64 caratteri, copiali e incollali in fondo al campo. Prima di «Continue» controlla il campo da solo con i tasti freccia, senza dettarlo né fotografarlo: subito dopo `?k=` vengono le prime cifre del token, le stesse della nota, e non `EMAIL_WEBHOOK_TOKEN` né un altro `=`; in fondo ci sono le ultime cifre del token, e dopo nient'altro, nemmeno uno spazio (con il tasto freccia a destra il cursore si ferma subito dopo l'ultima cifra). Altrimenti correggi il campo. Con un indirizzo sbagliato l'app risponde 403 a ogni chiamata di Brevo, e H4, che guarda solo l'inizio e gli ultimi 8 caratteri, potrebbe non accorgersene. Poi chiudi la nota e copia una parola qualsiasi, che negli appunti prende il posto del token. Da qui fino a H5 nessuna schermata, e non si dettano mai l'indirizzo né una parte del token. Infine «Continue».
+   - «Actions» («What events do you want to send?»): in «Event category» scegli «Transactional email»: il webhook è di tipo **transazionale**. Gli eventi e l'attivazione sono al punto 3.
+3. H3, nella stessa pagina «Actions»: gli eventi e l'attivazione.
+   - L'elenco «Events» ha un interruttore per riga, all'inizio tutti accesi. Lascia accesi solo «Hard Bounced» (`hard_bounce`), «Complaint» (`spam`) e «Blocked» (`blocked`), gli eventi di FON-T10, nota (1), e spegni tutti gli altri. Il 27/11/2026 gli altri erano «Clicked», due righe senza nome, «Soft Bounced», «Deferred», «First opening», «Opened», «Loaded by proxy», «Delivered», «Sent», «Invalid», «Unique opened», «Unsubscribed» ed «Error».
+   - «Send test request», nel menu dei tre puntini di una riga, non si usa mai: in produzione un evento di prova metterebbe per sempre un indirizzo vero nell'elenco di soppressione, e all'amministratore arriverebbe un avviso vero.
+   - Prima di attivare, detta a Claude i nomi rimasti accesi; poi «Activate webhook».
+   - Dopo l'attivazione, nell'elenco «Outbound webhook», il riquadro nuovo mostra il nome, «Active» e una riga grigia che comincia con il tipo, «Transactional»: detta a Claude il tipo e «Active» (è l'esito di H2), e niente altro della riga grigia.
+   - Poi apri il webhook con un clic sul suo nome: la pagina ha le schede «Monitoring», «Destination» ed «Events to sync». In «Events to sync» ricontrolla che siano accesi solo quei tre, e dillo a Claude.
+   - Claude conta le righe dell'elenco di soppressione della produzione: `ssh prod '/srv/app/dc exec -T -u postgres postgres psql -d app -tAc "select count(*) from public.email_suppressions"'`. Atteso `0` alla prima registrazione (27/11/2026): all'attivazione Brevo non ha mandato eventi di prova.
+4. H4: l'indirizzo salvato si vede nella pagina del webhook, nella scheda «Destination»: contiene il token, quindi nessuna schermata che lo mostri. Confronta da solo gli ultimi 8 caratteri con quelli di `EMAIL_WEBHOOK_TOKEN` nella nota, e controlla l'inizio come al punto 2: l'indirizzo fino a `?k=` compreso, seguito subito dalle prime cifre del token. Poi esci senza salvare. Rispondi a Claude «coincidono» per gli ultimi 8 caratteri e «sì» per l'inizio, senza dettarli.
+5. H5: nell'elenco «Outbound webhook» c'è un solo riquadro, quello di H2, con l'indirizzo di H4: nessun webhook verso `foondaco.it`. Prima di H2, il 27/11/2026, l'elenco era vuoto. Detta a Claude quanti riquadri ci sono e il nome di ciascuno.
+
+### FON-008: porte aperte (I1–I8)
+
+Dopo D7–D9, e dopo E, F e G su tutti e due i server (01, FON-008; decisioni dell'utente del 26/11/2026). `nmap` lo lancia l'utente: dalla sandbox di Claude i server non si raggiungono.
+
+1. I1 e I2 (utente), dal tuo terminale di yoo, con `nmap` installato come dice `AVVIO.md` («Fuori da GitHub»), un comando alla volta:
+   ```bash
+   nmap -Pn -p 1-65535 -T4 --reason -oX ~/i1.xml 145.14.158.72
+   nmap -Pn -p 1-65535 -T4 --reason -oX ~/i2.xml 91.108.122.251
+   ```
+   Il 28/11/2026, da yoo, ognuno è durato da 34 a 67 minuti: una prova lunga non è un errore, non interromperla. Atteso, per tutti e due: aperte solo 22, 80 e 443 (`open`, con il motivo `syn-ack`); tutte le altre filtrate (`Not shown: 65532 filtered tcp ports (no-response)`). L'uscita contiene solo indirizzi e porte dei server: la puoi incollare a Claude. `-oX` salva la stessa prova in un file XML nella tua cartella personale, fuori dal progetto. Claude lo legge da sé: il file dice anche quali porte hanno ciascun motivo, l'uscita solo quante sono.
+
+   Se l'uscita conta delle porte `net-unreach` (per esempio `2 filtered tcp ports (net-unreach)`), quelle porte non sono state provate: il tentativo si è fermato per un errore di rete, sul computer che prova o lungo il percorso, prima di arrivare al server. Si ripete la prova. Il 28/11/2026 è successo in I1 (2 porte) e in I5 (46322 porte); le seconde prove erano pulite.
+2. I3 (utente): yoo ha IPv6? `curl -6 -s -o /dev/null -w '%{http_code}\n' https://foondaco.it/api/health` risponde `200` se sì; con un errore di connessione (`000`) no. Detta a Claude la risposta.
+3. I4 e I5 (utente), sugli indirizzi IPv6, con lo stesso atteso di I1:
+   - se I3 dice sì, da yoo:
+     ```bash
+     nmap -6 -Pn -p 1-65535 -T4 --reason -oX ~/i4.xml 2a02:4780:d:8458::1
+     nmap -6 -Pn -p 1-65535 -T4 --reason -oX ~/i5.xml 2a02:4780:c:f90c::1
+     ```
+     Il 28/11/2026 ognuno è durato da 6 a 8 minuti.
+   - se no, ciascun server dall'altro, con `nmap` installato dall'utente amministrativo e tolto subito dopo la prova (decisione dell'utente del 26/11/2026). Per il server di test, dalla produzione:
+     ```bash
+     ssh -t prod-admin sudo apt-get update
+     ssh -t prod-admin sudo apt-get install -y --no-install-recommends nmap
+     ssh prod-admin nmap -6 -Pn -p 1-65535 -T4 --reason 2a02:4780:d:8458::1
+     ssh -t prod-admin sudo apt-get purge -y nmap
+     ssh -t prod-admin sudo apt-get autoremove --purge
+     ```
+     L'ultimo comando elenca i pacchetti che toglie e chiede conferma: devono essere solo quelli arrivati con `nmap` (per esempio `nmap-common`); se ce ne sono altri, rispondi «n». Per la produzione gli stessi con `test-admin` e `2a02:4780:c:f90c::1`.
+
+   **La 43 in IPv6.** Il 28/11/2026, da yoo, la 43 è risultata `closed` (`conn-refused`) sui due server, solo in IPv6: qualcosa rifiuta la connessione invece di lasciarla senza risposta. Non è aperta: sui server niente ascolta sulla 43 (I7), quindi FON-008 vale. Con ogni probabilità il rifiuto non viene dal server ma da un apparecchio davanti a lui (esito di FON-T07b, righe I4 e I5). Con una porta `closed`, chi ripete la prova (per esempio nel collaudo, C13) lancia da yoo, con la porta e l'indirizzo giusti:
+   ```bash
+   sudo nmap -6 -sS -Pn -p 22,43 --reason 2a02:4780:d:8458::1
+   ```
+   Con `sudo`, `nmap` fa la prova SYN, che mostra il `ttl` di ogni risposta. Il server dà ai suoi rifiuti lo stesso `ttl` iniziale delle sue risposte. Se il `ttl` della porta `closed` è diverso da quello della 22, con ogni probabilità rifiuta un altro apparecchio (il 28/11/2026 sul server di test `syn-ack ttl 50` sulla 22 e `reset ttl 51` sulla 43; il 29/11/2026 sulla produzione `ttl 48` e `ttl 49`). Se è uguale, può rifiutare il server: ci si ferma e si guardano sul server `ss -ltnu` (I7) e `/srv/app/dc ps` (I8). Una porta `open` diversa da 22, 80 e 443 ferma sempre la prova.
+4. I6 (Claude), solo se I4 o I5 sono partiti da un server, dopo che l'utente ha tolto `nmap`: `ssh prod command -v nmap` (per la prova partita dalla produzione; `ssh test command -v nmap` per quella partita dal server di test) non stampa nulla: `nmap` non c'è più.
+5. I7 (Claude), su ciascun server: `ssh test ss -ltnu`. UDP si prova solo così, sul server: contro un firewall che scarta, `nmap` direbbe `open|filtered`. Su indirizzi diversi da loopback ascoltano solo 22, 80 e 443 in TCP, in IPv4 e in IPv6; nessun ascolto UDP fuori da loopback. Gli ascolti solo su loopback si elencano nell'esito.
+6. I8 (Claude), su ciascun server: `ssh test /srv/app/dc ps`. Porte pubblicate solo da `caddy`: 80 e 443 in TCP, su `0.0.0.0` e su `[::]`. Le porte senza indirizzo dell'host (per esempio `3000/tcp` di `app` e di `worker`, `5432/tcp` di `postgres`, `443/udp` e `2019/tcp` di `caddy`) le dichiarano le immagini, e non sono pubblicate.
 
 ## Rilasci automatici (FON-T08)
 
