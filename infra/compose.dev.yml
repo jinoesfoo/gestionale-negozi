@@ -7,7 +7,13 @@
 # I percorsi sono relativi a infra/ (il file si usa senza --project-directory). Le porte sono pubblicate solo su
 # 127.0.0.1; i dati stanno in volumi con nome; le cartelle del progetto sono montate solo in lettura (nessun bind
 # mount scrivibile: docs/due-postazioni.md, «Limiti»). Le password sono i valori di sviluppo dei file
-# .env.*.example, nessuna è un segreto vero. Il nome del progetto (name:) lo fissa FON-T08.
+# .env.*.example, nessuna è un segreto vero.
+#
+# Il nome del progetto è fisso (FON-T08): i volumi si chiamano app-dev_pgdata e app-dev_s3data su tutte e due le
+# postazioni, da qualunque cartella parta Compose. Prima il progetto prendeva il nome della cartella, infra: chi passa
+# al nome nuovo spegne una volta il vecchio progetto con `docker compose -p infra -f infra/compose.dev.yml down`, poi
+# lo riavvia con il comando qui sopra (i volumi vecchi infra_pgdata e infra_s3data restano finché non si tolgono).
+name: app-dev
 services:
   postgres:
     build:
