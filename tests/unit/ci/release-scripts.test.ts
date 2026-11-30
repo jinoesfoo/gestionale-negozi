@@ -23,7 +23,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 //   costruisce; presente con i file o la riga del tag cambiati: errore; presente senza cambiamenti: niente), immagine
 //   dell'app `app:<sha>`, push nell'ordine caddy, postgres, app con il tag riletto subito prima e il digest confrontato
 //   subito dopo; sugli avvii a mano di un ramo i tag `<T>-<sha7>`, versions.env riscritto nella sola copia del job e la
-//   guardia di drizzle/ (R-DATI-7);
+//   guardia di drizzle/ (R-DATI-7); per un'immagine Caddy o PostgreSQL costruita (D16, correzione della fase test del
+//   30/11/2026), prima del suo push, il riepilogo del job (GITHUB_STEP_SUMMARY) con l'id dell'immagine e le versioni: la
+//   riga del modulo di Caddy e, per PostgreSQL, i pacchetti letti con `dpkg-query -W pgbackrest jq ca-certificates`;
 // - mark-tested.sh (tested-<sha> solo su main), verify-prod.sh (job `verifica` di deploy-prod.yml), main-tip.sh (il
 //   rilascio di un'unione si ferma se lo SHA non è più la punta di main), ssh-deploy.sh (chiave e known_hosts in
 //   RUNNER_TEMP, opzioni di ssh fisse, annotazioni; 00 §4.2 per la chiave) e wait-health.sh (attesa di /api/health).
@@ -145,6 +147,35 @@ function modulesOutput(version: string | null): string {
   return `\n  Standard modules: 107\ndns.providers.cloudflare ${version}\n\n  Non-standard modules: 1\n`;
 }
 
+/** I pacchetti dell'immagine PostgreSQL non fissati nel Dockerfile, con la versione: [nome, versione]. */
+type Packages = ReadonlyArray<readonly [string, string]>;
+
+/** Le versioni della tabella di infra/README.md («PostgreSQL e backup»), quelle della revisione 18.7-1. */
+const PACKAGES: Packages = [
+  ['ca-certificates', '20250419+deb13u1'],
+  ['jq', '1.7.1-6+deb13u4'],
+  ['pgbackrest', '2.60.1-1.pgdg13+1'],
+];
+
+/** L'uscita di `dpkg-query -W` con il formato predefinito: una riga «<pacchetto>\t<versione>» per pacchetto. */
+const packagesOutput = (packages: Packages = PACKAGES): string =>
+  packages.map(([name, version]) => `${name}\t${version}\n`).join('');
+
+/**
+ * Il controllo dell'immagine PostgreSQL costruita (D16, 01, note del piano di FON-T08; il passo 2 di «Costruzione e
+ * pubblicazione a mano» di infra/README.md): le versioni dei pacchetti, con un run --rm.
+ */
+const packagesRun = (ref: string): string[] => [
+  'run',
+  '--rm',
+  ref,
+  'dpkg-query',
+  '-W',
+  'pgbackrest',
+  'jq',
+  'ca-certificates',
+];
+
 // --- Cartelle del caso ------------------------------------------------------------------------------------------------
 
 let root: string;
@@ -157,6 +188,8 @@ let workDir: string;
 let tmpDir: string;
 let runnerTemp: string;
 let outputFile: string;
+/** Il riepilogo del job, GITHUB_STEP_SUMMARY di release-images.sh. */
+let summaryFile: string;
 
 // --- Programmi finti --------------------------------------------------------------------------------------------------
 
@@ -181,10 +214,14 @@ const recordCall = (name: string): string => `{
  * - `build -t <ref> infra/caddy|infra/postgres` e `build --build-arg APP_VERSION=<sha> -t <ref> .`: registra la
  *   cartella, per l'app una copia di infra/versions.env in quel momento; fallisce per i ref di costruzione-fallita;
  *   un ref di compare-alla-costruzione compare nel registro (pubblicato da altri) quando lo si costruisce;
- * - `run --rm <immagine> caddy list-modules --versions --skip-standard` (stampa il file moduli) e un `run --rm` su
- *   un'immagine costruita con `validate` fra gli argomenti (fallisce con convalida-fallita);
- * - `push <ref>` di un'immagine costruita: la riga «<tag>: digest: sha256:<d> size: 1234», il registro aggiornato (per
- *   i ref di push-digest-diverso con un altro digest), fallisce per i ref di push-fallito;
+ * - `run --rm <immagine> caddy list-modules --versions --skip-standard` (stampa il file moduli), `run --rm <immagine>
+ *   dpkg-query -W pgbackrest jq ca-certificates` (stampa il file pacchetti; con pacchetti-fallito esce con 1, come
+ *   dpkg-query quando un pacchetto manca), tutti e due su un'immagine costruita, e un `run --rm` su un'immagine
+ *   costruita con `validate` fra gli argomenti (fallisce con convalida-fallita);
+ * - `push <ref>`: prima di tutto copia in riepilogo-al-push-<n> (n: il numero del push tentato) il file di
+ *   GITHUB_STEP_SUMMARY di quel momento (vuoto senza la variabile); poi, per un'immagine costruita, la riga «<tag>:
+ *   digest: sha256:<d> size: 1234», il registro aggiornato (per i ref di push-digest-diverso con un altro digest), e
+ *   fallisce per i ref di push-fallito;
  * - `image inspect -f|--format <modello> <ref>` con .RepoDigests (forme json, index, range e semplice) o .Id.
  * Ogni altra chiamata finisce in violazioni, e il caso fallisce.
  */
@@ -292,6 +329,15 @@ run)
     cat "$s/moduli"
     exit 0
   fi
+  if [ "$#" -eq 8 ] && [ "$4" = dpkg-query ] && [ "$5" = -W ] && [ "$6" = pgbackrest ] && [ "$7" = jq ] && [ "$8" = ca-certificates ]; then
+    valore "$s/locali" "$3" >/dev/null || fuori "$@"
+    if [ -f "$s/pacchetti-fallito" ]; then
+      echo 'dpkg-query: no packages found matching ca-certificates' >&2
+      exit 1
+    fi
+    cat "$s/pacchetti"
+    exit 0
+  fi
   convalida=''
   immagine=''
   for a in "$@"; do
@@ -309,6 +355,13 @@ run)
   ;;
 push)
   [ "$#" -eq 2 ] || fuori "$@"
+  n=1
+  while [ -f "$s/riepilogo-al-push-$n" ]; do n=$((n + 1)); done
+  if [ -n "\${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$GITHUB_STEP_SUMMARY" ]; then
+    cat "$GITHUB_STEP_SUMMARY" >"$s/riepilogo-al-push-$n"
+  else
+    : >"$s/riepilogo-al-push-$n"
+  fi
   if ! digest=$(valore "$s/locali" "$2"); then
     echo "An image does not exist locally with the tag: $2" >&2
     exit 1
@@ -484,6 +537,7 @@ beforeEach(() => {
   tmpDir = join(root, 'tmp');
   runnerTemp = join(root, 'runner-temp');
   outputFile = join(root, 'github-output');
+  summaryFile = join(root, 'riepilogo-del-job');
   for (const dir of [binDir, stateDir, homeDir, workDir, tmpDir, runnerTemp]) mkdirSync(dir);
   writeExecutable(join(binDir, 'docker'), fakeDocker());
   writeExecutable(join(binDir, 'gh'), fakeGh());
@@ -491,6 +545,7 @@ beforeEach(() => {
   writeExecutable(join(binDir, 'curl'), fakeCurl());
   writeExecutable(join(binDir, 'sleep'), fakeSleep());
   answer('moduli', modulesOutput('v0.2.4'));
+  answer('pacchetti', packagesOutput());
 });
 
 afterEach(() => {
@@ -638,9 +693,9 @@ function runScript(path: string, args: string[], vars: Record<string, string | u
   };
 }
 
-/** Lancia direttamente un programma finto (i controlli dei finti). */
-function runFake(name: string, args: string[]) {
-  const env: Record<string, string> = { PATH: '/usr/bin:/bin' };
+/** Lancia direttamente un programma finto (i controlli dei finti), con PATH e le sole variabili date. */
+function runFake(name: string, args: string[], vars: Record<string, string> = {}) {
+  const env: Record<string, string> = { PATH: '/usr/bin:/bin', ...vars };
   const result = spawnSync(join(binDir, name), args, {
     cwd: workDir,
     // I tipi di Next.js vogliono NODE_ENV in ProcessEnv: qui l'ambiente ha solo le variabili date.
@@ -838,11 +893,16 @@ interface ReleaseRun extends Run {
   /** Le righe aggiunte a GITHUB_OUTPUT. */
   outputs: string[];
   registry: Map<string, string>;
+  /** Il riepilogo del job (GITHUB_STEP_SUMMARY) alla fine. */
+  summary: string;
+  /** Il riepilogo del job al momento di ogni push tentato, nell'ordine di pushes (lo copia il docker finto). */
+  summaryAtPush: string[];
 }
 
 /**
  * Le regole che valgono in ogni esecuzione di release-images.sh: mai imagetools create, mai un tag tested-, mai
- * --force; costruzioni e controlli di Caddy prima del primo push; ogni push subito dopo una nuova lettura del suo tag e,
+ * --force; costruzioni e controlli (di Caddy e di PostgreSQL) prima del primo push; ogni push subito dopo una nuova
+ * lettura del suo tag e,
  * se lo script riesce, seguito da una lettura del digest pubblicato prima del push successivo; ogni costruzione dalla
  * radice del repository.
  */
@@ -879,28 +939,35 @@ function expectReleaseRules(run: ReleaseRun): void {
     expect(dir, 'le costruzioni partono dalla radice del repository').toBe(realpathSync(repoDir));
 }
 
-/** Lancia release-images.sh nel repository di prova, con GITHUB_OUTPUT che ha già una riga. */
+/**
+ * Lancia release-images.sh nel repository di prova, con GITHUB_OUTPUT che ha già una riga e GITHUB_STEP_SUMMARY vuoto,
+ * come all'inizio di un passo.
+ */
 function runRelease(vars: ReleaseVars): ReleaseRun {
   writeFileSync(outputFile, `${PREVIOUS_OUTPUT}\n`);
+  writeFileSync(summaryFile, '');
   const before = gitSnapshot();
   const run = runScript(
     RELEASE_IMAGES,
     [],
-    { ...GIT_VARS, GITHUB_OUTPUT: outputFile, EVENT_BEFORE: '', ...vars },
+    { ...GIT_VARS, GITHUB_OUTPUT: outputFile, GITHUB_STEP_SUMMARY: summaryFile, EVENT_BEFORE: '', ...vars },
     repoDir,
   );
   expect(gitSnapshot(), 'HEAD e indice della copia del job restano quelli dello SHA').toEqual(before);
   const outputs = readLines(outputFile);
   expect(outputs[0], 'GITHUB_OUTPUT si allunga, non si riscrive').toBe(PREVIOUS_OUTPUT);
+  const pushes = run.docker.filter((call) => call[0] === 'push').map((call) => call[1] ?? '');
   const release: ReleaseRun = {
     ...run,
     builds: run.docker.filter((call) => call[0] === 'build'),
-    pushes: run.docker.filter((call) => call[0] === 'push').map((call) => call[1] ?? ''),
+    pushes,
     runs: run.docker.filter((call) => call[0] === 'run'),
     versionsAtAppBuild: readState('versions-costruzione-app'),
     buildDirs: readLines(join(stateDir, 'cartelle-costruzione')),
     outputs: outputs.slice(1),
     registry: readRegistry(),
+    summary: readFileSync(summaryFile, 'utf8'),
+    summaryAtPush: pushes.map((_, index) => readState(`riepilogo-al-push-${index + 1}`) ?? ''),
   };
   expectReleaseRules(release);
   return release;
@@ -944,6 +1011,29 @@ function expectCaddyChecks(run: ReleaseRun, ref: string): void {
   expect(validate).toContain(ref);
   expect(validate).toContain('validate');
 }
+
+/**
+ * Caddy e PostgreSQL costruite: per Caddy list-modules e poi caddy validate, per PostgreSQL dpkg-query (D16), in
+ * qualunque ordine fra le due immagini, e nessun altro run.
+ */
+function expectBothChecks(run: ReleaseRun, caddy: string, postgres: string): void {
+  const forCaddy = run.runs.filter((call) => call.includes(caddy));
+  expect(forCaddy[0]).toEqual(['run', '--rm', caddy, 'caddy', 'list-modules', '--versions', '--skip-standard']);
+  expect(forCaddy).toHaveLength(2);
+  expect(forCaddy[1]).toContain('validate');
+  expect(run.runs.filter((call) => call.includes(postgres))).toEqual([packagesRun(postgres)]);
+  expect(run.runs).toHaveLength(3);
+}
+
+/** L'id che il docker finto dà a un'immagine costruita (`image inspect -f '{{.Id}}'`). */
+const imageIdOf = (ref: string): string => `sha256:${sha256(`id ${ref}`)}`;
+
+/** Il riepilogo del job al momento del push di ref (vuoto se ref non si è spinto). */
+const summaryAtPushOf = (run: ReleaseRun, ref: string): string => run.summaryAtPush[run.pushes.indexOf(ref)] ?? '';
+
+/** Vero se una riga del testo contiene tutte le parti date. */
+const hasLineWith = (text: string, ...parts: string[]): boolean =>
+  text.split('\n').some((line) => parts.every((part) => line.includes(part)));
 
 /** Un errore di release-images.sh: codice 1 e nessun push. */
 function expectFailureWithoutPush(run: ReleaseRun): void {
@@ -1199,6 +1289,28 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
       expect(violations()).toEqual([]);
     });
 
+    it('FON-006: (docker finto) dpkg-query -W pgbackrest jq ca-certificates su un’immagine costruita stampa le versioni del caso, e con pacchetti-fallito esce con 1; ogni push copia il riepilogo del job di quel momento', () => {
+      const postgres = postgresRef('18.7-2');
+      expect(runFake('docker', ['build', '-t', postgres, 'infra/postgres']).status).toBe(0);
+      const listed = runFake('docker', packagesRun(postgres));
+      expect([listed.status, listed.stdout]).toEqual([0, packagesOutput()]);
+      writeFileSync(summaryFile, '- prima riga\n');
+      expect(runFake('docker', ['push', postgres], { GITHUB_STEP_SUMMARY: summaryFile }).status).toBe(0);
+      writeFileSync(summaryFile, '- prima riga\n- seconda riga\n');
+      expect(runFake('docker', ['push', postgres], { GITHUB_STEP_SUMMARY: summaryFile }).status).toBe(0);
+      expect(runFake('docker', ['push', postgres]).status).toBe(0);
+      expect([1, 2, 3].map((n) => readState(`riepilogo-al-push-${n}`))).toEqual([
+        '- prima riga\n',
+        '- prima riga\n- seconda riga\n',
+        '',
+      ]);
+      answer('pacchetti-fallito', '');
+      const failed = runFake('docker', packagesRun(postgres));
+      expect([failed.status, failed.stdout]).toEqual([1, '']);
+      expect(failed.stderr).toBe('dpkg-query: no packages found matching ca-certificates\n');
+      expect(violations()).toEqual([]);
+    });
+
     it('FON-006: (ssh, curl e sleep finti) ssh registra argomenti, contenuto e permessi dei file al momento della chiamata; curl scrive il corpo nel file di -o e il codice per -w, tentativo per tentativo; sleep registra e non aspetta', () => {
       const keyFile = join(runnerTemp, 'deploy_key');
       const knownFile = join(runnerTemp, 'known_hosts');
@@ -1256,7 +1368,7 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
         expect(run.status, run.output).toBe(0);
         expectBuilds(run, image === 'caddy' ? { caddy: TAG_CADDY, app: sha } : { postgres: TAG_POSTGRES, app: sha });
         if (image === 'caddy') expectCaddyChecks(run, missing);
-        else expect(run.runs).toEqual([]);
+        else expect(run.runs).toEqual([packagesRun(missing)]);
         expect(run.pushes).toEqual([missing, appRef(sha)]);
         expect(run.registry.get(missing)).toBe(builtDigest(missing));
         expect(run.versionsAtAppBuild).toBe(versionsEnv());
@@ -1287,7 +1399,7 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
       expectOutputs(run, { app: sha, caddy: '2.11.9-3', postgres: TAG_POSTGRES });
     });
 
-    it('FON-006: PostgreSQL con il tag nuovo 18.7-2 che manca: la costruisce e la pubblica prima dell’app; Caddy, con la riga dell’altra immagine cambiata in versions.env, non si tocca e non si controlla', () => {
+    it('FON-006: PostgreSQL con il tag nuovo 18.7-2 che manca: la costruisce, ne legge i pacchetti con dpkg-query (D16) e la pubblica prima dell’app; Caddy, con la riga dell’altra immagine cambiata in versions.env, non si tocca e non si controlla', () => {
       const { base, sha } = mainMerge({
         'infra/postgres/postgresql.conf': POSTGRESQL_CONF_CHANGED,
         'infra/versions.env': versionsEnv({ postgres: '18.7-2' }),
@@ -1297,7 +1409,7 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
       const run = runRelease({ SHA: sha, REF: MAIN_REF, EVENT_BEFORE: base });
       expect(run.status, run.output).toBe(0);
       expectBuilds(run, { postgres: '18.7-2', app: sha });
-      expect(run.runs).toEqual([]);
+      expect(run.runs).toEqual([packagesRun(postgresRef('18.7-2'))]);
       expect(run.pushes).toEqual([postgresRef('18.7-2'), appRef(sha)]);
       expectOutputs(run, { app: sha, caddy: TAG_CADDY, postgres: '18.7-2' });
     });
@@ -1308,6 +1420,7 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
       const run = runRelease({ SHA: sha, REF: MAIN_REF, EVENT_BEFORE: base });
       expect(run.status, run.output).toBe(0);
       expectBuilds(run, { caddy: '2.11.9-3', postgres: '18.7-2', app: sha });
+      expectBothChecks(run, caddyRef('2.11.9-3'), postgresRef('18.7-2'));
       expect(run.pushes).toEqual([caddyRef('2.11.9-3'), postgresRef('18.7-2'), appRef(sha)]);
       for (const ref of run.pushes) expect(run.registry.get(ref)).toBe(builtDigest(ref));
       expectOutputs(run, { app: sha, caddy: '2.11.9-3', postgres: '18.7-2' });
@@ -1466,6 +1579,7 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
       const run = runRelease({ SHA: sha, REF: MAIN_REF, EVENT_BEFORE: base, IMAGE_PREFIX: OTHER_PREFIX });
       expect(run.status, run.output).toBe(0);
       expectBuilds(run, { caddy: '2.11.9-3', postgres: '18.7-2', app: sha, prefix: OTHER_PREFIX });
+      expectBothChecks(run, caddyRef('2.11.9-3', OTHER_PREFIX), postgresRef('18.7-2', OTHER_PREFIX));
       expect(run.pushes).toEqual([
         caddyRef('2.11.9-3', OTHER_PREFIX),
         postgresRef('18.7-2', OTHER_PREFIX),
@@ -1586,13 +1700,14 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
       expectOutputs(run, { app: sha, caddy: target, postgres: TAG_POSTGRES });
     });
 
-    it('FON-006: PostgreSQL diversa da origin/main: costruisce <prefix>-postgres:18.7-1-<sha7> e riscrive solo la riga POSTGRES_TAG', () => {
+    it('FON-006: PostgreSQL diversa da origin/main: costruisce <prefix>-postgres:18.7-1-<sha7>, ne legge i pacchetti con dpkg-query (D16) e riscrive solo la riga POSTGRES_TAG', () => {
       const { sha } = branchCommit({ 'infra/postgres/postgresql.conf': POSTGRESQL_CONF_CHANGED, ...APP_CHANGE });
       const target = `${TAG_POSTGRES}-${sha.slice(0, 7)}`;
       writeRegistry(presentImages());
       const run = runRelease({ SHA: sha, REF: BRANCH_REF });
       expect(run.status, run.output).toBe(0);
       expectBuilds(run, { postgres: target, app: sha });
+      expect(run.runs).toEqual([packagesRun(postgresRef(target))]);
       expect(run.pushes).toEqual([postgresRef(target), appRef(sha)]);
       expect(run.versionsAtAppBuild).toBe(versionsEnv({ postgres: target }));
       expectOutputs(run, { app: sha, caddy: TAG_CADDY, postgres: target });
@@ -1611,6 +1726,7 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
       const run = runRelease({ SHA: sha, REF: BRANCH_REF });
       expect(run.status, run.output).toBe(0);
       expectBuilds(run, { caddy, postgres, app: sha });
+      expectBothChecks(run, caddyRef(caddy), postgresRef(postgres));
       expect(run.pushes).toEqual([caddyRef(caddy), postgresRef(postgres), appRef(sha)]);
       expect(run.versionsAtAppBuild).toBe(versionsEnv({ caddy, postgres }));
       expectOutputs(run, { app: sha, caddy, postgres });
@@ -1848,6 +1964,69 @@ describe('script dei flussi di rilascio (.github/scripts, FON-T08)', SUITE_OPTIO
         run.lines.some((line) => line.startsWith('::notice') && line.includes('dns.providers.cloudflare v0.2.4')),
         run.output,
       ).toBe(true);
+    });
+  });
+
+  // D16 (01, note del piano di FON-T08): per un'immagine Caddy o PostgreSQL nuova il job scrive nel riepilogo, prima del
+  // push, l'id dell'immagine costruita e le versioni: così le versioni dei pacchetti di PostgreSQL, non fissate nel
+  // Dockerfile, restano scritte per ogni immagine pubblicata, anche se dopo il suo push un altro passo fallisce
+  // (correzione della fase test, 30/11/2026: prima le prove non permettevano il run di dpkg-query).
+  describe('release-images.sh: riepilogo del job e pacchetti di PostgreSQL (D16)', () => {
+    /** Versioni diverse da quelle predefinite del docker finto: nel riepilogo vanno quelle lette dall'immagine. */
+    const OTHER_PACKAGES: Packages = [
+      ['ca-certificates', '20250419+deb13u2'],
+      ['jq', '1.7.1-6+deb13u5'],
+      ['pgbackrest', '2.61.0-1.pgdg13+1'],
+    ];
+
+    it('FON-006: PostgreSQL costruita: prima del suo push il riepilogo del job ha l’id dell’immagine e, per ogni pacchetto di dpkg-query, una riga con il nome e la versione letta; dopo il push anche il digest pubblicato', () => {
+      const { base, sha } = mainMerge({
+        'infra/postgres/postgresql.conf': POSTGRESQL_CONF_CHANGED,
+        'infra/versions.env': versionsEnv({ postgres: '18.7-2' }),
+        ...APP_CHANGE,
+      });
+      writeRegistry(presentImages());
+      answer('pacchetti', packagesOutput(OTHER_PACKAGES));
+      const run = runRelease({ SHA: sha, REF: MAIN_REF, EVENT_BEFORE: base });
+      expect(run.status, run.output).toBe(0);
+      const ref = postgresRef('18.7-2');
+      expect(run.runs).toEqual([packagesRun(ref)]);
+      const atPush = summaryAtPushOf(run, ref);
+      expect(atPush, `l’id di ${ref} nel riepilogo prima del suo push`).toContain(imageIdOf(ref));
+      for (const [name, version] of OTHER_PACKAGES) {
+        expect(hasLineWith(atPush, name, version), `${name} ${version} nel riepilogo prima del push\n${atPush}`).toBe(
+          true,
+        );
+      }
+      expect(run.summary, 'il digest pubblicato di PostgreSQL nel riepilogo').toContain(`sha256:${builtDigest(ref)}`);
+    });
+
+    it('FON-006: Caddy e PostgreSQL costruite: prima del push di ciascuna il riepilogo ha il suo id e le sue versioni (la riga del modulo di list-modules, i pacchetti di dpkg-query); alla fine i due digest pubblicati', () => {
+      const { base, sha } = bothNewTags();
+      writeRegistry(presentImages());
+      const run = runRelease({ SHA: sha, REF: MAIN_REF, EVENT_BEFORE: base });
+      expect(run.status, run.output).toBe(0);
+      const caddy = caddyRef('2.11.9-3');
+      const postgres = postgresRef('18.7-2');
+      expectBothChecks(run, caddy, postgres);
+      const caddyAtPush = summaryAtPushOf(run, caddy);
+      expect(caddyAtPush, `l’id di ${caddy} prima del suo push`).toContain(imageIdOf(caddy));
+      expect(hasLineWith(caddyAtPush, 'dns.providers.cloudflare', 'v0.2.4'), caddyAtPush).toBe(true);
+      const postgresAtPush = summaryAtPushOf(run, postgres);
+      expect(postgresAtPush, `l’id di ${postgres} prima del suo push`).toContain(imageIdOf(postgres));
+      for (const [name, version] of PACKAGES) {
+        expect(hasLineWith(postgresAtPush, name, version), `${name} ${version}\n${postgresAtPush}`).toBe(true);
+      }
+      for (const ref of [caddy, postgres]) expect(run.summary).toContain(`sha256:${builtDigest(ref)}`);
+    });
+
+    it('FON-006: dpkg-query che fallisce sull’immagine PostgreSQL costruita: errore, nessun push, nemmeno di Caddy (tutti i controlli vengono prima dei push)', () => {
+      const { base, sha } = bothNewTags();
+      writeRegistry(presentImages());
+      answer('pacchetti-fallito', '');
+      const run = runRelease({ SHA: sha, REF: MAIN_REF, EVENT_BEFORE: base });
+      expect(run.runs.filter((call) => call.includes('dpkg-query'))).toEqual([packagesRun(postgresRef('18.7-2'))]);
+      expectFailureWithoutPush(run);
     });
   });
 

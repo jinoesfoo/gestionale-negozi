@@ -935,7 +935,9 @@ if [ "$compose" = si ]; then
   case "\${sub[*]}" in
     pull) kind=compose-pull ;;
     'run --rm -T migrate') kind=compose-migrate ;;
-    'up -d')
+    # Sempre con --remove-orphans, nel rilascio e nel ripristino; un up -d senza va fra i comandi fuori dal contratto
+    # (correzione della fase test, 30/11/2026).
+    'up -d --remove-orphans')
       n=0
       if [ -f "$S/up-n" ]; then read -r n <"$S/up-n"; fi
       n=$((n + 1))
@@ -1284,10 +1286,13 @@ function dockerSteps(d: DockerCall): string[] {
     if (!sameList(d.globals, composeGlobals(server))) {
       return [`compose con opzioni globali fuori dal contratto: ${d.globals.join(' ')}`];
     }
+    // Il passo «compose up -d» è sempre `up -d --remove-orphans`: senza, il ripristino lascerebbe acceso un servizio che
+    // c'era solo nella versione nuova, e un rilascio che rinomina un servizio lascerebbe acceso quello vecchio
+    // (correzione della fase test, 30/11/2026).
     const known: Record<string, string> = {
       pull: 'compose pull',
       'run --rm -T migrate': 'compose migrate',
-      'up -d': 'compose up -d',
+      'up -d --remove-orphans': 'compose up -d',
       'ps --status running -q worker': 'compose ps worker',
     };
     const subcommand = d.sub.join(' ');
@@ -1992,10 +1997,13 @@ function expectUntouched(run: Run, before: Tree, code = 1): void {
   expect(serverTree(), 'infra/, .env e il resto di DC_ROOT intatti, infra.nuova tolta').toEqual(before);
 }
 
-/** Il ripristino dopo lo scambio: infra/ e .env di prima, poi up -d con quelli; codice 1; nessuna pulizia. */
+/**
+ * Il ripristino dopo lo scambio: infra/ e .env di prima, poi up -d --remove-orphans con quelli; codice 1; nessuna
+ * pulizia.
+ */
 function expectRolledBack(run: Run, before: Tree, code = 1): void {
   expect(run.status, `${run.stdout}${run.stderr}`).toBe(code);
-  const ups = composeCalls(run).filter((d) => d.sub.join(' ') === 'up -d');
+  const ups = composeCalls(run).filter((d) => d.sub.join(' ') === 'up -d --remove-orphans');
   expect(ups.length, 'un up -d dopo il ripristino').toBeGreaterThanOrEqual(1);
   const last = ups.at(-1);
   expect(last?.envText, 'l’ultimo up -d legge il .env di prima').toBe(OLD_ENV);
@@ -2260,7 +2268,7 @@ describe('rilascio sul server (infra/scripts/deploy.sh)', SUITE_OPTIONS, () => {
       const compose = (...args: string[]) => docker('compose', ...composeGlobals('test'), ...args);
       setCode('compose-up-1', 1);
       enableSecrets();
-      const first = compose('up', '-d');
+      const first = compose('up', '-d', '--remove-orphans');
       expect(first.status).toBe(1);
       for (const [stream, text] of [
         ['stdout', first.stdout],
@@ -2268,7 +2276,9 @@ describe('rilascio sul server (infra/scripts/deploy.sh)', SUITE_OPTIONS, () => {
       ] as const) {
         expect(splitLines(text)).toEqual(expect.arrayContaining([`${NOISE} compose-up ${stream}`, ...SECRET_LINES]));
       }
-      expect(compose('up', '-d').status).toBe(0);
+      expect(compose('up', '-d', '--remove-orphans').status).toBe(0);
+      // up -d senza --remove-orphans è fuori dal contratto (correzione della fase test, 30/11/2026).
+      expect(compose('up', '-d').stderr).toContain('fuori dal contratto');
       setWorker(WORKER_UP, { ...WORKER_UP, restarts: '1' });
       const template = '{{.State.StartedAt}} {{.RestartCount}}';
       expect(compose('ps', '--status', 'running', '-q', 'worker').stdout).toBe(`${WORKER_ID}\n`);
@@ -2561,7 +2571,7 @@ describe('rilascio sul server (infra/scripts/deploy.sh)', SUITE_OPTIONS, () => {
       expect(compose.map((d) => d.sub.join(' '))).toEqual([
         'pull',
         'run --rm -T migrate',
-        'up -d',
+        'up -d --remove-orphans',
         'ps --status running -q worker',
         'ps --status running -q worker',
       ]);
@@ -3078,6 +3088,19 @@ describe('rilascio sul server (infra/scripts/deploy.sh)', SUITE_OPTIONS, () => {
         expect(run.steps).toEqual([...preSwapSteps('test'), ...after, 'compose up -d']);
       },
     );
+
+    it('FON-006: ogni up di Compose, nel rilascio e nel ripristino, è «up -d --remove-orphans»: il ripristino spegne anche un servizio che c’era solo nella versione nuova, e il server torna com’era (correzione della fase test, 30/11/2026)', () => {
+      setCode('compose-up-1', 1);
+      const before = serverTree();
+      const run = runDeploy();
+      expect(
+        composeCalls(run)
+          .filter((d) => d.sub[0] === 'up')
+          .map((d) => d.sub.join(' ')),
+        'gli up di Compose: quello del rilascio, poi quello del ripristino',
+      ).toEqual(['up -d --remove-orphans', 'up -d --remove-orphans']);
+      expectRolledBack(run, before);
+    });
 
     it.each([
       {

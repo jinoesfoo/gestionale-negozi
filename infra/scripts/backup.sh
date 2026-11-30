@@ -23,17 +23,48 @@
 # The output of the backup and of the record passes through to the journal of the timer; the values of postgres.env
 # never pass here.
 #
+# The lock of /srv/app/dc (specs/01-fondamenta.md, FON-T08, plan notes, «Blocco» and D4; docs/due-postazioni.md,
+# «Il server di test condiviso», point 1), so that a deploy waits for the end of a backup and vice versa:
+# - after the usage check backup.sh opens dc.lock in DC_ROOT (default /srv/app, as for dc) on file descriptor 9 and
+#   waits for its lock with flock, for at most BACKUP_LOCK_WAIT seconds (default 1200, 20 minutes: with the 330
+#   minutes of the backup they stay under TimeoutStartSec=6h of backup@.service). While it waits it says so in the
+#   journal («aspetto il blocco …», then «blocco preso»), so that a waiting backup does not look like a hung one.
+#   When dc.lock does not open, or the wait runs out, it ends with 1 and an error, with no call to "$DC" and so
+#   with no record (the record is a `dc run`, which needs the lock);
+# - it takes the lock once and holds it until the end: every call to "$DC" gets DC_LOCKED=1 and descriptor 9, so dc
+#   checks the lock there instead of waiting for it (it would wait for backup.sh itself).
+# DC_ROOT and BACKUP_LOCK_WAIT change only in the tests (tests/unit/infra/backup-sh.test.ts; DC_ROOT also in
+# tests/infra/pgbackrest/run.sh), which point them to a temporary folder and to short waits.
+#
 # Exit status: 0 backup made and recorded (or record skipped with 64), or postgres not running; 1 backup not made, or
-# record failed, or Compose unreachable; 2 wrong argument.
+# record failed, or Compose unreachable, or the lock of dc not taken; 2 wrong argument.
 set -u -o pipefail
 
 DC="${DC:-/srv/app/dc}"
+lock_file="${DC_ROOT:-/srv/app}/dc.lock"
 
 if [ "$#" -ne 1 ] || { [ "$1" != full ] && [ "$1" != diff ]; }; then
   echo 'backup.sh: uso: backup.sh full|diff' >&2
   exit 2
 fi
 requested=$1
+
+# The lock of dc, taken once and held until the end on descriptor 9 (see above).
+if ! exec 9>>"$lock_file"; then
+  echo "backup.sh: errore: non riesco ad aprire il blocco $lock_file" >&2
+  exit 1
+fi
+lock_wait="${BACKUP_LOCK_WAIT:-1200}"
+if ! flock -n 9; then
+  # Busy: say so in the journal, so that a waiting backup does not look like a hung one.
+  echo "backup.sh: aspetto il blocco $lock_file (rilascio in corso), al più $lock_wait secondi" >&2
+  if ! flock -w "$lock_wait" 9; then
+    echo "backup.sh: errore: blocco $lock_file occupato da più di $lock_wait secondi: backup non eseguito" >&2
+    exit 1
+  fi
+  echo "backup.sh: blocco preso" >&2
+fi
+export DC_LOCKED=1
 
 code=0
 services=$("$DC" ps --status running --services </dev/null) || code=$?
