@@ -21,7 +21,7 @@ export interface FixtureShopOptions {
   /** Il sottodominio, valido per NEG-001: i test usano negozio-a e negozio-b, isolation-check sottodomini suoi. */
   subdomain: string;
   name: string;
-  /** L'utente del negozio (un testo, finché ACC-T01 non crea gli utenti veri); diverso per ogni negozio. */
+  /** L'id dell'utente del negozio, diverso per ogni negozio: la fixture di memberships ne crea la riga di "user". */
   userId: string;
   /** I negozi di isolation-check sono negozi di collaudo (is_test). */
   isTest?: boolean;
@@ -51,6 +51,22 @@ export const SHOP_DATA_FIXTURES: Readonly<Record<string, ShopDataFixture>> = {
     await owner.query(
       `INSERT INTO public.audit_log (shop_id, actor_type, actor_user_id, action, object_type)
        VALUES ($1::uuid, 'user', $2, 'fixture_isolation', 'fixture')`,
+      [shop.id, shop.userId],
+    );
+  },
+  // ACC-T01: la membership dell'utente del negozio, con il ruolo owner. memberships.user_id è una chiave esterna verso
+  // "user": la fixture crea anche l'utente (senza password né sessioni, quindi inerte), se non c'è già, perché lo stesso
+  // utente può essere membro di più negozi. In isolation-check (BIL-T09) gli utenti li cancella purge_shop alla pulizia:
+  // restano senza membership e non stanno in platform_admins.
+  memberships: async (owner, shop) => {
+    await owner.query(
+      `INSERT INTO public."user" ("id", "name", "email", "emailVerified", "createdAt", "updatedAt")
+       VALUES ($1, 'Utente delle fixture', $1 || '@fixture.invalid', false, now(), now())
+       ON CONFLICT ("id") DO NOTHING`,
+      [shop.userId],
+    );
+    await owner.query(
+      `INSERT INTO public.memberships (shop_id, user_id, role, active) VALUES ($1::uuid, $2, 'owner', true)`,
       [shop.id, shop.userId],
     );
   },

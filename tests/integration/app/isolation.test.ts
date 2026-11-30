@@ -77,6 +77,11 @@ afterAll(async () => {
   if (createdShopIds.length > 0) {
     await owner().query('DELETE FROM public.shops WHERE id = ANY($1::uuid[])', [createdShopIds]);
   }
+  // ACC-T01: la fixture di memberships crea anche gli utenti delle fixture (chiave esterna verso "user"); senza più
+  // membership si cancellano, come farebbe purge_shop.
+  await owner().query('DELETE FROM public."user" WHERE "id" = ANY($1::text[])', [
+    FIXTURE_SHOPS.map((shop) => shop.userId),
+  ]);
   await appPool?.end();
   await closeRolePools();
 });
@@ -296,7 +301,7 @@ async function truncateAndMoveViolations(
 describe('tabelle di negozio e fixture', () => {
   it('NEG-002: ogni tabella di negozio (con shop_id, più shops) ha RLS abilitata e forzata e almeno una policy', async () => {
     const tables = (await shopTables(owner())).map((entry) => entry.table);
-    expect(tables).toEqual(expect.arrayContaining(['shops', 'audit_log']));
+    expect(tables).toEqual(expect.arrayContaining(['shops', 'audit_log', 'memberships']));
     expect(await rlsViolations(owner())).toEqual([]);
   });
 
@@ -487,7 +492,7 @@ describe('separazione con il contesto di un negozio', () => {
 
   it('NEG-004: con il contesto di A, su ogni tabella di negozio TRUNCATE e lo spostamento di una riga di A nel negozio B sono rifiutati', async () => {
     const tables = await shopTables(owner());
-    expect(tables.map((entry) => entry.table)).toEqual(expect.arrayContaining(['shops', 'audit_log']));
+    expect(tables.map((entry) => entry.table)).toEqual(expect.arrayContaining(['shops', 'audit_log', 'memberships']));
     expect(await truncateAndMoveViolations(owner(), tables, (statement) => inShopRolledBack(shopA, statement))).toEqual(
       [],
     );
