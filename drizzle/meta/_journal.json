@@ -64,6 +64,20 @@
       "when": 1795513649950,
       "tag": "0008_shop_secrets_security",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796030133337,
+      "tag": "0009_auth",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796030148497,
+      "tag": "0010_auth_security",
+      "breakpoints": true
     }
   ]
 }

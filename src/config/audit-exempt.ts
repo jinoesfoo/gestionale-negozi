@@ -2,7 +2,7 @@
 // una persona. Nasce in FON-T10 con il primo helper audit(); ogni area aggiunge qui le proprie, con il motivo, quando
 // scrive la funzione o il lavoro (per esempio `stripe_event_record`, le prenotazioni di `trials_ending`,
 // `shop_touch_activity`). A FON-T10 nessuna scrittura esente esiste ancora (nota (6) del piano): le scritture di questo
-// compito (esclusioni dal webhook delle email) si registrano con `email_suppressed`.
+// compito (esclusioni dal webhook delle email) si registrano con `email_suppressed`. Le prime voci le aggiunge ACC-T01.
 
 export interface AuditExemption {
   /** La funzione di piattaforma, la tabella o il lavoro che scrive. */
@@ -11,4 +11,15 @@ export interface AuditExemption {
   readonly reason: string;
 }
 
-export const AUDIT_EXEMPT: readonly AuditExemption[] = [];
+export const AUDIT_EXEMPT: readonly AuditExemption[] = [
+  // ACC-T01 (03 §Plugin `sessionPolicy`, ACC-007).
+  {
+    write: 'session.lastActivityAt (enforceSessionPolicy, src/server/auth/session-policy.ts)',
+    reason: "Data tecnica dell'ultima attività della sessione, aggiornata al massimo una volta al minuto (ACC-007).",
+  },
+  // ACC-T01 (03 §Better Auth: rateLimit con storage 'database'; le regole arrivano con ACC-T04).
+  {
+    write: 'rateLimit (limitatore di Better Auth)',
+    reason: 'Contatori delle richieste per indirizzo e percorso, scritti dal limitatore (ACC-004).',
+  },
+];

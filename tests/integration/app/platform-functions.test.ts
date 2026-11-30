@@ -71,6 +71,8 @@ const MUST_EXIST = [
   'audit_platform(text, text, text, text, text, jsonb, jsonb, inet, text)',
   'platform_config_get()',
   'resolve_host(text)',
+  // ACC-T01.
+  'is_platform_admin(text)',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -205,7 +207,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006: le funzioni dei compiti già chiusi e di NEG-T02 esistono (audit_platform, platform_config_get, resolve_host)', async () => {
+  it('NEG-006: le funzioni dei compiti già chiusi, di NEG-T02 e di ACC-T01 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

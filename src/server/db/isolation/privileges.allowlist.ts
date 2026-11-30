@@ -57,6 +57,29 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
     app_user: { table: ['SELECT', 'INSERT', 'DELETE'], columns: { UPDATE: ['ciphertext', 'rotated_at'] } },
     app_worker: { table: ['SELECT'] },
   },
+  // Migrazione 0010 (03 §Tabelle, ACC-T01): le tabelle di Better Auth per intero ad app_user; ad app_worker solo id,
+  // name ed email di "user".
+  user: {
+    app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+    app_worker: { columns: { SELECT: ['id', 'name', 'email'] } },
+  },
+  session: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
+  account: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
+  verification: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
+  rateLimit: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
+  // Migrazione 0010: le membership a entrambi i ruoli, con RLS (02 §Tabelle).
+  memberships: {
+    app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+    app_worker: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+  },
+  // Migrazione 0010: si legge solo con is_platform_admin.
+  platform_admins: {},
+  // Migrazione 0010: i contatori dell'accesso; app_worker legge e cancella solo i fallimenti.
+  known_logins: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
+  login_failures: {
+    app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+    app_worker: { table: ['SELECT', 'DELETE'] },
+  },
 };
 
 /** Gli schemi controllati: public dà solo USAGE ai due ruoli; pgboss (di app_jobs) non dà nulla ai ruoli di public. */
