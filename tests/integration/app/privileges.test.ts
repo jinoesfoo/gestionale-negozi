@@ -145,6 +145,33 @@ describe('permessi dei ruoli di runtime', () => {
     });
   });
 
+  it('NEG-012: la lettura del catalogo vede le tabelle di ACC-T01, ognuna con la sua voce, e il SELECT per colonna di app_worker su "user" (controllo positivo)', async () => {
+    const accessTables = [
+      'user',
+      'session',
+      'account',
+      'verification',
+      'rateLimit',
+      'memberships',
+      'platform_admins',
+      'known_logins',
+      'login_failures',
+    ];
+    expect(await tablesOf(owner(), 'public')).toEqual(expect.arrayContaining(accessTables));
+    for (const table of accessTables) expect(TABLE_PRIVILEGES, table).toHaveProperty(table);
+    const grants = (await effectiveTableGrants(owner(), 'public')).map(grantKey);
+    expect(grants).toEqual(
+      expect.arrayContaining([
+        'user app_worker SELECT (email)',
+        'user app_worker SELECT (id)',
+        'user app_worker SELECT (name)',
+        'session app_user DELETE',
+        'login_failures app_worker DELETE',
+      ]),
+    );
+    expect(grants.filter((grant) => grant.startsWith('platform_admins '))).toEqual([]);
+  });
+
   it('NEG-012: il controllo segnala un permesso in più, un permesso mancante, una tabella senza voce, un permesso in più sullo schema e i permessi concedibili', async () => {
     const client = await owner().connect();
     try {

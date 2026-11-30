@@ -21,6 +21,12 @@ const NON_DATA_PRIVILEGES = ['TRUNCATE', 'TRIGGER', 'REFERENCES', 'MAINTAIN'];
 const SHOPS_DATA_COLUMNS = ['address', 'legal_name', 'name', 'pec', 'sdi_code', 'tax_code', 'vat_number'];
 /** Le sole colonne di shop_secrets che app_user aggiorna (02 §Segreti per negozio, NEG-T09 nota (3)), in ordine. */
 const SHOP_SECRETS_UPDATE_COLUMNS = ['ciphertext', 'rotated_at'];
+/** I permessi sui dati per intero, in ordine. */
+const SIUD = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
+/** Le tabelle di Better Auth (03 §Tabelle, tabella dei permessi; twoFactor e passkey arrivano con ACC-T03). */
+const BETTER_AUTH_TABLES = ['user', 'session', 'account', 'verification', 'rateLimit', 'twoFactor', 'passkey'];
+/** Le sole colonne di "user" che app_worker legge (03 §Tabelle), in ordine. */
+const USER_WORKER_COLUMNS = ['email', 'id', 'name'];
 
 type ColumnGrants = Readonly<Partial<Record<string, readonly string[]>>>;
 
@@ -135,6 +141,24 @@ function allowlistViolations(allowlist: Allowlist): string[] {
     exactly(table, 'app_user', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
     exactly(table, 'app_worker', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
   }
+  // ACC-T01 (03 §Tabelle, tabella dei permessi): le tabelle di Better Auth per intero ad app_user; ad app_worker solo
+  // id, name ed email di "user". Le tabelle dei contatori dell'accesso per intero ad app_user; app_worker legge e
+  // cancella solo i fallimenti (pulizia di auth.cleanupLoginFailures).
+  for (const table of BETTER_AUTH_TABLES) {
+    if (!has(table)) continue;
+    exactly(table, 'app_user', SIUD);
+    if (table === 'user') exactly(table, 'app_worker', [], { SELECT: USER_WORKER_COLUMNS });
+    else exactly(table, 'app_worker', []);
+  }
+  if (has('known_logins')) {
+    exactly('known_logins', 'app_user', SIUD);
+    exactly('known_logins', 'app_worker', []);
+  }
+  for (const table of ['login_failures', 'two_factor_failures']) {
+    if (!has(table)) continue;
+    exactly(table, 'app_user', SIUD);
+    exactly(table, 'app_worker', ['SELECT', 'DELETE']);
+  }
   return violations;
 }
 
@@ -173,6 +197,38 @@ describe('elenco consentito', () => {
     expect(exact('app_jobs')).toEqual({ onTable: [], onColumns: {} });
   });
 
+  it('NEG-012: le tabelle di ACC-T01 hanno le voci della tabella dei permessi di 03 §Tabelle, e nient’altro', () => {
+    const exact = (table: string, role: (typeof ROLES)[number]) => {
+      const { onTable, onColumns } = grantsOf(TABLE_PRIVILEGES, table, role);
+      return { onTable, onColumns };
+    };
+    const tables = [
+      'user',
+      'session',
+      'account',
+      'verification',
+      'rateLimit',
+      'memberships',
+      'platform_admins',
+      'known_logins',
+      'login_failures',
+    ];
+    expect(tables.filter((table) => !Object.hasOwn(TABLE_PRIVILEGES, table))).toEqual([]);
+    expect(exact('user', 'app_user')).toEqual({ onTable: SIUD, onColumns: {} });
+    expect(exact('user', 'app_worker')).toEqual({ onTable: [], onColumns: { SELECT: USER_WORKER_COLUMNS } });
+    for (const table of ['session', 'account', 'verification', 'rateLimit', 'known_logins']) {
+      expect(exact(table, 'app_user'), table).toEqual({ onTable: SIUD, onColumns: {} });
+      expect(exact(table, 'app_worker'), table).toEqual({ onTable: [], onColumns: {} });
+    }
+    expect(exact('login_failures', 'app_user')).toEqual({ onTable: SIUD, onColumns: {} });
+    expect(exact('login_failures', 'app_worker')).toEqual({ onTable: ['DELETE', 'SELECT'], onColumns: {} });
+    expect(exact('memberships', 'app_user')).toEqual({ onTable: SIUD, onColumns: {} });
+    expect(exact('memberships', 'app_worker')).toEqual({ onTable: SIUD, onColumns: {} });
+    expect(exact('platform_admins', 'app_user')).toEqual({ onTable: [], onColumns: {} });
+    expect(exact('platform_admins', 'app_worker')).toEqual({ onTable: [], onColumns: {} });
+    for (const table of tables) expect(exact(table, 'app_jobs'), table).toEqual({ onTable: [], onColumns: {} });
+  });
+
   it('NEG-012: i permessi per colonna si confrontano senza dipendere dall’ordine dei permessi e delle colonne', () => {
     // Nota (13)(a): due permessi per colonna scritti in ordine diverso danno lo stesso confronto.
     const onColumns = (columns: RoleGrants['columns']) =>
@@ -200,6 +256,15 @@ describe('elenco consentito', () => {
         app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
         app_worker: { table: ['SELECT', 'DELETE'] },
       },
+      // ACC-T01: "user" intera ad app_worker, e una pulizia dei fallimenti che diventa modifica.
+      user: {
+        app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+        app_worker: { table: ['SELECT'] },
+      },
+      login_failures: {
+        app_user: { table: ['SELECT'] },
+        app_worker: { table: ['SELECT', 'DELETE', 'UPDATE'] },
+      },
     };
     expect(allowlistViolations(tampered)).toEqual(
       expect.arrayContaining([
@@ -214,6 +279,10 @@ describe('elenco consentito', () => {
         'shop_secrets app_user: permessi per colonna {}',
         'shop_secrets app_worker: ha DELETE',
         'shop_secrets app_worker: permessi sulla tabella DELETE, SELECT',
+        'user app_worker: permessi sulla tabella SELECT',
+        'user app_worker: permessi per colonna {}',
+        'login_failures app_user: permessi sulla tabella SELECT',
+        'login_failures app_worker: permessi sulla tabella DELETE, SELECT, UPDATE',
       ]),
     );
   });
