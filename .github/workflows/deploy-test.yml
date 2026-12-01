@@ -96,7 +96,7 @@ jobs:
         if: ${{ github.ref != 'refs/heads/main' || steps.punta.outputs.tip == 'true' }}
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY_TEST }}
-          KNOWN_HOSTS: ${{ secrets.KNOWN_HOSTS }}
+          KNOWN_HOSTS: ${{ secrets.KNOWN_HOSTS_PROVA }}
           SHA: ${{ github.sha }}
         run: bash .github/scripts/ssh-deploy.sh 145.14.158.72
 
