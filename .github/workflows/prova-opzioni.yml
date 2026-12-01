@@ -1,0 +1,16 @@
+# Prova di FON-T08, riga C3 di docs/verifiche/fon-t08.md: un ssh che spegne il controllo della chiave dell'host, che
+# il passo «Opzioni di ssh» della CI deve fermare. Solo l'avvio a mano, che un flusso fuori da main non ha: non gira
+# mai. Questo ramo non si unisce.
+name: prova-opzioni
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ssh -o StrictHostKeyChecking=no deploy@192.0.2.1 true
