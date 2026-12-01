@@ -43,11 +43,11 @@ Convenzioni:
 
 | Utente | Chi lo usa | `sudo` | Chiavi in `authorized_keys` |
 |---|---|---|---|
-| `deploy` | Claude (da yoo) e la CI (rilasci) | no; gruppo `docker` | chiave di yoo `gestionale-yoo` (senza opzioni); chiave di rilascio **di quel server** con `command="/srv/app/deploy.sh",no-port-forwarding,no-agent-forwarding,no-pty` |
+| `deploy` | Claude (da yoo) e la CI (rilasci) | no; gruppo `docker` | chiave di yoo `gestionale-yoo` (senza opzioni); chiave di rilascio **di quel server** con `restrict,command="/srv/app/deploy.sh"` (da FON-T08; prima `command="/srv/app/deploy.sh",no-port-forwarding,no-agent-forwarding,no-pty`) |
 | `admin-personale` | solo l'utente, per i pacchetti dell'host e la manutenzione | sì, con password (nessun `NOPASSWD`) | chiave personale dell'utente `admin-personale` |
 | `root` | nessuno via SSH (`PermitRootLogin no`); resta la console di Hostinger | — | — |
 
-Attenzione: il gruppo `docker` equivale a root sull'host. Per questo la chiave di rilascio può solo lanciare `/srv/app/deploy.sh` (che arriva in FON-T08: fino ad allora quella chiave non fa nulla).
+Attenzione: il gruppo `docker` equivale a root sull'host. Per questo la chiave di rilascio può solo lanciare `/srv/app/deploy.sh`, che FON-T08 installa su ciascun server: qualunque comando chieda chi si collega con quella chiave, il server lancia `deploy.sh` e gli passa il comando chiesto in `SSH_ORIGINAL_COMMAND`, che `deploy.sh` accetta solo se è uno SHA di 40 cifre. `restrict` toglie tutto il resto: inoltro di porte, dell'agente e di X11, terminale e `~/.ssh/rc` («Rilasci automatici (FON-T08)», «La chiave di rilascio in `authorized_keys`»).
 
 Impronte delle chiavi pubbliche installate (tutte ed25519):
 
@@ -62,7 +62,7 @@ La sudoers di Hostinger (`/etc/sudoers.d/90-cloud-init-users`) contiene `root AL
 
 ### Chiavi degli host
 
-Righe `known_hosts` (chiave ed25519), lette sui server via SSH il 13/11/2026. Il 14/11/2026 l'utente ha letto le impronte nella console di Hostinger (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, canale indipendente da SSH): coincidono con queste e con quelle accettate al primo collegamento. Servono al segreto `KNOWN_HOSTS` dei flussi di rilascio (FON-T08) e a `backup-mirror.known_hosts` (OPS-T01b, solo la produzione).
+Righe `known_hosts` (chiave ed25519), lette sui server via SSH il 13/11/2026. Il 14/11/2026 l'utente ha letto le impronte nella console di Hostinger (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, canale indipendente da SSH): coincidono con queste e con quelle accettate al primo collegamento. Le due righe, così come sono, formano il segreto del repository `KNOWN_HOSTS`, con cui i flussi di rilascio controllano la chiave dell'host a ogni connessione («Rilasci automatici (FON-T08)», «Segreti di GitHub»); la riga della produzione serve anche a `backup-mirror.known_hosts` (OPS-T01b).
 
 ```text
 145.14.158.72 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPLKFEkKDRbStBCqrlJL35pjr5UcEHJczkvA91qxqT9
@@ -74,7 +74,7 @@ Righe `known_hosts` (chiave ed25519), lette sui server via SSH il 13/11/2026. Il
 | test | `SHA256:QRERssGOclqZRqIWABgktHu/zmbfXS+R+fjkhGHKko4` |
 | prod | `SHA256:i1i1PW6cBBzVEO8cn2KQNSlvCmDCssCr+RFZiMyBpcE` |
 
-Se un server viene ricreato, le chiavi dell'host cambiano: si rileggono, si confrontano con la console e si aggiornano qui, in `KNOWN_HOSTS` e in `backup-mirror.known_hosts`.
+Se un server viene ricreato, le chiavi dell'host cambiano: si rileggono, si confrontano con la console e si aggiornano qui, in `KNOWN_HOSTS` (lo riscrive l'utente: «Rilasci automatici (FON-T08)», «Segreti di GitHub») e in `backup-mirror.known_hosts`. Finché `KNOWN_HOSTS` ha la chiave vecchia, ogni rilascio verso quel server si ferma alla connessione, con «Host key verification failed.» e il codice 255 di `ssh`, senza lanciare `deploy.sh`.
 
 ### Configurazione SSH dell'utente su yoo (`~/.ssh/config`)
 
@@ -130,7 +130,7 @@ L'ordine è obbligatorio: prima tutto ciò che si fa da root, poi la password di
    install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
    install -d -m 700 -o admin-personale -g admin-personale /home/admin-personale/.ssh
    ```
-3. `authorized_keys`: preparati su yoo (per `deploy`: la riga della chiave di yoo, poi la riga `command="/srv/app/deploy.sh",no-port-forwarding,no-agent-forwarding,no-pty <chiave di rilascio di quel server>`; per `admin-personale`: la chiave personale), copiati con `scp <file> test:/home/deploy/.ssh/authorized_keys` e `scp <file> test:/home/admin-personale/.ssh/authorized_keys`, poi `chown` al proprietario e `chmod 600`. Controllo: `ssh-keygen -lf <file>` mostra le impronte della tabella in «Accessi».
+3. `authorized_keys`: preparati su yoo (per `deploy`: la riga della chiave di yoo, poi la riga `restrict,command="/srv/app/deploy.sh" <chiave di rilascio di quel server>`; per `admin-personale`: la chiave personale), copiati con `scp <file> test:/home/deploy/.ssh/authorized_keys` e `scp <file> test:/home/admin-personale/.ssh/authorized_keys`, poi `chown` al proprietario e `chmod 600`. Controllo: `ssh-keygen -lf <file>` mostra le impronte della tabella in «Accessi». Il 13/11/2026 la riga della chiave di rilascio si è scritta nella forma di allora, `command="/srv/app/deploy.sh",no-port-forwarding,no-agent-forwarding,no-pty <chiave>`; FON-T08 la cambia sui due server («Rilasci automatici (FON-T08)», «La chiave di rilascio in `authorized_keys`»).
 4. ufw:
    ```bash
    ufw default deny incoming
@@ -203,7 +203,7 @@ Subito dopo l'utente rimette `User deploy` nei blocchi `test` e `prod` di `~/.ss
 ssh -t test-admin 'sudo sshd -T | grep -Ei "^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication) "'
 ssh -i ~/.ssh/gestionale-yoo -o IdentitiesOnly=yes root@<indirizzo> true                       # Permission denied
 ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive deploy@<indirizzo>   # Permission denied (publickey)
-ssh -i ~/.ssh/rilascio-test -o IdentitiesOnly=yes deploy@<indirizzo del test> echo ciao        # nessuna shell: risponde il comando forzato
+ssh -i ~/.ssh/rilascio-test -o IdentitiesOnly=yes deploy@<indirizzo del test> echo ciao        # nessuna shell: risponde il comando forzato, da FON-T08 «deploy.sh: SHA non valido …» con codice 2
 ssh -i ~/.ssh/rilascio-test -o IdentitiesOnly=yes deploy@<indirizzo di prod> true              # Permission denied (chiave dell'altro server)
 ssh -t test-admin 'sudo ufw status verbose'
 ```
@@ -520,7 +520,7 @@ La lista di controllo è `docs/verifiche/dom-t02.md`, gli esiti sono in `docs/ve
 
 Il tag è la versione di Caddy, un trattino e il numero di revisione (06 §Compiti, note (1) e (2) del piano di DOM-T02):
 - la revisione cresce a ogni modifica di un file di `infra/caddy/`, anche solo di un commento, e riparte da 1 con una nuova versione di Caddy;
-- un tag pubblicato non si ripubblica mai: prima di ogni pubblicazione si controlla che il tag non esista (passo 6 qui sotto);
+- un tag pubblicato non si ripubblica mai: prima di ogni pubblicazione si controlla che il tag non esista (passo 6 qui sotto; da FON-T08 lo fa la CI, che rilegge il tag subito prima del push);
 - `infra/versions.env` ha una riga `NOME=valore` per immagine, senza apici né spazi. Su `main` `CADDY_TAG` è sempre la revisione con il `reverse_proxy`, mai quella di avvio, altrimenti FON-T07b e i rilasci di FON-T08 rimetterebbero in servizio la risposta fissa.
 
 | Tag | Caddyfile | Commit | Digest | Pubblicata | Dove gira |
@@ -528,9 +528,13 @@ Il tag è la versione di Caddy, un trattino e il numero di revisione (06 §Compi
 | `2.11.9-1` | di avvio: `respond "In arrivo - {remote_host}" 200` al posto di `reverse_proxy app:3000`, unica riga diversa | `082e5fc` | `sha256:58ad41dca747143904e76c5b1372273ad89443917904d3859f8097103550bc5a` | 24/11/2026 | non più in uso dal 27/11/2026: server di test e produzione fino a FON-T07b |
 | `2.11.9-2` | quello del repository, con `reverse_proxy app:3000` | `0aa6289` | `sha256:49f16de0dda82b10c3a9af19c0efa50e16053b6a20a018f3c81b68c820e46ec7` | 25/11/2026 | server di test e produzione, dal 27/11/2026 (FON-T07b) |
 
+Da FON-T08 una revisione nuova va in servizio da sola, con i rilasci: sul server di test con l'unione che la porta, in produzione con il primo `v*` che la contiene («Aggiornare Caddy o il modulo», «Messa in servizio», qui sotto). Nella colonna «Dove gira» vanno quelle due date; quale revisione gira adesso lo dice `ssh test /srv/app/dc ps caddy`, nella colonna «IMAGE» (in produzione `ssh prod`). Sul server di test, dopo l'avvio a mano di un ramo che cambia Caddy, può girare per un po' una revisione di prova, `<tag>-<sha7>`, che in tabella non va. Digest e data della pubblicazione sono nel riepilogo del job `immagini`: se nascono dopo l'unione, li annota l'esito del compito, e qui li porta il compito di yoo che viene dopo.
+
 La revisione di avvio esiste solo in un commit del ramo `dom-t02`, con il Caddyfile di avvio e `CADDY_TAG=2.11.9-1`. Il commit successivo ha rimesso la riga del `reverse_proxy` e `CADDY_TAG=2.11.9-2`. La risposta di avvio mostra a chi chiama il proprio indirizzo, come lo vede Caddy: così si prova che arriva l'indirizzo vero del client, in IPv4 e in IPv6 (06 §DNS).
 
 #### Costruzione e pubblicazione a mano (Claude, su yoo)
+
+Da FON-T08 l'immagine la pubblica la CI, all'unione: a mano si fanno solo i passi da 1 a 5, come prova in fase codice di un'immagine costruita su yoo, e mai i passi 6–8 («Aggiornare Caddy o il modulo», «Messa in servizio», qui sotto).
 
 Dalla cartella del progetto, con `infra/caddy/` uguale al commit da annotare (`git status --short infra/caddy` non stampa nulla). Docker gira fuori dalla sandbox: un comando per riga. `IMG` sta per `ghcr.io/jinoesfoo/gestionale-negozi-caddy:<tag>`, scritto per intero nei comandi.
 
@@ -591,7 +595,9 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
    - Se il controllo automatico di Claude Code ferma la lettura, perché il file si chiama `.env` (è successo il 24/11/2026), si controlla per impronta: `ssh test sha256sum /srv/app/.env` deve dare `35bf9ab9919ab65b0bcfcaca716b26375a60bf251db82acf2eaed672d7496d4e`, la stessa di `printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=bootstrap\n" | sha256sum` su yoo.
    - Proprietario: `ssh test 'stat -c "%U %a %F" /srv/app/.env'` risponde `deploy 664 regular file`.
    - I tre tag servono a Compose per caricare il progetto, anche per un solo servizio (FON-002).
-   - `POSTGRES_TAG` l'ha aggiornato OPS-T01a (`18.7-1`), `CADDY_TAG` FON-T07b (`2.11.9-2`, 27/11/2026). `APP_TAG=bootstrap` è rimasto: è il tag dell'immagine dell'app pubblicata da FON-T07b. Dai rilasci automatici il file lo riscrive `deploy.sh` (01, «CI/CD (GitHub Actions)», FON-T08).
+   - `POSTGRES_TAG` l'ha aggiornato OPS-T01a (`18.7-1`), `CADDY_TAG` FON-T07b (`2.11.9-2`, 27/11/2026). `APP_TAG=bootstrap` è rimasto fino al primo rilascio di FON-T08 su quel server: è il tag dell'immagine dell'app pubblicata da FON-T07b.
+   - Da FON-T08 il file lo scrive solo `deploy.sh`, a ogni rilascio, in modo atomico: un file nuovo, `.env.nuovo`, poi `mv`. Ha tre righe, `APP_TAG=<sha>`, `CADDY_TAG=…` e `POSTGRES_TAG=…`, in quest'ordine, con i tag del `versions.env` dell'immagine, e permessi 600: `stat` risponde `deploy 600 regular file`. Le impronte e i permessi 664 scritti qui, in OPS-T01a e in FON-T07b valgono quindi solo per i file scritti a mano, prima del primo rilascio di quel server («Rilasci automatici (FON-T08)», «`deploy.sh`»).
+   - A mano il file si scrive solo su un server che non ha ancora avuto un rilascio: `deploy.sh` lo vuole trovare, insieme a `infra/` («Rilasci automatici (FON-T08)», «Un server nuovo»).
    - Il file contiene solo tag, non segreti.
 5. `/srv/app/deploy-env`: `ssh test 'printf "test\n" > /srv/app/deploy-env'` (in produzione `prod`). Da qui `/srv/app/dc` sceglie `compose.test.yml` o `compose.prod.yml`, e `deploy.sh` non lo tocca mai.
    - Controllo: `ssh test cat /srv/app/deploy-env`, oppure per impronta, come al passo 4: `ssh test sha256sum /srv/app/deploy-env` dà `f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2` per `test` e `49d5c577f2810d67653c0031933534b8ce82dffe4676bd0222af797d379fc9fd` per `prod` (`printf "test\n" | sha256sum` su yoo).
@@ -599,7 +605,7 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
    - `ssh test cmp /srv/app/infra/scripts/dc /srv/app/dc` non stampa nulla;
    - `ssh test 'stat -c "%U %a %F" /srv/app/dc'` risponde `deploy 755 regular file`. Il formato va fra virgolette dentro gli apici: senza, la shell del server lo divide in tre parole.
 
-   È una copia, non un collegamento: resta usabile anche se `/srv/app/infra` si rompe. Quando FON-T08 cambia lo script, la reinstalla.
+   È una copia, non un collegamento: resta usabile anche se `/srv/app/infra` si rompe. FON-T08 cambia lo script (il blocco) e lo reinstalla su ciascun server insieme a `/srv/app/deploy.sh`, dai file di yoo, con `scp` e `install -m 755` («Rilasci automatici (FON-T08)», «Installare `dc` e `deploy.sh`»). Dopo il primo rilascio `/srv/app/infra/scripts/dc` è quello del commit rilasciato, che sul server di test può essere di un ramo: per questo da lì `dc` non si reinstalla più. Su un server nuovo, prima del primo rilascio, questo passo resta com'è.
 7. L'utente scrive i file di ambiente: «File di ambiente dei server», sottosezione DOM-T02.
 8. Prova del filtro sul server (sopra).
 
@@ -689,11 +695,13 @@ La data del controllo si aggiorna qui.
 
 #### Aggiornare Caddy o il modulo
 
-- **Versione nuova di Caddy.** Si cambiano le due righe `FROM` di `infra/caddy/Dockerfile`, con lo stesso numero, e `CADDY_TAG` diventa `<versione>-1`. Poi si seguono le note della versione e si costruisce, si controlla e si pubblica come sopra.
+- **Versione nuova di Caddy.** Si cambiano le due righe `FROM` di `infra/caddy/Dockerfile`, con lo stesso numero, e `CADDY_TAG` diventa `<versione>-1`. Poi si seguono le note della versione e si costruisce, si controlla e si pubblica come sopra (da FON-T08 la pubblicazione la fa la CI: «Messa in servizio», qui sotto).
 - **Versione nuova del modulo.** Si cambia la riga di xcaddy, mai sotto la v0.2.4, e la revisione cresce di 1. Prima si controlla, nel codice del modulo, che la forma dei token accettata comprenda ancora quella dei token in `caddy.env` (sezione «DNS ed email», punto 2, rotazione, passo 3).
-- **Messa in servizio.** Fino a FON-T08 la costruzione e la pubblicazione si fanno a mano, come sopra; da FON-T08 le fa la CI, che non sovrascrive mai un tag esistente. A ogni immagine nuova su un server valgono le regole di 06 §Caddy:
-  - controllo della versione del modulo;
-  - filtro del token finché Caddy non riparte senza errori.
+- **Messa in servizio.** Fino a FON-T08 la costruzione e la pubblicazione si fanno a mano, come sopra. Da FON-T08 le fa la CI, all'unione su `main`, e non sovrascrive mai un tag esistente (job `immagini` di `deploy-test.yml`: «Rilasci automatici (FON-T08)», «I due flussi»):
+  - se il tag di `CADDY_TAG` manca su GHCR, la CI costruisce l'immagine, controlla che `caddy list-modules --versions --skip-standard` mostri `dns.providers.cloudflare` alla v0.2.4 o successiva (la riga va in un'annotazione e nel riepilogo del job) e che `caddy validate` riesca con valori finti, poi la pubblica; se il tag c'è già e i file di `infra/caddy/` o la riga di `CADDY_TAG` sono cambiati, il job fallisce, e si alza la revisione;
+  - per questo da FON-T08 i passi 6–8 di «Costruzione e pubblicazione a mano» non si fanno più: un tag pubblicato a mano prima dell'unione la farebbe fallire. I passi 1–5 restano la prova in fase codice di un'immagine costruita su yoo (D16, 01, note del piano di FON-T08);
+  - `deploy.sh` mette in servizio la revisione con il rilascio che la porta: sul server di test all'unione, in produzione con il primo `v*` che la contiene. Per provarla sul server di test prima dell'unione si usa l'avvio a mano del ramo, che costruisce e pubblica l'immagine con il tag `<tag>-<sha7>`, mai con quello di `versions.env`;
+  - a ogni immagine nuova su un server valgono ancora le regole di 06 §Caddy: la versione del modulo la controlla la CI prima del push; l'uscita dei comandi del rilascio passa dal filtro del registro di `deploy.sh`, che nasconde anche le righe del token; il log di Caddy e l'uscita dei comandi `/srv/app/dc` che Claude lancia a mano passano dal filtro del token finché Caddy non riparte senza errori («Filtro del token», sopra).
 
 #### Punti lasciati da DOM-T01
 
@@ -1903,13 +1911,20 @@ Fuori dall'immagine stanno il servizio una tantum `pgbackrest-init` di `infra/co
 #### Revisioni e `infra/versions.env`
 
 Il tag è la versione di PostgreSQL del `FROM`, un trattino e il numero di revisione, come per Caddy:
-- la revisione cresce a ogni modifica di un file di `infra/postgres/`, anche solo di un commento, e riparte da 1 con una nuova versione di PostgreSQL;
-- un tag pubblicato non si ripubblica mai: prima di ogni pubblicazione si controlla che non esista (passo 6 qui sotto);
+- la revisione cresce a ogni modifica di un file di `infra/postgres/` tranne `infra/postgres/init/`, che sui server è montata e non sta nell'immagine (01 §CI/CD), anche solo di un commento, e riparte da 1 con una nuova versione di PostgreSQL;
+- un tag pubblicato non si ripubblica mai: prima di ogni pubblicazione si controlla che non esista (passo 6 qui sotto; da FON-T08 lo fa la CI, che rilegge il tag subito prima del push);
 - `POSTGRES_TAG` di `infra/versions.env` è la revisione da usare.
 
 | Tag | Commit | Digest | pgBackRest, jq, ca-certificates | Pubblicata | Dove gira |
 |---|---|---|---|---|---|
 | `18.7-1` | `b445a51` | `sha256:b35aa4526edd3a11082b814be8be31a129534d8687c8688d0f423fcd4cf7c908` | `2.60.1-1.pgdg13+1`, `1.7.1-6+deb13u4`, `20250419+deb13u1` | 26/11/2026 | server di test e produzione, dal 27/11/2026: PostgreSQL l'ha avviato FON-T07b |
+
+Da FON-T08 una revisione nuova la costruisce e la pubblica la CI, all'unione su `main` (job `immagini` di `deploy-test.yml`), con la regola dei tag di «Rilasci automatici (FON-T08)», «I due flussi»: un tag pubblicato a mano prima dell'unione la farebbe fallire. Per una revisione nuova (D16, 01, note del piano di FON-T08):
+- in fase codice il compito prova un'immagine costruita su yoo, con i passi 1–5 di «Costruzione e pubblicazione a mano» (qui sotto);
+- il riepilogo del job `immagini` dà l'id dell'immagine costruita, una riga per ognuno dei tre pacchetti con la sua versione e il digest pubblicato: digest e versioni vanno in tabella, con la data. Le versioni le legge la CI sull'immagine costruita, prima del push, con il `dpkg-query` del passo 2; se il comando fallisce, o un pacchetto non ha la sua riga con la versione, il job si ferma prima di ogni push;
+- dopo l'unione, e prima del `v*` che porta la revisione in produzione, sul server di test si fa il passo 4 sull'immagine pubblicata, la prova del certificato con chiavi finte (`ssh test` davanti al comando, con `IMG` scritto per intero).
+
+Nella colonna «Dove gira» vanno la data del rilascio sul server di test (l'unione) e quella del primo `v*` che contiene la revisione; quale revisione gira adesso lo dice `ssh test /srv/app/dc ps postgres`, nella colonna «IMAGE» (in produzione `ssh prod`). I valori che nascono dopo l'unione li annota l'esito del compito, e qui li porta il compito di yoo che viene dopo.
 
 Le versioni dei pacchetti non sono fissate nel Dockerfile: ogni costruzione prende quelle del giorno, e i server usano l'immagine pubblicata, fissata dal digest. Per questo, a ogni revisione nuova, le versioni si annotano nella tabella. Se pgBackRest è cambiato rispetto alla riga precedente:
 - si leggono le note di rilascio fra le due versioni (`https://pgbackrest.org/release.html`);
@@ -1934,6 +1949,8 @@ Le versioni dei pacchetti non sono fissate nel Dockerfile: ogni costruzione pren
   Se in un'uscita o nel journal compare `ChecksumError`, ci si ferma e si decide con l'utente: vuol dire un disco o una copia danneggiati.
 
 #### Costruzione e pubblicazione a mano (Claude, su yoo)
+
+Da FON-T08 l'immagine la pubblica la CI, all'unione («Revisioni e `infra/versions.env`», qui sopra): a mano si fanno solo i passi da 1 a 5, su un'immagine costruita su yoo, come prova in fase codice, e mai i passi 6–8; dopo l'unione, sul server di test, il passo 4 sull'immagine pubblicata. Le versioni dei pacchetti dell'immagine pubblicata, quelle del passo 2, le dà il riepilogo del job `immagini`.
 
 Dalla cartella del progetto, con `infra/postgres/` uguale al commit da annotare (`git status --short infra/postgres` non stampa nulla). `IMG` sta per `ghcr.io/jinoesfoo/gestionale-negozi-postgres:<tag>`, scritto per intero nei comandi.
 
@@ -1967,7 +1984,8 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
 2. `/srv/app/.env`: `ssh test 'printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=18.7-1\n" > /srv/app/.env'`.
    - Controllo per impronta: `ssh test sha256sum /srv/app/.env` dà `8a2d6107735a3ace05a65c19438bffb9185ece5c0cd93050562a853237c38889`, la stessa di `printf "CADDY_TAG=2.11.9-1\nAPP_TAG=bootstrap\nPOSTGRES_TAG=18.7-1\n" | sha256sum` su yoo.
    - Proprietario: `ssh test 'stat -c "%U %a %F" /srv/app/.env'` risponde `deploy 664 regular file`.
-   - Caddy è rimasto sulla revisione di avvio fino al 27/11/2026: quel giorno FON-T07b ha cambiato solo `CADDY_TAG`, da `2.11.9-1` a `2.11.9-2`, su tutti e due i server. `APP_TAG=bootstrap` resta: è il tag dell'immagine dell'app pubblicata da FON-T07b.
+   - Caddy è rimasto sulla revisione di avvio fino al 27/11/2026: quel giorno FON-T07b ha cambiato solo `CADDY_TAG`, da `2.11.9-1` a `2.11.9-2`, su tutti e due i server. `APP_TAG=bootstrap` è rimasto fino al primo rilascio di FON-T08: è il tag dell'immagine dell'app pubblicata da FON-T07b.
+   - Da FON-T08 il file lo riscrive `deploy.sh` a ogni rilascio, con i tag del `versions.env` dell'immagine e permessi 600 («Caddy e certificati», DOM-T02, «Preparazione di un server», passo 4), e `infra/` la sostituisce con quella del commit rilasciato: una revisione nuova arriva sui server con il rilascio che la porta, non con questo passo né con il passo 1, che restano per un server che non ha ancora avuto un rilascio.
 3. `ssh test docker pull ghcr.io/jinoesfoo/gestionale-negozi-postgres:18.7-1`: il digest è quello della tabella.
 4. L'utente scrive `postgres.env`: «File di ambiente dei server», sottosezione OPS-T01a.
 5. Prova del bucket: `ssh test bash /srv/app/infra/scripts/check-pgbackrest-repo.sh`.
@@ -2582,7 +2600,7 @@ Prima il server di test, poi la produzione, ciascuno per intero insieme a F e G 
    ssh test systemctl --user stop backup-full.timer backup-diff.timer
    ssh test systemctl --user is-active backup-full.timer backup-diff.timer
    ```
-   Il secondo risponde `inactive` due volte (e finisce con 3: è l'esito di `is-active` per un timer fermo). Restano fermi fino a G15, dopo il primo backup completo, perché `/srv/app/dc` non ha ancora il blocco di FON-T08: un backup notturno partirebbe in mezzo ai comandi del primo avvio. `stop` lascia i timer abilitati: se il server si riavvia prima di G15 ripartono, e si rifà E2.
+   Il secondo risponde `inactive` due volte (e finisce con 3: è l'esito di `is-active` per un timer fermo). Restano fermi fino a G15, dopo il primo backup completo, perché `/srv/app/dc` non aveva ancora il blocco di FON-T08: un backup notturno partirebbe in mezzo ai comandi del primo avvio. Da FON-T08 `dc` e `backup.sh` hanno il blocco («Rilasci automatici (FON-T08)», «Il blocco»): un backup aspetta la fine di un comando `dc` che cambia i servizi, e viceversa. Il blocco però vale per un comando alla volta, non per tutta la sequenza: in un primo avvio fatto a mano, comando per comando (anche in una ricostruzione da zero), un backup potrebbe ancora partire fra due comandi, quindi i timer si fermano lo stesso, come qui. `stop` lascia i timer abilitati: se il server si riavvia prima di G15 ripartono, e si rifà E2.
 
 #### Passo 2: immagini, modulo di Caddy, filtro e certificati (E3–E7)
 
@@ -2819,7 +2837,360 @@ Dopo D7–D9, e dopo E, F e G su tutti e due i server (01, FON-008; decisioni de
 
 ## Rilasci automatici (FON-T08)
 
-_Da scrivere in FON-T08:_ `deploy.sh`, segreti dei flussi (chiavi di rilascio, `KNOWN_HOSTS` dalle righe di «Chiavi degli host»), fermo `TEST_DEPLOY_HOLD`, avvio a mano.
+Specifica: 01 §CI/CD e FON-T08, con le note del piano (decisioni dell'utente del 30/11/2026). Lista di controllo: `docs/verifiche/fon-t08.md`, le cui righe (A1–A8, B0–B9, C1–C8, R1–R10) sono le sigle usate qui; esiti: `docs/verifiche/fon-t08-esito.md`. Le regole fra le due postazioni sono in `docs/due-postazioni.md`, «Il server di test condiviso».
+
+In breve:
+- ogni unione su `main` arriva da sola sul server di test, entro 15 minuti (FON-006): `deploy-test.yml` costruisce le immagini e le pubblica su GHCR, lancia `/srv/app/deploy.sh` con `ssh` e, se il server risponde con la versione nuova, dà all'immagine dell'app il tag `tested-<sha>`;
+- in produzione arriva solo un tag `v*`, che crea l'utente dalla pagina Releases, e solo con la sua approvazione (FON-007): `deploy-prod.yml` non costruisce nulla, e rilascia lo SHA del tag solo se ha `tested-<sha>`;
+- sul server un'operazione alla volta: `deploy.sh`, `backup.sh` e `/srv/app/dc` usano lo stesso blocco, `/srv/app/dc.lock`;
+- il repository è pubblico, e i registri dei job li legge chiunque: per questo i flussi scrivono solo righe di passo e annotazioni, e l'uscita dei comandi resta sul server, filtrata, nel registro di `deploy.sh` (D1).
+
+| Pezzo | Dove sta | Che cosa fa |
+|---|---|---|
+| `ci.yml`, job `controlli` e `clone-pulito` | `.github/workflows/` | i controlli di ogni pull request (FON-005); con la regola `controlli`, se sono rossi non unisce nessuno |
+| `deploy-test.yml`, job `immagini` e `rilascio-test` | `.github/workflows/` | a ogni unione su `main` e con l'avvio a mano: immagini, rilascio sul server di test e, solo per `main`, `tested-<sha>` |
+| `deploy-prod.yml`, job `verifica` e `rilascio-produzione` | `.github/workflows/` | a ogni tag `v*`: verifica, approvazione dell'utente, rilascio in produzione |
+| `release-images.sh`, `main-tip.sh`, `ssh-deploy.sh`, `wait-health.sh`, `mark-tested.sh`, `verify-prod.sh` | `.github/scripts/` | i passi dei due flussi, con le regole nel commento in testa a ciascuno |
+| `/srv/app/deploy.sh` | ciascun server, copia di `infra/scripts/deploy.sh` | il rilascio di uno SHA |
+| `/srv/app/dc` | ciascun server, copia di `infra/scripts/dc` | `docker compose` sul progetto dei server, con il blocco |
+| `/srv/app/dc.lock` | ciascun server | il blocco: un file vuoto, che non si cancella e non si sposta |
+| `/srv/app/log/` | ciascun server | i registri di `deploy.sh` |
+
+### I due flussi
+
+**`deploy-test.yml`** parte a ogni push su `main`, cioè a ogni unione, e con l'avvio a mano. Permessi: `contents: read` e `packages: write`.
+
+1. Job `immagini`, fuori dai gruppi di concorrenza: così ogni SHA unito ha la sua immagine. Lo script `release-images.sh`, nell'ordine:
+   - su un ramo, cioè con l'avvio a mano di un ramo, controlla R-DATI-7: se lo SHA aggiunge, cambia o toglie file sotto `drizzle/` rispetto alla base comune con `origin/main`, si ferma prima di costruire; uno SHA a cui mancano solo le migrazioni più recenti di `main` passa;
+   - sceglie i tag di Caddy e di PostgreSQL, ciascuna immagine per conto suo, da `infra/versions.env`. Su `main`: tag mancante su GHCR, l'immagine si costruisce; tag già pubblicato, con i file dell'immagine o la riga del suo tag cambiati, il job fallisce, e si alza la revisione; altrimenti niente. Contano `infra/caddy/`, `infra/postgres/` tranne `infra/postgres/init/` e la sola riga del tag, non i commenti di `versions.env` né la riga dell'altra immagine. Su un ramo un'immagine diversa da `main` prende il tag `<tag>-<sha7>`, scritto in `versions.env` solo nella copia del job: così `deploy.sh` lo trova nell'immagine dell'app;
+   - se `app:<sha>` c'è già su GHCR (per esempio nell'avvio a mano di `main` dopo un'unione fatta con il fermo), non costruisce nulla, e controlla solo che i tag di Caddy e PostgreSQL del rilascio ci siano;
+   - costruisce sul runner, senza cache: Caddy, con i controlli di 06 §Caddy (`caddy list-modules --versions --skip-standard` mostra `dns.providers.cloudflare` alla v0.2.4 o successiva, e la riga va in un'annotazione; `caddy validate` riesce con valori finti); PostgreSQL, con le versioni dei pacchetti che il Dockerfile non fissa (`dpkg-query -W pgbackrest jq ca-certificates` riesce e dà una riga con la versione per ogni pacchetto; D16); l'app, con `--build-arg APP_VERSION=<sha>`. Un controllo che fallisce ferma il job prima di ogni push;
+   - pubblica Caddy, PostgreSQL e per ultima l'app, un'immagine alla volta: subito prima del push rilegge il tag (se intanto è comparso, errore e nessun push), e dopo confronta il digest pubblicato con quello del push.
+
+   Nel riepilogo dell'esecuzione («Summary») ci sono, prima dei push, la riga del modulo di Caddy, una riga con nome e versione per ogni pacchetto di PostgreSQL e l'id di ogni immagine costruita; poi il digest di ogni immagine pubblicata. Così id e versioni di un'immagine pubblicata restano scritti anche se dopo il suo push un altro passo fallisce.
+2. Job `rilascio-test`, solo se `immagini` è riuscito, con 120 minuti al massimo:
+   - il fermo: con `TEST_DEPLOY_HOLD` a `1` il rilascio di un'unione si salta («Il fermo dei rilasci», sotto);
+   - l'ambiente: `test` su `main`, senza approvazione; `test-rami` su ogni altro ramo, con l'approvazione dell'utente (D14);
+   - il gruppo di concorrenza `deploy-test`: un rilascio alla volta, senza annullare quello in corso; un rilascio nuovo prende il posto di quello in attesa, che resta senza `tested-`;
+   - su `main`, `main-tip.sh` ferma il rilascio, con un'annotazione, se lo SHA non è più la punta di `main`: una costruzione più lenta rimetterebbe in servizio codice vecchio. Rilascio e `tested-` li fa l'esecuzione della punta;
+   - `ssh-deploy.sh` lancia `deploy.sh` sul server di test (`145.14.158.72`); poi `wait-health.sh` aspetta dal runner che `https://foondaco.it/api/health` risponda con la versione nuova e il database `ok`, al più circa 15 minuti;
+   - solo su `main`, `mark-tested.sh` crea `app:tested-<sha>`, una copia esatta di `app:<sha>`, e ne confronta il digest.
+
+**`deploy-prod.yml`** parte solo dal push di un tag `v*`; non si lancia a mano. Permessi: `contents: read` e `packages: read`. Non costruisce e non pubblica nulla.
+
+1. Job `verifica`, senza ambiente: il commit del tag sta su `main`, e `tested-<sha>` c'è, con il digest di `app:<sha>` (`verify-prod.sh`). Se fallisce, il rilascio non parte e non chiede l'approvazione.
+2. Job `rilascio-produzione`: ambiente `production`, con l'approvazione dell'utente; gruppo `deploy-prod`, un rilascio alla volta, senza annullare quello in corso; 120 minuti al massimo. `ssh-deploy.sh` verso la produzione (`91.108.122.251`), poi `wait-health.sh` su `https://foondaco.com/api/health`.
+
+Regole comuni:
+- gli indirizzi dei server sono scritti nei flussi, uguali a quelli di «Accessi e server (FON-T07a)»: lo controlla `tests/unit/ci/workflows.test.ts`. Ogni `ssh` controlla la chiave dell'host con il segreto `KNOWN_HOSTS` (`StrictHostKeyChecking=yes`, mai `ssh-keyscan`: lo controlla `infra/scripts/check-ssh-options.sh`, il primo passo di `ci.yml` dopo il checkout);
+- il codice d'uscita di `ssh` è quello di `deploy.sh` («Codici d'uscita», sotto) e va in un'annotazione: «ssh terminato con codice 0», oppure «ssh terminato con codice <n>», e con 255 anche l'ultima riga d'errore di `ssh`. Un codice diverso da 0 fa fallire il job, e lo SHA resta senza `tested-`;
+- i 120 minuti dei job di rilascio stanno sopra i 30 dell'attesa del blocco sul server più gli 80 circa di `deploy.sh` nel caso peggiore;
+- i tre pacchetti di GHCR danno al repository l'accesso **Write** («Collegamento dei pacchetti al repository», in «Accesso a GHCR dai server»): senza, il job `immagini` non pubblica.
+
+Claude segue i flussi con `gh run list --workflow deploy-test.yml` (o `deploy-prod.yml`) e `gh run view <id>`, che mostra job, passi e annotazioni. I registri dei job dalla sandbox non si leggono ([VERIFICA] 14): li vede l'utente, nella pagina dell'esecuzione.
+
+### `deploy.sh`
+
+`/srv/app/deploy.sh` è una copia di `infra/scripts/deploy.sh`, installata con `install -m 755`, come `/srv/app/dc` (D3): un collegamento al file che arriva con ogni rilascio lascerebbe cambiare a un ramo provato sul server di test lo script dei rilasci successivi. Il commento in testa allo script ne descrive ogni regola; qui c'è ciò che serve per usarlo.
+
+Chi lo lancia:
+- la CI, con `ssh deploy@<server> <sha>` e la chiave di rilascio di quel server, che può lanciare solo `deploy.sh`: lo SHA gli arriva in `SSH_ORIGINAL_COMMAND`;
+- Claude, a mano, solo per le prove (B5, B6) o d'accordo con l'utente: `ssh -o ServerAliveInterval=30 test /srv/app/deploy.sh <sha>`, con la chiave di yoo, fuori dall'ora dei backup e con il tempo massimo del comando sopra la durata attesa. Senza `SSH_ORIGINAL_COMMAND` lo SHA è il primo e unico argomento. Se il comando scade dopo la riga dello scambio, `deploy.sh` arriva in fondo da sé, e l'esito si legge nel registro.
+
+Che cosa fa, nell'ordine:
+1. Controlla lo SHA, 40 cifre esadecimali minuscole, e `/srv/app/deploy-env` (`test` o `prod`), da cui prende il dominio. Fin qui niente registro né blocco.
+2. Apre il suo registro, poi prende il blocco `/srv/app/dc.lock`, aspettando al più 30 minuti, con una riga «aspetto il blocco» al minuto. Subito dopo scrive `deploy.sh: <sha7>: blocco preso`.
+3. Rimette a posto gli avanzi di un rilascio interrotto («Dopo un errore», sotto).
+4. `docker login ghcr.io` con il token di `/srv/app/env/ghcr-token`, passato sullo standard input; `docker pull` di `app:<sha>`; in produzione anche di `app:tested-<sha>`, che deve essere la stessa immagine, con lo stesso id, altrimenti esce senza cambiare nulla. Poi estrae dall'immagine la cartella `infra/` del commit in `/srv/app/infra.nuova` e la controlla: i tre file compose, gli esempi di `env.example/` e `versions.env`, con una sola riga `CADDY_TAG=` e una sola `POSTGRES_TAG=`.
+5. Controlla i cinque file di `/srv/app/env/` («File di ambiente», sotto).
+6. Scrive `/srv/app/.env.nuovo`, poi la riga `deploy.sh: <sha7>: scambio di infra/ e .env`, e fa lo scambio, il punto di non ritorno: `infra/` e `.env` nuovi prendono il posto di quelli di prima, che restano in `infra.prec` e `.env.prec` fino alla riuscita. Il `.env` nuovo ha tre righe, `APP_TAG=<sha>`, `CADDY_TAG=…` e `POSTGRES_TAG=…`, in quest'ordine, con i tag del `versions.env` dell'immagine, e permessi 600.
+7. Con `/srv/app/dc`: `pull`, `run --rm -T migrate`, `up -d --remove-orphans`. Poi la salute, chiesta dal server attraverso Caddy (`curl --resolve foondaco.it:443:127.0.0.1 https://foondaco.it/api/health`, in produzione con `foondaco.com`): codice 200, `version` uguale allo SHA e `db` uguale a `ok`, al più 36 tentativi a 5 secondi l'uno dall'altro. Infine il `worker`, letto due volte a 30 secondi di distanza: stesso container, stesso avvio, nessun riavvio. Un errore porta al ripristino: `infra/` e `.env` di prima, poi `up -d --remove-orphans`. Ogni `up` è con `--remove-orphans`: il ripristino spegne anche un servizio che c'era solo nella versione nuova, e un rilascio che rinomina o toglie un servizio spegne quello vecchio. L'unico servizio con un profilo, `migrate`, gira solo con `run --rm` prima dell'`up`, e quando l'`up` parte non ha container.
+8. Alla riuscita toglie `.env.prec` e `infra.prec`, poi le immagini vecchie dell'app: restano quella in servizio e la precedente, con i loro `tested-`, e quelle senza tag (`<none>`). Dopo un ripristino non toglie nulla (D8). L'ultima riga è `deploy.sh: fine, codice 0`.
+
+Ogni chiamata a docker, anche attraverso `dc`, e ogni tentativo della salute ha un tempo massimo: 1 minuto per `docker login` e per i comandi brevi, 15 per il `pull` dell'app e per `dc pull`, 20 per le migrazioni, 5 per `up -d`, 10 secondi per un tentativo della salute. Un tempo scaduto è un errore come gli altri.
+
+Se la connessione cade o il job viene annullato, il server non resta a metà: `deploy.sh` non si ferma con la connessione. Prima dello scambio, se una delle due righe `blocco preso` e `scambio di infra/ e .env` non arriva più a chi l'ha lanciato, esce con 1 senza cambiare nulla; dopo lo scambio arriva in fondo, ripristino compreso, e l'esito si legge nel registro.
+
+**Un server nuovo.** `deploy.sh` parte solo da un server già preparato, con `/srv/app/deploy-env`, `/srv/app/dc`, `/srv/app/env/ghcr-token`, i cinque file di ambiente, `/srv/app/.env` e `/srv/app/infra/`: senza uno di questi si ferma, con il codice 1, 3 o 4. Su un server nuovo, anche nella ricostruzione da zero (`infra/RIPRISTINO.md`), prima del primo rilascio si fanno i passi di FON-T07a, DOM-T02, OPS-T01a e FON-T07b che li scrivono, poi «Installare `dc` e `deploy.sh`» e «La chiave di rilascio in `authorized_keys`», sotto.
+
+#### Codici d'uscita
+
+| Codice | Che cosa vuol dire | Che cosa si fa |
+|---|---|---|
+| 0 | rilascio riuscito | niente |
+| 1 | errore, con il server com'era: prima dello scambio nulla è cambiato; dopo lo scambio `deploy.sh` ha rimesso `infra/` e `.env` di prima e rifatto `up -d --remove-orphans` (riga `ripristino riuscito, il server è com'era`). Lo stesso codice, senza registro, con `deploy-env` sbagliato | Claude legge le righe di passo del registro e cerca la causa con l'utente; poi si rilancia |
+| 2 | SHA non valido: nessun comando e nessun registro | dalla CI non succede: è la risposta attesa della prova della chiave con `prova` |
+| 3 | file di ambiente: un nome che manca o una riga fuori dalla forma; `.env` e `infra/` intatti | l'utente corregge il file nominato («File di ambiente», sotto), poi si rilancia |
+| 4 | ripristino fallito: `infra/` e `.env` non rimessi a posto, oppure `up -d --remove-orphans` con quelli di prima non riuscito | ci si ferma: Claude legge le righe di passo, `ssh test ls -A /srv/app` e `ssh test /srv/app/dc ps`, e il passo successivo si decide con l'utente |
+| 75 | il blocco è ancora preso dopo 30 minuti, di solito da un backup; nulla è cambiato | si rilancia dopo il backup |
+| 255 | non viene mai da `deploy.sh`: è un errore di `ssh`, e `deploy.sh` non è partito (per esempio «Host key verification failed.» o «Permission denied (publickey)») | si controllano `KNOWN_HOSTS`, la chiave di rilascio dell'ambiente e la sua riga in `authorized_keys` |
+
+Come si rilancia: sul server di test con l'avvio a mano di `main`, `gh workflow run deploy-test.yml --ref main` («Avvio a mano e approvazione dei rami», sotto); in produzione dalla pagina dell'esecuzione di `deploy-prod`, con «Re-run jobs» → «Re-run failed jobs», che chiede di nuovo l'approvazione.
+
+#### Registro
+
+- Cartella `/srv/app/log/` (700, `deploy`), un file per rilascio: `deploy-<AAAAMMGGTHHMMSSZ>-<sha7>-<pid>.log` (600), con l'ora UTC nel nome. Si tengono gli ultimi 20: all'inizio di ogni rilascio `deploy.sh` toglie i più vecchi. Con lo SHA non valido o con `deploy-env` sbagliato il registro non nasce.
+- Contiene le righe di `deploy.sh` e l'uscita dei comandi, mai `dc logs` né i valori dei file di ambiente, passate da un filtro come quello di «Filtro del token» (DOM-T02): ogni riga con `cfut_`, `cfat_`, `CF_API_TOKEN`, «appears invalid», `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`, `whsec_`, `xkeysib-`, `ghp_`, `github_pat_`, oppure con utente e password in un indirizzo `postgres://` o `postgresql://`, diventa `[riga nascosta dal filtro]`. Le righe di `deploy.sh` arrivano a GitHub senza filtro: non contengono mai valori.
+- Claude legge solo le righe di passo, quelle che cominciano con `deploy.sh: `, con un `grep` fisso sul file scritto per intero; mai il file intero, perché il filtro riconosce solo le forme che conosce:
+  ```bash
+  ssh test ls /srv/app/log/
+  ssh test 'grep -F "deploy.sh: " /srv/app/log/deploy-20261201T101500Z-1a2b3c4-12345.log'
+  ssh test 'grep -cF "[riga nascosta dal filtro]" /srv/app/log/deploy-20261201T101500Z-1a2b3c4-12345.log'
+  ```
+  Il nome è un esempio: si scrive quello letto con `ls`, dove il registro più recente è l'ultimo. In produzione `prod`, con la conferma dell'utente.
+- Il terzo comando conta le righe nascoste, e deve rispondere `0` (con `0` il comando finisce con 1, perché `grep -c` senza righe finisce con 1: conta il numero stampato). Una riga nascosta non si recupera: nel registro c'è solo il segnaposto. Con `-n` nel secondo comando e `grep -nF` al posto di `grep -cF` nel terzo si vede dopo quale passo sta. Una riga di `deploy.sh` che nomina `CF_API_TOKEN` (per esempio `caddy.env: manca CF_API_TOKEN`) nel registro è nascosta, ma l'utente la vede intera nella pagina del job, e va bene. Altrimenti un comando ha scritto una riga con un segreto: ci si ferma e si decide con l'utente; per il token di Cloudflare vale «Token esposto» («DNS ed email», punto 2).
+
+#### File di ambiente
+
+Prima di ogni comando di Compose, `deploy.sh` controlla i cinque file `app.env`, `worker.env`, `migrate.env`, `postgres.env` e `caddy.env` di `/srv/app/env/` contro gli esempi di `infra/env.example/` dell'immagine che sta per rilasciare; `backup-mirror.env` resta fuori. Legge i file da sé, senza eseguirli, e non scrive mai un valore.
+- I nomi: ogni nome di una riga `NOME=` dell'esempio, tranne le righe con `# facoltativa` e tranne `APP_VERSION`, `STRIPE_LIVE_SECRET_KEY` e `ROLES_ALLOW_CREATEDB`, che sui server non stanno mai. Un nome in più, che l'esempio non ha, va bene. Perciò una variabile nuova si scrive sui server prima dell'unione che la porta negli esempi (01 §CI/CD): altrimenti il rilascio di quell'unione si ferma con il codice 3.
+- La forma di ogni riga, la stessa di `check-env-app.sh`, per tutte le variabili, anche quelle future: una riga vuota; un commento, con `#` come primo carattere; `NOME="" # facoltativa`, solo per un nome che nell'esempio ha proprio quella riga; oppure `NOME=valore`, con il valore fatto solo di lettere e cifre ASCII e dei segni `. _ ~ : / ? @ + = , -`, quindi senza spazi, apici né `#`. Un valore giusto con un carattere fuori dall'elenco ferma i rilasci.
+- Ogni problema è una riga, con il file e il nome o il numero di riga, mai un valore: per esempio `deploy.sh: <sha7>: app.env: manca <NOME>`, `… <file>: manca o non si legge`, `… <file> riga <n>: formato non ammesso`, `… <file> riga <n> (<NOME>): vuota`. Poi il numero dei problemi e il codice 3.
+- L'utente corregge il file nominato con la procedura di «File di ambiente dei server» (una copia `.nuovo`, poi `mv`; per una sola riga «Una riga riscritta», nella sottosezione FON-T07b, punto 5), poi si rilancia il rilascio. Il fermo non serve.
+
+Controllo della forma senza un rilascio (utente, in sola lettura), per esempio prima del primo `v*` (R9). Come `deploy`: `ssh -t prod-admin sudo -iu deploy` (per il server di test `test-admin`), poi `hostname` e `whoami`, poi:
+
+```bash
+cd /srv/app/env && { LC_ALL=C grep -nvE '^$|^#|^[A-Z][A-Z0-9_]*=[A-Za-z0-9._~:/?@+=,-]+$|^[A-Z][A-Z0-9_]*="" # facoltativa$' app.env worker.env migrate.env postgres.env caddy.env | cut -d: -f1,2; echo "fine del controllo"; }
+exit
+```
+
+Stampa solo `<file>:<numero di riga>` delle righe fuori dalla forma, mai il loro contenuto, poi `fine del controllo`. Con una riga prima di `fine del controllo` l'utente corregge quella riga e rilancia il controllo. I nomi li controlla `deploy.sh`, al rilascio.
+
+### Installare `dc` e `deploy.sh` (Claude, come `deploy`)
+
+`/srv/app/dc` e `/srv/app/deploy.sh` non arrivano con i rilasci: `deploy.sh` mette sul server tutta `infra/` del commit, compresa `infra/scripts/`, ma gli script in uso restano le due copie installate qui. Si installano:
+- in FON-T08: sul server di test in fase codice, dai file del ramo `fon-t08` (B2), e di nuovo se cambiano prima dell'unione (B9); in produzione dopo l'unione, dai file di `main`, prima del primo `v*` (R9);
+- dopo, per ogni compito che cambia `infra/scripts/dc` o `infra/scripts/deploy.sh`: sul server di test i file del suo ramo, prima dell'unione, con il controllo delle impronte ripetuto subito prima dell'unione; in produzione i file di `main`, dopo l'unione e prima del `v*` che li porta. Se il compito si abbandona, sul server di test si rimettono quelli di `main`.
+
+Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `test`, e ogni comando verso `prod` lo conferma l'utente. Fuori dall'ora dei backup e senza rilasci in corso o in coda (`gh run list --workflow deploy-test.yml`, per la produzione `deploy-prod.yml`).
+
+1. Su yoo, i due file del commit da installare, `<commit>` (l'ultimo commit del ramo, oppure `origin/main` dopo `git fetch origin`), in una cartella nuova e vuota dello scratchpad di Claude, `ESP`, scritta per intero nei comandi, come in «Primo avvio completo (FON-T07b)», passo 1:
+   ```bash
+   mkdir ESP
+   git archive <commit> infra/scripts/dc infra/scripts/deploy.sh | tar -x -C ESP
+   sha256sum ESP/infra/scripts/dc ESP/infra/scripts/deploy.sh
+   ```
+2. Copia con un nome provvisorio, installazione e pulizia:
+   ```bash
+   scp ESP/infra/scripts/dc test:/srv/app/dc.nuovo
+   scp ESP/infra/scripts/deploy.sh test:/srv/app/deploy.sh.nuovo
+   ssh test install -m 755 /srv/app/dc.nuovo /srv/app/dc
+   ssh test install -m 755 /srv/app/deploy.sh.nuovo /srv/app/deploy.sh
+   ssh test rm /srv/app/dc.nuovo /srv/app/deploy.sh.nuovo
+   ```
+3. Controlli:
+   - `ssh test sha256sum /srv/app/dc /srv/app/deploy.sh`: le stesse impronte del passo 1;
+   - `ssh test 'stat -c "%U %a %F" /srv/app/dc /srv/app/deploy.sh'`: `deploy 755 regular file`, due volte.
+
+### La chiave di rilascio in `authorized_keys` (Claude, come `deploy`)
+
+In `/home/deploy/.ssh/authorized_keys` di ciascun server, la chiave di rilascio di quel server (`rilascio-test` sul server di test, `rilascio-prod` in produzione) ha una riga che comincia così:
+
+```text
+restrict,command="/srv/app/deploy.sh" ssh-ed25519 AAAA…
+```
+
+Con `command=` il server lancia sempre `deploy.sh`, qualunque comando chieda chi si collega con quella chiave, e gli passa il comando chiesto in `SSH_ORIGINAL_COMMAND`: per la CI è lo SHA. `restrict` toglie tutto il resto: inoltro di porte, dell'agente e di X11, terminale, `~/.ssh/rc`. La chiave di yoo `gestionale-yoo` resta senza opzioni.
+
+FON-T07a aveva scritto la riga nella forma `command="/srv/app/deploy.sh",no-port-forwarding,no-agent-forwarding,no-pty`. FON-T08 la cambia su ciascun server, dopo aver installato `deploy.sh` (B2 sul server di test, R9 in produzione):
+
+1. Prima: `ssh test grep -c no-pty /home/deploy/.ssh/authorized_keys` risponde `1`.
+2. La riga cambiata:
+   ```bash
+   ssh test 'sed -i "s#^command=\"/srv/app/deploy.sh\",no-port-forwarding,no-agent-forwarding,no-pty #restrict,command=\"/srv/app/deploy.sh\" #" /home/deploy/.ssh/authorized_keys'
+   ```
+3. Controlli:
+   - `ssh test 'grep -c "^restrict,command=\"/srv/app/deploy.sh\" ssh-ed25519 " /home/deploy/.ssh/authorized_keys'` risponde `1`;
+   - `ssh test 'grep -c "^ssh-ed25519 " /home/deploy/.ssh/authorized_keys'` risponde `1`: la chiave di yoo, senza opzioni;
+   - `ssh test ssh-keygen -lf /home/deploy/.ssh/authorized_keys` mostra due impronte, quella di `gestionale-yoo` e quella della chiave di rilascio del server, uguali a quelle di «Accessi e server»;
+   - `ssh test 'stat -c "%U %a" /home/deploy/.ssh/authorized_keys'` risponde `deploy 600`.
+
+   Se un controllo non torna ci si ferma, senza altri tentativi: la chiave di yoo è l'accesso di Claude. L'utente, con `test-admin` (o `prod-admin`), può sempre rimettere il file com'era.
+4. Prova della chiave (utente, B3 e R9), dal suo terminale su yoo, con la chiave privata di rilascio in `~/.ssh/` («Le chiavi private di rilascio su yoo», sotto):
+   ```bash
+   ssh -i ~/.ssh/rilascio-test -o IdentitiesOnly=yes deploy@145.14.158.72 prova; echo "codice: $?"
+   ```
+   In produzione `~/.ssh/rilascio-prod` e `91.108.122.251`. Atteso: nessuna shell, la riga `deploy.sh: SHA non valido: serve uno SHA di 40 cifre esadecimali minuscole (SSH_ORIGINAL_COMMAND o un solo argomento)`, poi `codice: 2`. Con «Permission denied (publickey)» la riga o la chiave non sono giuste. Claude controlla dopo con `ssh test ls -l /srv/app/log/` che non ci sia un registro nuovo: con uno SHA non valido `deploy.sh` non lo crea.
+
+### Il blocco: `/srv/app/dc`, `backup.sh` e i timer
+
+`/srv/app/dc` lancia `docker compose` sul progetto dei server, sempre con gli stessi argomenti («Caddy e certificati», DOM-T02, «Preparazione di un server», passo 6). Da FON-T08 ha il blocco, il file `/srv/app/dc.lock`, fuori da `infra/`: è lo stesso di `deploy.sh` e di `backup.sh`, così un rilascio aspetta la fine di un backup, e viceversa. `dc` prende il blocco secondo il suo primo argomento:
+
+| Primo argomento di `dc` | Blocco |
+|---|---|
+| `up`, `down`, `pull`, `run`, `restart`, `stop`, `rm`, `create`, `start`, `kill`, `pause`, `unpause`, `scale` | sì |
+| un'opzione, cioè un argomento che comincia con `-` | sì: `dc` non sa quale comando segue |
+| `logs`, `ps`, `exec`, `config` e ogni altro comando | no |
+
+- Le opzioni di Compose si scrivono dopo il comando: `/srv/app/dc logs -f app`, non `/srv/app/dc --ansi never logs app`, che prenderebbe il blocco.
+- Un `logs -f` o una `psql` aperta con `dc exec` non prendono il blocco, e non fanno scadere un rilascio in attesa. Un comando che lo prende lo tiene finché gira: un `dc run --rm migrate node dist/cli.js …` lungo fa aspettare il rilascio o il backup che arriva intanto.
+- Quando il blocco è preso da altri, `dc` lo dice (`dc: aspetto il blocco /srv/app/dc.lock (rilascio o backup in corso), al più 600 secondi.`) e aspetta al più 10 minuti. Se lo prende scrive `dc: blocco preso.` e va avanti; allo scadere esce con il codice 75 e la riga `dc: blocco /srv/app/dc.lock occupato da più di 600 secondi (rilascio o backup in corso).`, senza chiamare docker: si rilancia dopo. Se chi ha lanciato `dc` non c'è più (per esempio un `ssh` interrotto: il comando sul server continua ad aspettare), la riga `blocco preso` non si può scrivere e `dc` esce senza chiamare docker, invece di lanciare il comando più tardi senza nessuno a guardarlo. Come prima, `dc` controlla `/srv/app/deploy-env` prima di tutto, anche prima del blocco.
+- `DC_LOCKED`. Chi tiene il blocco per una serie di comandi (`deploy.sh`, `backup.sh`; poi i timer di OPS-T01b e OPS-T04) apre `/srv/app/dc.lock` sul descrittore 9, prende il blocco con `flock` ed esporta `DC_LOCKED=1`. Con `DC_LOCKED=1`, `dc` non aspetta il blocco, che è del processo che l'ha lanciato: per i comandi che lo prendono controlla soltanto che il descrittore 9 sia aperto su `dc.lock` e tenga il blocco, altrimenti esce con 1 e la riga `dc: con DC_LOCKED=1 il descrittore 9 deve tenere il blocco di /srv/app/dc.lock, preso con flock.`, senza chiamare docker. A mano `DC_LOCKED` non si imposta mai.
+
+Le attese (le variabili fra parentesi cambiano solo nei test: sui server valgono i predefiniti):
+
+| Chi | Aspetta il blocco al più | Allo scadere |
+|---|---|---|
+| `/srv/app/dc`, per i comandi che lo prendono | 10 minuti (`DC_LOCK_WAIT`) | codice 75, senza chiamare docker |
+| `deploy.sh` | 30 minuti (`DEPLOY_LOCK_WAIT`), con una riga al minuto | codice 75, senza cambiare nulla |
+| `backup.sh`, dai timer dei backup | 20 minuti (`BACKUP_LOCK_WAIT`), con le righe `aspetto il blocco …` e poi `blocco preso` nel journal | codice 1, con la riga `backup.sh: errore: blocco /srv/app/dc.lock occupato da più di 1200 secondi: backup non eseguito`, e nessuna registrazione |
+
+**Backup e timer.** I timer (le 3:30 di Roma, «PostgreSQL e backup», OPS-T01a) lanciano `/srv/app/infra/scripts/backup.sh`, che prende il blocco una volta sola, dopo il controllo dell'argomento, e lo tiene fino alla fine, compreso il backup sotto `timeout 330m`: 20 minuti d'attesa più 5 ore e 30 di backup stanno sotto le 6 ore del servizio (`TimeoutStartSec`). Ogni sua chiamata a `dc` ha `DC_LOCKED=1`.
+- Un rilascio che arriva durante un backup aspetta. Se il backup non finisce entro 30 minuti, `deploy.sh` esce con 75, il job è rosso e lo SHA resta senza `tested-`: si rilancia dopo il backup. I 15 minuti di FON-006 valgono fuori dai backup (D4).
+- Un backup che parte durante un rilascio aspetta. Se il rilascio non finisce entro 20 minuti, il backup di quella notte salta: lo dice il journal del servizio (`ssh test journalctl --user -u backup@diff.service -n 20 --no-pager`, la domenica `backup@full.service`), e il timer riprova la notte dopo. Per questo gli avvii a mano non si lanciano poco prima delle 3:30.
+- Con il blocco i timer non si fermano più per i rilasci né per i comandi `dc`. In un primo avvio fatto a mano, comando per comando, sì, perché il blocco vale per un comando alla volta («Primo avvio completo (FON-T07b)», passo 1).
+- `deploy.sh` sostituisce `infra/`, ma non reinstalla i timer: un compito che cambia `infra/systemd/` li reinstalla con il passo 6 di «Preparazione di un server» (OPS-T01a), dopo il rilascio che porta i file nuovi. `backup.sh` invece è quello di `infra/` del commit rilasciato: sul server di test, dopo l'avvio a mano di un ramo, quello del ramo.
+
+### Regole e ambienti di GitHub (utente)
+
+Le fa l'utente, nelle impostazioni del repository (Settings), con l'account `jinoesfoo`; Claude le rilegge con l'API. Valgono i nomi del pannello.
+
+**Regole**, fatte in fase piano (A1 e A4, 30/11/2026):
+- `controlli` (insieme di regole 28376749), sul ramo predefinito, senza eccezioni: «Require status checks to pass», con «Require branches to be up to date before merging» e il controllo `controlli` con la sorgente «GitHub Actions». Con un controllo rosso non unisce nessuno, nemmeno l'utente (D13);
+- `rilasci` (insieme di regole 28377180), sui tag `refs/tags/v*`: «Restrict creations», «Restrict updates», «Restrict deletions» e «Block force pushes», con la sola eccezione «Repository admin» (D5).
+
+Dopo l'unione di FON-T08 l'utente aggiunge `clone-pulito` ai controlli obbligatori (R2): Settings → Rules → Rulesets → `controlli` → in «Require status checks to pass», «Add checks» → `clone-pulito`, con la sorgente «GitHub Actions» → «Save changes». Una schermata a Claude, che rilegge con `gh api repos/jinoesfoo/gestionale-negozi/rulesets/28376749`. Un job nuovo di `ci.yml` si aggiunge allo stesso modo, dopo l'unione che lo porta (`docs/due-postazioni.md`, «Regole di struttura»).
+
+In un'emergenza, per unire con un controllo rosso, l'utente spegne la regola per qualche minuto: Settings → Rules → Rulesets → `controlli` → «Enforcement status» «Disabled» → «Save changes»; subito dopo l'unione la rimette «Active».
+
+**Ambienti** (A2 e A7): Settings → Environments → «New environment» → il nome → «Configure environment». Claude li rilegge con `gh api repos/jinoesfoo/gestionale-negozi/environments` e `gh api repos/jinoesfoo/gestionale-negozi/environments/<nome>/deployment-branch-policies`.
+
+| Ambiente | «Deployment branches and tags» | «Required reviewers» | Segreti dell'ambiente | Chi lo usa |
+|---|---|---|---|---|
+| `test` | «Selected branches and tags», con la sola regola di tipo Branch `main` | nessuno | `DEPLOY_KEY_TEST` | il rilascio di un'unione e l'avvio a mano di `main` |
+| `test-rami` | «No restriction» | l'utente | `DEPLOY_KEY_TEST`; `KNOWN_HOSTS_PROVA` solo durante R5 | l'avvio a mano di un ramo |
+| `production` | «Selected branches and tags», con la sola regola di tipo Tag `v*` | l'utente, con «Prevent self-review» spento | `DEPLOY_KEY_PROD` | il rilascio di un tag `v*` |
+
+- La regola di un ambiente si aggiunge con «Add deployment branch or tag rule» → «Ref type» Branch o Tag → «Name pattern» → «Add rule»; il revisore con «Required reviewers» → il nome dell'utente → «Save protection rules».
+- «Prevent self-review» resta spento in `production`: il rilascio lo crea l'utente, che poi lo approva.
+- Il job sceglie l'ambiente da `github.ref`: `test` per `refs/heads/main`, `test-rami` per ogni altro ramo (D14).
+
+**Impostazioni di Actions** (A5, A6, A8): in Settings → Actions → General, «Require approval for all external contributors» e «Read repository contents and packages permissions» (i flussi dichiarano da sé i permessi che servono); in «Advanced Security», «Secret Protection» e «Push protection» attivi; facoltativa, «Require actions to be pinned to a full-length commit SHA».
+
+### Segreti di GitHub (utente)
+
+| Segreto | Dove | Valore |
+|---|---|---|
+| `KNOWN_HOSTS` | segreti del repository | le due righe di «Chiavi degli host» («Accessi e server (FON-T07a)»), così come sono |
+| `DEPLOY_KEY_TEST` | segreti degli ambienti `test` e `test-rami` («Environment secrets») | la chiave privata `rilascio-test`, intera |
+| `DEPLOY_KEY_PROD` | segreti dell'ambiente `production` | la chiave privata `rilascio-prod`, intera |
+| `KNOWN_HOSTS_PROVA` | segreti dell'ambiente `test-rami`, solo per R5 | la sola riga della produzione di «Chiavi degli host»; si toglie dopo R5 |
+
+Nessun segreto del repository contiene una chiave (D2, D14): fra i segreti del repository una chiave la userebbe, senza approvazione, il flusso di qualunque ramo. `KNOWN_HOSTS` contiene solo chiavi pubbliche, ma i flussi le prendono solo da lì, mai dalla rete.
+
+Passi (A3), dopo che gli ambienti ci sono:
+1. `KNOWN_HOSTS`: Settings → «Secrets and variables» → «Actions» → scheda «Secrets» → «New repository secret». In «Name» `KNOWN_HOSTS`; in «Secret» le due righe del blocco di «Chiavi degli host», copiate da questo README → «Add secret».
+2. `DEPLOY_KEY_TEST`: Settings → «Environments» → `test` → «Environment secrets» → «Add environment secret». In «Name» `DEPLOY_KEY_TEST`; in «Value» la chiave privata `rilascio-test`, presa dal gestore di password, intera: dalla riga `-----BEGIN OPENSSH PRIVATE KEY-----` alla riga `-----END OPENSSH PRIVATE KEY-----`, comprese → «Add secret». Lo stesso in `test-rami`, con lo stesso nome e la stessa chiave.
+3. `DEPLOY_KEY_PROD`: lo stesso in `production`, con la chiave `rilascio-prod`.
+4. Poi si copia una parola qualsiasi, che negli appunti prende il posto della chiave. Nessuna schermata dei valori.
+5. Claude controlla i nomi, perché i valori GitHub non li mostra più a nessuno: `gh secret list` mostra fra i segreti del repository solo `KNOWN_HOSTS`; `gh secret list --env test`, `gh secret list --env test-rami` e `gh secret list --env production` mostrano ciascuno la sua chiave.
+
+Un segreto salvato non si rilegge: per cambiarlo lo si riscrive intero. Un segreto vuoto o mancante ferma `ssh-deploy.sh` prima di `ssh`, con l'annotazione «DEPLOY_KEY è vuota o manca» o «KNOWN_HOSTS è vuota o manca»; una chiave incollata a metà fa fallire `ssh` con il codice 255.
+
+### Il fermo dei rilasci: `TEST_DEPLOY_HOLD`
+
+`TEST_DEPLOY_HOLD` è una variabile del repository (Settings → «Secrets and variables» → «Actions» → scheda «Variables»), creata a `0` in FON-T08 (B8). Con `1` il fermo è attivo.
+- È la condizione del job `rilascio-test`, e vale solo per i rilasci delle unioni: un'unione su `main` costruisce e pubblica le immagini, ma il rilascio sul server di test si salta, e lo SHA non riceve `tested-`. L'avvio a mano non la guarda.
+- Con il fermo, il job saltato ha un gruppo di concorrenza tutto suo (`fermo-<numero dell'esecuzione>`): così non può annullare un avvio a mano in attesa nel gruppo `deploy-test`.
+- Serve a un compito di yoo che prova sul server di test l'immagine del suo ramo: con il fermo, le unioni di joo non la sostituiscono (`docs/due-postazioni.md`, «Il server di test condiviso»). Lo attivano e lo tolgono soltanto i compiti di yoo, uno alla volta, e alla chiusura del compito è tolto. L'utente non lo usa per i file di ambiente: quelli si cambiano con una copia e `mv`.
+
+Attivarlo (Claude, su yoo), dopo il sì dell'utente, quando nessun compito di joo è in chiusura in attesa di un `v*` e nessun rilascio è in corso o in coda (`gh run list --workflow deploy-test.yml`):
+
+```bash
+gh variable set TEST_DEPLOY_HOLD --body 1
+gh variable list
+```
+
+Toglierlo e rilanciare `main` (Claude, su yoo), dopo l'unione del compito:
+
+```bash
+gh variable set TEST_DEPLOY_HOLD --body 0
+gh workflow run deploy-test.yml --ref main
+```
+
+L'avvio a mano di `main` rimette sul server di test la punta di `main` e, se il rilascio riesce, le dà `tested-`, che le unioni fatte con il fermo non hanno avuto.
+
+Se un compito chiuso o abbandonato l'ha lasciato attivo (`/stato`, `CHIUSO` e `ABBANDONA` lo segnalano), lo toglie l'utente, oppure Claude su yoo quando l'utente glielo chiede. Dal sito di GitHub (utente):
+1. Settings → «Secrets and variables» → «Actions» → scheda «Variables» → la matita di `TEST_DEPLOY_HOLD` → valore `0` → «Update variable».
+2. Actions → `deploy-test` → «Run workflow» → «Use workflow from» `main` → «Run workflow».
+
+### Avvio a mano e approvazione dei rami
+
+`deploy-test.yml` si lancia anche a mano, sullo SHA della punta del ramo scelto. GitHub lo lancia a mano solo se il flusso c'è anche su `main`, ma gira la versione del ramo scelto. Il fermo non vale per l'avvio a mano. Claude lo lancia da yoo con `gh workflow run`; l'utente dal sito, con Actions → `deploy-test` → «Run workflow» → «Use workflow from» il ramo → «Run workflow».
+- **Su `main`**: `gh workflow run deploy-test.yml --ref main`. Ambiente `test`, senza approvazione; se il rilascio riesce, `tested-` sulla punta di `main`. Serve dopo un'unione fatta con il fermo, o per rifare un rilascio di `main` fallito (per esempio con il codice 3 o 75).
+- **Su un ramo**: `gh workflow run deploy-test.yml --ref <ramo>`. Mette sul server di test l'immagine del ramo, e mai `tested-`. Le immagini Caddy e PostgreSQL che il ramo cambia rispetto a `main` si costruiscono con il tag `<tag>-<sha7>`; uno SHA che aggiunge, cambia o toglie migrazioni rispetto a `main` si rifiuta (R-DATI-7: le migrazioni arrivano sui server solo da `main`). Prima dell'avvio il ramo si allinea a `main` e si spinge: lo script confronta il ramo con la punta di `origin/main`, e un ramo rimasto indietro costruirebbe immagini con i file vecchi. Controllo: `git diff --stat origin/main origin/<ramo>` mostra solo i file del compito.
+- **L'approvazione** (utente): il job `rilascio-test` di un ramo aspetta nell'ambiente `test-rami`. Nella pagina dell'esecuzione (Actions → `deploy-test` → l'esecuzione): «Review deployments» → si spunta `test-rami` → «Approve and deploy»; per non rilasciare, «Reject». Claude non può approvare.
+
+Il server di test torna a `main` con la prossima unione, oppure con l'avvio a mano di `main`; con il fermo attivo, solo con l'avvio a mano.
+
+### Rilascio in produzione (utente, con Claude)
+
+I rilasci in produzione li decide e li crea l'utente. Un tag `v*` lo può creare solo lui: la regola `rilasci` lascia creare, cambiare e cancellare quei tag solo a «Repository admin», e un tag spinto da yoo, con l'account di Claude, non passa (D5). Ogni comando di Claude verso `prod` lo conferma l'utente.
+
+**Prima del primo `v*` (R9)**, in quest'ordine:
+1. Claude installa `dc` e `deploy.sh` di `main` e cambia la riga di `rilascio-prod` («Installare `dc` e `deploy.sh`» e «La chiave di rilascio in `authorized_keys`», sopra).
+2. L'utente controlla la forma dei cinque file di ambiente della produzione («File di ambiente», sopra) e prova la chiave con `prova` («La chiave di rilascio in `authorized_keys`», punto 4).
+3. L'utente fa lo snapshot della VPS (punto 2 qui sotto): il primo `v*` porta tutto ciò che è stato unito dopo `bootstrap`, comprese le migrazioni di joo (D9).
+
+**A ogni rilascio:**
+1. Claude indica all'utente le prime 7 cifre della punta di `main` e conferma che ha `tested-`: nella sua esecuzione di `deploy-test` il passo «Tag tested-» è riuscito, non saltato. Dice anche se il rilascio porta migrazioni nuove (`git diff --stat <ultimo tag v*> origin/main -- drizzle`).
+   ```bash
+   git fetch origin
+   git rev-parse origin/main
+   gh run list --workflow deploy-test.yml --commit <sha intero>
+   gh run view <id>
+   ```
+2. Lo snapshot (utente): prima del primo `v*` (D9) e, come consiglia 01 §CI/CD, prima di ogni `v*` con migrazioni nuove. Nel pannello di Hostinger: VPS → la VPS di produzione (`srv1874119`) → «Snapshot e backup» → «Crea snapshot» (valgono i nomi del pannello). Lo snapshot contiene i segreti dei file di ambiente (00 §4, punto 3): resta su Hostinger e non si scarica, e nell'esito va solo la data.
+3. Il rilascio (utente). Nella pagina del repository: «Releases» → «Draft a new release» → «Choose a tag» → un tag nuovo che comincia con `v` (per esempio `v0.1.0`) → «Create new tag: … on publish» → «Target» `main` → come titolo lo stesso nome → «Publish release». Poi, nella pagina del rilascio, le 7 cifre del commit accanto al tag devono essere quelle indicate da Claude: se non lo sono, al punto 5 non si approva, e lo si dice a Claude.
+4. Claude segue `deploy-prod`: `gh run list --workflow deploy-prod.yml` e `gh run view <id>`. Che un tag creato dalla pagina Releases avvii il flusso non è documentato ([VERIFICA] 12): se il flusso non parte, ci si ferma. Se il job `verifica` fallisce (commit fuori da `main`, `tested-` mancante o con un altro digest), il rilascio non parte e non chiede l'approvazione.
+5. L'approvazione (utente): nella pagina dell'esecuzione (Actions → `deploy-prod` → l'esecuzione) il job `rilascio-produzione` aspetta. «Review deployments» → si spunta `production` → «Approve and deploy». La prima volta, prima di approvare, una schermata del job in attesa (R10).
+6. Claude controlla l'esito: l'annotazione «ssh terminato con codice 0»; il passo «Salute della produzione» riuscito; `ssh test 'curl -s -w "\n%{http_code}\n" https://foondaco.com/api/health'`, con `200`, `version` uguale allo SHA e `db` uguale a `ok`; le righe di passo del registro della produzione («Registro», sopra), fino a `deploy.sh: fine, codice 0`.
+7. Quando il rilascio è confermato, l'utente cancella lo snapshot dal pannello di Hostinger.
+
+Con un errore valgono i «Codici d'uscita»: il server resta com'era, e lo stesso rilascio si rilancia dalla pagina dell'esecuzione, «Re-run jobs» → «Re-run failed jobs», con una nuova approvazione. Il `v*` si crea sempre sulla punta di `main`: un ritorno voluto a una versione vecchia rifarebbe `migrate` con il codice vecchio (`platform_config`, catalogo dei moduli), e FON-T08 non lo prevede (01, note del piano di FON-T08: lo deciderà un compito di OPS).
+
+### Dopo un errore: che cosa resta sul server
+
+Dopo un rilascio concluso, riuscito o no, in `/srv/app` non ci sono `infra.prec`, `infra.nuova`, `.env.prec` né `.env.nuovo` (`ssh test ls -A /srv/app`). Se invece un rilascio si interrompe a metà (un riavvio del server, un processo fermato; non una connessione caduta, che `deploy.sh` ignora), qualcuno di quei nomi resta, e il rilascio successivo li rimette a posto all'avvio, dopo il blocco e prima di ogni comando docker, con una di queste righe:
+- `rilascio non concluso (.env.prec): rimetto infra/ e .env di prima`;
+- `tolgo infra.prec, avanzo di un rilascio riuscito`;
+- `infra/ mancante: rimetto infra.prec al suo posto`.
+
+Così `infra/` e `.env` sono sempre della stessa versione. Il recupero tocca solo i file, senza Compose: i servizi li allinea poi il rilascio stesso, con il suo `up -d --remove-orphans` o con quello del suo ripristino. Se però quel rilascio esce prima dello scambio, con il codice 1 o 3, i container lasciati dal rilascio interrotto restano in servizio, anche se `infra/` e `.env` sono tornati quelli di prima, fino al primo rilascio che arriva allo scambio. Intanto `/srv/app/dc ps` può mostrare `app` e `worker` con un'immagine diversa dall'`APP_TAG` di `.env`: si toglie la causa dell'errore e si rilancia il rilascio.
+
+**Immagini pubblicate a metà.** Se nel job `immagini`, dopo la spinta di Caddy o di PostgreSQL, fallisce un passo successivo (la spinta dell'app, un confronto di digest), il tag nuovo resta su GHCR e `app:<sha>` no. Rilanciare non serve: il giro successivo, anche con «Re-run failed jobs» o con l'avvio a mano di `main`, trova «tag già pubblicato con i file cambiati» ed esce con 1. Se ne esce con una pull request che alza la revisione in `infra/versions.env` (per esempio `CADDY_TAG` da `2.11.9-3` a `2.11.9-4`), con le regole di «Revisioni e `infra/versions.env`»; il tag rimasto a metà non va su nessun server, e l'utente lo può cancellare su GHCR.
+
+### Le chiavi private di rilascio su yoo (utente)
+
+`rilascio-test` e `rilascio-prod` servono a GitHub, come segreti degli ambienti, e su yoo solo alla prova della chiave (B3, R9). Stanno nel gestore di password e nella copia sigillata (OPS-009). Finite le prove di FON-T08 l'utente le può togliere da yoo, dopo aver controllato che le due voci del gestore di password abbiano la chiave intera, dalla prima all'ultima riga:
+
+```bash
+rm ~/.ssh/rilascio-test ~/.ssh/rilascio-prod
+```
+
+Le chiavi pubbliche (`.pub`) restano. Per rimettere su yoo una chiave privata, per esempio `rilascio-test`, dal tuo terminale, un comando alla volta:
+
+```bash
+umask 077
+cat > ~/.ssh/rilascio-test
+```
+
+Dopo il secondo comando il terminale aspetta: incolla la chiave intera, copiata dal gestore di password, dalla riga `-----BEGIN OPENSSH PRIVATE KEY-----` alla riga `-----END OPENSSH PRIVATE KEY-----`; se il cursore non è all'inizio di una riga nuova premi Invio; poi Ctrl+D. Poi:
+
+```bash
+chmod 600 ~/.ssh/rilascio-test
+ssh-keygen -y -f ~/.ssh/rilascio-test | ssh-keygen -lf -
+clear
+```
+
+Il secondo comando ricava la chiave pubblica da quella privata e ne stampa l'impronta: deve essere quella di «Accessi e server», `SHA256:rWZX8xe4IV4pMga3IXI4j91b1Vjs2g9SsWMhIM1HMDU` (ED25519). Per `rilascio-prod` gli stessi comandi con `~/.ssh/rilascio-prod`, e l'impronta `SHA256:Pgocu2W+HqArc+yBlTSV+OadZEY/6xiAaHLGwOLWjjo`. Con un'altra impronta o con un errore si riscrive il file, dal `cat`. `clear` toglie la chiave dallo schermo. La chiave non va mai in chat né in una schermata.
+
+### Limiti
+
+- GHCR non ha tag immutabili: il flusso di un ramo, che ha `packages: write`, potrebbe riscrivere `app:<sha>` e `tested-<sha>`. La regola `rilasci` e l'approvazione decidono quale SHA va in produzione, non il contenuto della sua immagine; in produzione `deploy.sh` controlla almeno che `app:<sha>` e `app:tested-<sha>` siano la stessa immagine. Le attestazioni firmate arrivano con OPS-T09 (D15).
+- Con la regola `controlli`, in un'emergenza nessuno unisce finché l'utente non la spegne («Regole e ambienti di GitHub», sopra).
+- Docker Hub e i pacchetti Debian non fissati possono dare un rosso che non dipende dal codice: si rilancia.
 
 ## Rotazione dei segreti
 

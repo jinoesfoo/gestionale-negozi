@@ -35,6 +35,9 @@
 # every case is as expected. When a case differs the script prints why (expected and found), keeps going without
 # waiting for what cannot come, and at the end prints the last lines of the logs of postgres and of the proxy and of
 # the captured outputs (test values only).
+# FON-T08 (specs/01-fondamenta.md, the lock of /srv/app/dc): every backup.sh run also gets DC_ROOT=<the temporary
+# folder>, where backup.sh takes its lock, dc.lock, and P7 also checks that the file is there. Until the code phase of
+# FON-T08 backup.sh has no lock, and P7 differs on that check only.
 #
 # It leaves nothing behind: it starts from a clean project (down -v) and at the end, also after Ctrl-C, removes the
 # project's containers, volumes and network, the local image ops-t01a-prova-postgres:locale (with PROVA_IMMAGINE only
@@ -266,12 +269,13 @@ run_init() {
 }
 
 # run_backup <name> <full|diff> <MIGRATE_FINTO_EXIT>: infra/scripts/backup.sh as the timers run it, with
-# DC=<this folder>/dc and the exit status of the fake migrate; stdout in <name>.out, stderr in <name>.err, the exit
-# status in code. Not in the foreground: when the time runs out, the whole process group goes (bash, docker and its
-# compose plugin), and a Ctrl-C waits for the end of the backup, a few seconds.
+# DC=<this folder>/dc, DC_ROOT=<the temporary folder> (backup.sh takes its lock there, in dc.lock: FON-T08) and the
+# exit status of the fake migrate; stdout in <name>.out, stderr in <name>.err, the exit status in code. Not in the
+# foreground: when the time runs out, the whole process group goes (bash, docker and its compose plugin), and a Ctrl-C
+# waits for the end of the backup, a few seconds.
 run_backup() {
   code=0
-  MIGRATE_FINTO_EXIT=$3 DC=$dc timeout -k 10 900 bash infra/scripts/backup.sh "$2" \
+  MIGRATE_FINTO_EXIT=$3 DC=$dc DC_ROOT=$work timeout -k 10 900 bash infra/scripts/backup.sh "$2" \
     >"$work/$1.out" 2>"$work/$1.err" </dev/null || code=$?
 }
 
@@ -442,7 +446,8 @@ expect_more_requests s3-tls-init "$before" "$(requests_after s3-tls-init "$befor
 expect_indicator
 check 'P6 OPS-001: senza il file indicatore rifà info (stanza 2) e check, senza stanza-create, e lo riscrive'
 
-# P7. backup.sh diff on a stanza without a full backup.
+# P7. backup.sh diff on a stanza without a full backup. The first run of backup.sh: it has taken its lock in
+# DC_ROOT, so dc.lock is in the temporary folder (FON-T08).
 run_backup p7 diff 64
 expect_code 'backup.sh diff' 0 "$code" "$work/p7.err" "$work/p7.out"
 expect_line "$work/p7.out" "$no_full_line"
@@ -450,11 +455,12 @@ expect_migrate "$work/p7.out" \
   '^migrate finto: node dist/cli\.js ops:record-backup --kind full --ok --duration-s [0-9]+ --size-bytes [1-9][0-9]*$' \
   'migrate finto: node dist/cli.js ops:record-backup --kind full --ok --duration-s <secondi> --size-bytes <byte>'
 expect_line "$work/p7.out" "$warning_64"
+[ -f "$work/dc.lock" ] || differs 'il file del blocco dc.lock nella cartella temporanea (DC_ROOT)' 'assente'
 summary p7-summary
 expect_code 'pgbackrest-summary' 0 "$summary_code" "$work/p7-summary.err"
 grep -qE '^backup [^ ]+ full [0-9]+$' "$work/p7-summary.out" 2>/dev/null ||
   differs 'nel riassunto una riga «backup <etichetta> full <byte>»' "$(brief <"$work/p7-summary.out")"
-check 'P7 OPS-002, OPS-003: diff senza un completo fa un completo (--kind full --ok); codice 64: avviso e uscita 0'
+check 'P7 OPS-002, OPS-003, FON-006: diff senza un completo fa un completo (--kind full --ok); 64: avviso, uscita 0'
 
 # P8. backup.sh diff with a full backup in the repository.
 run_backup p8 diff 64
