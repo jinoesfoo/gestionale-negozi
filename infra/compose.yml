@@ -76,6 +76,10 @@ services:
   migrate:
     image: ghcr.io/jinoesfoo/gestionale-negozi-app:${APP_TAG:?manca APP_TAG in /srv/app/.env}
     command: ['node', 'dist/migrate.js']
+    # Un init come processo 1 (FON-T08): node come processo 1 ignora SIGTERM. Quando deploy.sh ferma `run --rm -T
+    # migrate` allo scadere del suo limite, Compose inoltra il segnale al container: con l'init node termina, la
+    # transazione si annulla e il ripristino non lascia una migrazione che continua da sola, fuori dal blocco.
+    init: true
     env_file: ${ENV_DIR:-/srv/app/env}/migrate.env
     networks: [internal]
     depends_on:

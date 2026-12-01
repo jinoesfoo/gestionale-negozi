@@ -7,18 +7,41 @@
 #     -f /srv/app/infra/compose.yml -f /srv/app/infra/compose.<ambiente>.yml <argomenti>
 #
 # L'ambiente lo legge da /srv/app/deploy-env: una sola riga, `test` oppure `prod`, scritta in DOM-T02 e mai toccata
-# da deploy.sh. Un file mancante o un altro valore è un errore, e docker non viene chiamato. Il codice di uscita è
-# quello di docker compose. Il blocco contro due comandi insieme lo aggiunge FON-T08.
+# da deploy.sh. Un file mancante o un altro valore è un errore, e docker non viene chiamato. È il primo controllo,
+# prima del blocco.
+#
+# Il blocco (FON-T08; specs/01-fondamenta.md, FON-T08, note del piano, «Blocco» e D4; docs/due-postazioni.md,
+# «Il server di test condiviso», punto 1): un'operazione alla volta sul server, con il file /srv/app/dc.lock.
+# - Lo prendono i comandi che cambiano i servizi, decisi dal primo argomento: up, down, pull, run, restart, stop,
+#   rm, create, start, kill, pause, unpause, scale, e un primo argomento che è un'opzione (dc non sa quale comando
+#   segue). dc apre dc.lock sul descrittore 9 (il file nasce se manca) e ne aspetta il blocco con flock, al più
+#   DC_LOCK_WAIT secondi (predefiniti 600, 10 minuti). docker compose eredita il descrittore 9: il blocco resta
+#   preso finché gira. Se il blocco è occupato dc lo dice sugli errori («aspetto il blocco …») e, quando lo prende,
+#   scrive «dc: blocco preso.»: se quella riga non si può scrivere (chi ha lanciato dc non c'è più), dc esce prima
+#   di chiamare docker.
+# - Non lo prendono mai logs, ps, exec e config, né i comandi fuori dall'elenco: un `logs -f` o uno `psql` aperti
+#   non fanno scadere un rilascio in attesa. Le opzioni si scrivono dopo il comando (dc logs -f app): con
+#   dc --ansi never logs il blocco si prende.
+# - Chi lo tiene già (deploy.sh, backup.sh, gli script dei timer) apre dc.lock sul descrittore 9, ne prende il
+#   blocco con flock ed esporta DC_LOCKED=1, e dc non lo aspetta (aspetterebbe il processo che l'ha lanciato): per
+#   i comandi che prendono il blocco controlla soltanto che il descrittore 9 sia aperto proprio su dc.lock e che
+#   `flock -n 9` riesca; per gli altri non controlla nulla, e docker riceve DC_LOCKED e il descrittore 9 come li
+#   trova.
 #
 #   /srv/app/dc ps
 #   /srv/app/dc run --rm migrate node dist/cli.js --help
 #
-# DC_ROOT (predefinita /srv/app) serve solo ai test (tests/unit/infra/dc.test.ts), che lo provano in una cartella
-# temporanea.
+# Uscita: quella di docker compose. Senza chiamare docker: 1 con deploy-env mancante o sbagliato, con dc.lock che
+# non si apre, oppure con DC_LOCKED=1 e il descrittore 9 che non tiene il blocco; 75 con il blocco ancora occupato
+# dopo DC_LOCK_WAIT secondi.
+#
+# DC_ROOT (predefinita /srv/app) e DC_LOCK_WAIT servono solo ai test (tests/unit/infra/dc.test.ts e
+# dc-lock.test.ts), che li provano in una cartella temporanea e con attese brevi.
 set -euo pipefail
 
 root="${DC_ROOT:-/srv/app}"
 deploy_env_file="$root/deploy-env"
+lock_file="$root/dc.lock"
 
 if [ ! -f "$deploy_env_file" ]; then
   echo "dc: manca $deploy_env_file (una sola riga: test oppure prod)." >&2
@@ -34,6 +57,36 @@ case "$content" in
   *)
     echo "dc: $deploy_env_file deve contenere una sola riga, test oppure prod." >&2
     exit 1
+    ;;
+esac
+
+# Il blocco, solo per i comandi che cambiano i servizi (vedi sopra).
+case "${1-}" in
+  up | down | pull | run | restart | stop | rm | create | start | kill | pause | unpause | scale | -*)
+    if [ "${DC_LOCKED-}" = 1 ]; then
+      # Lo tiene già chi ha lanciato dc, sul descrittore 9: solo il controllo, senza attese.
+      if ! [ /dev/fd/9 -ef "$lock_file" ] || ! flock -n 9; then
+        echo "dc: con DC_LOCKED=1 il descrittore 9 deve tenere il blocco di $lock_file, preso con flock." >&2
+        exit 1
+      fi
+    else
+      lock_wait="${DC_LOCK_WAIT:-600}"
+      if ! exec 9>>"$lock_file"; then
+        echo "dc: non riesco ad aprire $lock_file." >&2
+        exit 1
+      fi
+      if ! flock -n 9; then
+        # Occupato: dc dice che aspetta, e dopo l'attesa la riga «blocco preso» deve arrivare a chi l'ha lanciato.
+        # Con set -e un errore di scrittura ferma dc prima di docker: un ssh interrotto (sshd non manda segnali a un
+        # comando senza terminale) non lascia un comando che parte più tardi, senza nessuno a guardarlo.
+        echo "dc: aspetto il blocco $lock_file (rilascio o backup in corso), al più $lock_wait secondi." >&2
+        if ! flock -w "$lock_wait" 9; then
+          echo "dc: blocco $lock_file occupato da più di $lock_wait secondi (rilascio o backup in corso)." >&2
+          exit 75
+        fi
+        echo "dc: blocco preso." >&2
+      fi
+    fi
     ;;
 esac
 

@@ -1,6 +1,16 @@
-# Controlli di ogni pull request (FON-005). Il nome del job, `controlli`, resta fisso:
-# la regola di `main` sceglie i controlli obbligatori per nome del job, e i compiti successivi
-# (FON-T08 con test:int, OPS-T09 con pnpm audit, ...) aggiungono i loro passi qui.
+# Controlli di ogni pull request (FON-005; 01 §CI/CD e note del piano di FON-T08). Il nome del job `controlli` resta
+# fisso: la regola `controlli` di GitHub lo chiede per nome (decisione D13 di FON-T08), e i compiti successivi (OPS-T09
+# con pnpm audit, …) aggiungono i loro passi qui. Il job `clone-pulito` (FON-001) è a parte, perché il suo
+# compose.dev.yml vuole la porta 5432, già presa dal servizio PostgreSQL di `controlli`; l'utente lo aggiunge ai
+# controlli obbligatori dopo l'unione di FON-T08.
+#
+# Regole (lo controlla tests/unit/ci/workflows.test.ts):
+# - azioni fissate allo SHA completo, con la versione in un commento; checkout senza credenziali salvate;
+# - nessun valore `${{ … }}` dentro `run:`: i valori passano da `env:`;
+# - il primo passo dopo il checkout controlla le opzioni di ssh, e non ha bisogno di nulla: se fallisce, il resto si
+#   salta;
+# - dopo l'installazione i passi non si saltano a vicenda (`!cancelled()` più l'esito dei passi da cui dipendono), così
+#   un giro rosso mostra tutti i problemi.
 name: ci
 
 on:
@@ -16,27 +26,137 @@ concurrency:
 jobs:
   controlli:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
+    # PostgreSQL dei test di integrazione, con la stessa immagine del FROM di infra/postgres/Dockerfile. I servizi
+    # partono prima del checkout e non montano file del repository: i ruoli li crea il passo «Ruoli del database». La
+    # password è quella di sviluppo di infra/compose.dev.yml. Il controllo di salute segue quello del Dockerfile: -t
+    # resta sotto il tempo massimo del controllo, e -U evita gli errori sul ruolo nel log.
+    services:
+      postgres:
+        image: postgres:18.7-trixie
+        env:
+          POSTGRES_DB: app
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: dev-password-postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -q -t 5 -h 127.0.0.1 -U postgres -d app"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 24
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
-      # La versione di pnpm la legge dal campo packageManager di package.json. Serve la v6, almeno 6.1.0:
-      # le versioni precedenti non installano pnpm 12, il cui comando resta il segnaposto del pacchetto
-      # finché non gira il suo script di installazione.
-      - uses: pnpm/action-setup@v6
+      # Nessuna opzione di ssh che salti il controllo della chiave dell'host, in .github/ e in infra/scripts/ (01 §CI/CD).
+      - name: Opzioni di ssh
+        run: bash infra/scripts/check-ssh-options.sh
 
-      - uses: actions/setup-node@v5
+      # La versione di pnpm la legge dal campo packageManager di package.json. Serve la v6, almeno 6.1.0: le versioni
+      # precedenti non installano pnpm 12, il cui comando resta il segnaposto del pacchetto finché non gira il suo
+      # script di installazione.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - name: Installazione
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      # La forma dei flussi di .github/workflows/, con actionlint alla versione fissata nello script.
+      - name: actionlint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash infra/scripts/check-actionlint.sh
 
       - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm lint
 
       - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm typecheck
 
       - name: Test unitari
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm test
+
+      # FON-008, FON-010, FON-002 e OPS-001: la configurazione Compose dei server, con gli esempi di infra/env.example/.
+      - name: Configurazione Compose dei server
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash infra/check-ports.sh
+
+      # FON-003, caso negativo: senza ROLES_ALLOW_CREATEDB nessun ruolo ha CREATEDB (container postgres usa e getta).
+      - name: Ruoli senza CREATEDB
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash infra/scripts/check-roles-no-createdb.sh
+
+      # Le variabili dei test sono le copie degli esempi, con le variabili S3_* dell'emulatore e i valori di prova.
+      - name: File di ambiente dei test
+        id: env-files
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          cp .env.test.example .env.test
+          cp .env.test.owner.example .env.test.owner
+          cp .env.migrate.example .env.migrate
+
+      # L'emulatore S3 di infra/compose.dev.yml, solo s3 e s3-init (PostgreSQL è il servizio del job); poi il versioning
+      # del bucket, letto con curl --aws-sigv4 e le credenziali di .env.test.
+      - name: Emulatore S3
+        id: s3
+        if: ${{ !cancelled() && steps.env-files.outcome == 'success' }}
+        run: |
+          docker compose -f infra/compose.dev.yml up -d s3 s3-init
+          docker compose -f infra/compose.dev.yml wait s3-init
+          bash infra/scripts/check-ci-s3.sh .env.test
+
+      # I ruoli del database con infra/postgres/init/01-roles.sh e le password degli esempi dei test. Solo qui
+      # ROLES_ALLOW_CREATEDB=1 (FON-003, NEG-T01: app_owner crea i database usa e getta app_fresh e app_neg_t01); nessun
+      # flusso di rilascio la imposta.
+      - name: Ruoli del database
+        id: roles
+        if: ${{ !cancelled() && steps.env-files.outcome == 'success' }}
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGPASSWORD: dev-password-postgres
+          PGDATABASE: app
+          ROLES_ALLOW_CREATEDB: '1'
+        run: bash infra/scripts/check-ci-roles.sh
+
+      # Prima dei test di integrazione, che non eseguono le migrazioni da sé (01 §CI/CD).
+      - name: Migrazioni
+        id: migrate
+        if: ${{ !cancelled() && steps.roles.outcome == 'success' }}
+        run: pnpm db:migrate
+
+      # I test di integrazione, con il numero dei test saltati in un'annotazione (01 §CI/CD).
+      - name: Test di integrazione
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' && steps.s3.outcome == 'success' }}
+        run: bash infra/scripts/check-ci-test-int.sh
+
+  clone-pulito:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # La storia completa: check-fresh-clone.sh clona il commit dal repository del checkout.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      # FON-001: su un clone pulito, servizi di sviluppo, migrazioni e /api/health entro 60 secondi.
+      - name: Clone pulito
+        run: bash infra/scripts/check-fresh-clone.sh

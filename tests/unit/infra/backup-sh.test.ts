@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,8 +15,40 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // codice 64, riservato ai comandi del CLI non ancora scritti (01 FON-T06, nota 9). Qui gira con `bash` e un dc finto
 // in una cartella temporanea: il dc finto scrive ogni chiamata e risponde come vuole il caso. Niente Docker, niente
 // pgBackRest, niente rete; il percorso vero lo prova tests/infra/pgbackrest/run.sh (docs/verifiche/ops-t01a.md).
+// Dal FON-T08 backup.sh prende anche il blocco di /srv/app/dc (01 FON-T08, note del piano, «Blocco» e D4;
+// docs/due-postazioni.md, «Il server di test condiviso», punto 1): dopo il controllo dell'uso apre $DC_ROOT/dc.lock
+// (DC_ROOT predefinita /srv/app; qui la cartella temporanea) sul descrittore 9 e aspetta il blocco con flock al più
+// BACKUP_LOCK_WAIT secondi (predefiniti 1200, 20 minuti); allo scadere termina con 1 e un errore, senza chiamare "$DC".
+// Ogni chiamata a "$DC" ha DC_LOCKED=1 e il descrittore 9 che tiene il blocco, così il dc vero non aspetta il blocco di
+// backup.sh; un rilascio in corso lo fa aspettare. Il dc finto scrive anche che cosa vede del blocco a ogni chiamata;
+// chi tiene il blocco è un processo a parte (`flock -o dc.lock sh -c 'echo pronto; …'`, nel suo gruppo di processi,
+// fermato dopo ogni prova). Si controlla l'ordine (la prima chiamata a dc dopo il segno di chi lascia il blocco), non
+// la durata. Due prove usano il dc vero (infra/scripts/dc, con deploy-env «test» in DC_ROOT) e nel PATH un docker finto
+// che controlla e toglie gli undici argomenti globali di dc e passa gli altri al dc finto, che lì sta fuori dal PATH:
+// backup.sh arriva in fondo senza fermarsi sul blocco che tiene già (01 FON-T08, note del piano, «Test», aggiunta della
+// fase test del 30/11/2026).
 
 const BACKUP_SH = fileURLToPath(new URL('../../../infra/scripts/backup.sh', import.meta.url));
+/** Lo script vero di /srv/app/dc (FON-T06), che in fase codice di FON-T08 riceve il blocco. */
+const DC_SCRIPT = fileURLToPath(new URL('../../../infra/scripts/dc', import.meta.url));
+
+/** Il primo dei percorsi che esiste: i programmi veri, chiamati con il percorso intero. */
+function firstExisting(...paths: string[]): string {
+  const found = paths.find((path) => existsSync(path));
+  if (found === undefined) throw new Error(`Nessuno di questi percorsi esiste: ${paths.join(', ')}`);
+  return found;
+}
+
+const BASH = firstExisting('/usr/bin/bash', '/bin/bash');
+const FLOCK = firstExisting('/usr/bin/flock', '/bin/flock');
+
+/**
+ * Le opzioni dei describe, che le loro prove ereditano: almeno il tempo massimo di un'esecuzione (15 s), perché sotto
+ * carico il limite predefinito di Vitest (5 s) non basta.
+ */
+const SUITE_OPTIONS = { timeout: 30_000 };
+/** Il tempo entro cui chi tiene il blocco deve scrivere «pronto». */
+const HOLDER_READY_MS = 10_000;
 
 // Le quattro chiamate ammesse: ps e il riassunto esatti, il backup e la registrazione con le parti variabili.
 const PS_ARGS = ['ps', '--status', 'running', '--services'];
@@ -33,6 +65,15 @@ const RECORD_SKIPPED = 'backup.sh: avviso: ops:record-backup non ancora disponib
 const psErrorLine = (code: number) => `backup.sh: errore: docker compose ps terminato con codice ${code}`;
 const recordErrorLine = (code: number) => `backup.sh: errore: ops:record-backup terminato con codice ${code}`;
 const RECORD_ERROR_START = 'backup.sh: errore: ops:record-backup';
+const ERROR_START = 'backup.sh: errore:';
+
+/**
+ * Che cosa vede il dc finto quando backup.sh tiene il blocco: DC_LOCKED=1, il descrittore 9 aperto su dc.lock e il
+ * blocco occupato per un processo nuovo (i primi tre campi di ogni riga di dc-lock).
+ */
+const HELD = ['DC_LOCKED=1', 'fd9 su dc.lock', 'blocco occupato'];
+/** Il segno che chi teneva il blocco scrive prima di lasciarlo, nella cartella temporanea. */
+const SIGN_FILE = 'segno-del-rilascio';
 
 // Le righe riconoscibili del dc finto, per provare che le uscite di backup e registrazione arrivano al journal. Senza
 // apici: stanno anche fra apici singoli nello script del dc finto.
@@ -142,6 +183,10 @@ function stepOf(call: string[]): Step {
  * - `exec … backup`: una riga su stdout e una su stderr, aspetta backup.seconds secondi se il file c'è, termina con
  *   backup.code;
  * - `run …` (la registrazione): una riga su stdout e una su stderr, termina con record.code.
+ * Prima di rispondere aggiunge a dc-lock, con gli stessi separatori, che cosa vede del blocco (FON-T08): DC_LOCKED
+ * («DC_LOCKED=<valore>» o «DC_LOCKED assente»), il file del descrittore 9 («fd9 su dc.lock», «fd9 su un altro file» o
+ * «fd9 chiuso»), il blocco di dc.lock provato da un processo nuovo con `flock -n` («blocco assente», «blocco libero» o
+ * «blocco occupato») e il segno di chi teneva il blocco («dopo il segno» se il file c'è, altrimenti «prima del segno»).
  */
 function fakeDc(dir: string): string {
   return `#!/bin/sh
@@ -150,6 +195,26 @@ dir='${dir}'
   for arg in "$@"; do printf '%s\\037' "$arg"; done
   printf '\\036'
 } >>"$dir/dc-calls"
+if [ "\${DC_LOCKED+x}" = x ]; then locked="DC_LOCKED=$DC_LOCKED"; else locked='DC_LOCKED assente'; fi
+if [ /dev/fd/9 -ef "$dir/dc.lock" ]; then
+  fd9='fd9 su dc.lock'
+elif [ -e /dev/fd/9 ]; then
+  fd9='fd9 su un altro file'
+else
+  fd9='fd9 chiuso'
+fi
+if [ ! -e "$dir/dc.lock" ]; then
+  lock='blocco assente'
+else
+  '${FLOCK}' -n "$dir/dc.lock" true
+  case $? in
+  0) lock='blocco libero' ;;
+  1) lock='blocco occupato' ;;
+  *) lock='flock non riuscito' ;;
+  esac
+fi
+if [ -e "$dir/${SIGN_FILE}" ]; then sign='dopo il segno'; else sign='prima del segno'; fi
+printf '%s\\037%s\\037%s\\037%s\\037\\036' "$locked" "$fd9" "$lock" "$sign" >>"$dir/dc-lock"
 last=''
 for arg in "$@"; do last=$arg; done
 case "$1" in
@@ -184,7 +249,10 @@ exit 99
 `;
 }
 
-/** Un docker finto nel PATH, per sicurezza: backup.sh non lo deve chiamare, perché passa sempre da "$DC". */
+/**
+ * Un docker finto nel PATH, per sicurezza: backup.sh non lo deve chiamare, perché passa sempre da "$DC". Le prove con il
+ * dc vero lo sostituiscono con fakeDockerBehindDc.
+ */
 function fakeDocker(dir: string): string {
   return `#!/bin/sh
 {
@@ -192,6 +260,52 @@ function fakeDocker(dir: string): string {
   printf '\\036'
 } >>'${dir}/docker-calls'
 echo 'docker finto: backup.sh chiama Compose solo attraverso DC' >&2
+exit 99
+`;
+}
+
+/**
+ * Gli undici argomenti globali che il dc vero mette davanti a quelli di backup.sh, con DC_ROOT `dir` e deploy-env
+ * «test» (come in dc.test.ts e dc-lock.test.ts).
+ */
+const dcGlobalArgs = (dir: string): string[] => [
+  'compose',
+  '-p',
+  'app',
+  '--project-directory',
+  dir,
+  '--env-file',
+  `${dir}/.env`,
+  '-f',
+  `${dir}/infra/compose.yml`,
+  '-f',
+  `${dir}/infra/compose.test.yml`,
+];
+
+/** Il segno davanti a una chiamata a docker senza gli argomenti globali di dc, in dc-calls. */
+const WITHOUT_DC_GLOBALS = 'docker senza gli argomenti globali di dc';
+
+/**
+ * Il docker finto dietro il dc vero: se i primi undici argomenti sono quelli di dc (dcGlobalArgs), li toglie e passa gli
+ * altri con exec al dc finto `fakeDcPath`, che gira nello stesso processo, con lo stesso ambiente e lo stesso
+ * descrittore 9: stesse risposte e stessa registrazione in dc-calls e dc-lock. Altrimenti aggiunge a dc-calls la
+ * chiamata intera con WITHOUT_DC_GLOBALS davanti, così il confronto la mostra, e termina con 99.
+ */
+function fakeDockerBehindDc(dir: string, fakeDcPath: string): string {
+  const globals = dcGlobalArgs(dir);
+  const checks = globals.map((arg, index) => `[ "\${${index + 1}}" = '${arg}' ]`).join(' &&\n  ');
+  return `#!/bin/sh
+if [ "$#" -ge ${globals.length} ] &&
+  ${checks}; then
+  shift ${globals.length}
+  exec '${fakeDcPath}' "$@"
+fi
+{
+  printf '%s\\037' '${WITHOUT_DC_GLOBALS}'
+  for arg in "$@"; do printf '%s\\037' "$arg"; done
+  printf '\\036'
+} >>'${dir}/dc-calls'
+echo 'docker finto: i primi argomenti non sono quelli che dc aggiunge con deploy-env test' >&2
 exit 99
 `;
 }
@@ -231,6 +345,8 @@ interface Answers {
 let root: string;
 let binDir: string;
 let dcPath: string;
+let lockPath: string;
+let holders: ChildProcess[] = [];
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'ops-t01a-backup-sh-'));
@@ -241,14 +357,83 @@ beforeEach(() => {
   dcPath = join(binDir, 'dc');
   writeExecutable(dcPath, fakeDc(root));
   writeExecutable(join(binDir, 'docker'), fakeDocker(root));
+  // Il blocco di /srv/app/dc, con DC_ROOT nella cartella temporanea.
+  lockPath = join(root, 'dc.lock');
 });
 
 afterEach(() => {
+  // Chi tiene ancora il blocco si ferma con tutto il suo gruppo di processi (flock, sh e sleep).
+  for (const holder of holders) {
+    if (holder.pid !== undefined && holder.exitCode === null && holder.signalCode === null) {
+      try {
+        process.kill(-holder.pid, 'SIGKILL');
+      } catch {
+        // Già terminato.
+      }
+    }
+  }
+  holders = [];
   rmSync(root, { recursive: true, force: true });
 });
 
-/** Esegue `bash infra/scripts/backup.sh <args>` con il dc finto (DC) e le risposte del caso. */
-function runBackup(args: string[], answers: Answers = {}, env: Record<string, string> = { DC: dcPath }) {
+/**
+ * Un altro processo prende il blocco di `file` e lo tiene mentre esegue `script` (predefinito: 30 secondi, più di ogni
+ * prova), con PATH /usr/bin:/bin più `env`. La promessa si risolve quando ha scritto «pronto», con il blocco già preso.
+ */
+async function holdLock(file: string, script = 'exec /bin/sleep 30', env: Record<string, string> = {}): Promise<void> {
+  const holderEnv: Record<string, string> = { PATH: '/usr/bin:/bin', ...env };
+  const holder = spawn(FLOCK, ['-o', file, '/bin/sh', '-c', `echo pronto; ${script}`], {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    // I tipi di Next.js vogliono NODE_ENV in ProcessEnv: qui l'ambiente ha solo le variabili date.
+    env: holderEnv as NodeJS.ProcessEnv,
+  });
+  holders.push(holder);
+  await new Promise<void>((resolve, reject) => {
+    let out = '';
+    let err = '';
+    const timer = setTimeout(
+      () => reject(new Error(`chi tiene il blocco non ha scritto «pronto» entro ${HOLDER_READY_MS} ms: ${err}`)),
+      HOLDER_READY_MS,
+    );
+    holder.stdout.setEncoding('utf8');
+    holder.stderr.setEncoding('utf8');
+    holder.stdout.on('data', (chunk: string) => {
+      out += chunk;
+      if (out.includes('pronto\n')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    holder.stderr.on('data', (chunk: string) => {
+      err += chunk;
+    });
+    holder.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    holder.on('exit', (code, signal) => {
+      clearTimeout(timer);
+      reject(new Error(`chi tiene il blocco è uscito prima di «pronto» (codice ${code}, segnale ${signal}): ${err}`));
+    });
+  });
+}
+
+/** Il blocco di `file` visto da un processo nuovo: «assente» (il file non c'è), «libero» o «occupato». */
+function lockState(file: string): string {
+  if (!existsSync(file)) return 'assente';
+  const result = spawnSync(FLOCK, ['-n', file, 'true'], { encoding: 'utf8', timeout: 15_000 });
+  if (result.error) throw result.error;
+  if (result.status === 0) return 'libero';
+  if (result.status === 1) return 'occupato';
+  throw new Error(`flock -n ${file} true terminato con ${result.status}: ${result.stderr}`);
+}
+
+/**
+ * Esegue `bash infra/scripts/backup.sh <args>` con il dc finto (DC), DC_ROOT nella cartella temporanea e le risposte
+ * del caso.
+ */
+function runBackup(args: string[], answers: Answers = {}, env: Record<string, string> = { DC: dcPath, DC_ROOT: root }) {
   const ps = answers.ps ?? { out: RUNNING, code: 0 };
   writeFileSync(join(root, 'ps.out'), ps.out);
   writeFileSync(join(root, 'ps.code'), String(ps.code));
@@ -271,12 +456,26 @@ function runBackup(args: string[], answers: Answers = {}, env: Record<string, st
   if (result.error) throw result.error;
   expect(readCalls(join(root, 'docker-calls')), 'docker chiamato direttamente, non attraverso "$DC"').toEqual([]);
   const calls = readCalls(join(root, 'dc-calls'));
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr, calls, steps: calls.map(stepOf) };
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    calls,
+    steps: calls.map(stepOf),
+    /** Che cosa ha visto del blocco il dc finto a ogni chiamata: DC_LOCKED, descrittore 9, blocco, segno. */
+    lockStates: readCalls(join(root, 'dc-lock')),
+  };
 }
+
+/** I primi tre campi di ogni riga di dc-lock: DC_LOCKED, il descrittore 9 e il blocco. */
+const lockFields = (states: string[][]): string[][] => states.map((state) => state.slice(0, 3));
+
+/** Lo script di un padre bash: prepara il descrittore 9, lancia il programma come figlio e termina con il suo codice. */
+const parentScript = (setup: string) => `${setup}\n"$@"\ncode=$?\nexit "$code"`;
 
 // --- Test -------------------------------------------------------------------------------------------------------------
 
-describe('backup.sh: argomenti', () => {
+describe('backup.sh: argomenti', SUITE_OPTIONS, () => {
   it.each<[string[]]>([
     [[]],
     [['incr']],
@@ -293,7 +492,7 @@ describe('backup.sh: argomenti', () => {
   });
 });
 
-describe('backup.sh: il servizio postgres e /srv/app/dc', () => {
+describe('backup.sh: il servizio postgres e /srv/app/dc', SUITE_OPTIONS, () => {
   it.each(['full', 'diff'])(
     'OPS-002: se docker compose ps termina con 3, backup.sh %s termina con 1 e scrive l’errore con il codice, senza altre chiamate',
     (type) => {
@@ -334,10 +533,11 @@ describe('backup.sh: il servizio postgres e /srv/app/dc', () => {
     expect(result.steps).toEqual([PS_STEP, backupStep('full'), SUMMARY_STEP, okRecord('full', '4123456')]);
   });
 
+  // Senza DC ma con DC_ROOT: il blocco sta nella cartella temporanea (FON-T08), e il dc resta /srv/app/dc.
   it.skipIf(existsSync('/srv/app/dc'))(
     'OPS-002: senza DC chiama /srv/app/dc; dove non esiste ps fallisce: termina con 1, e l’errore di bash nomina /srv/app/dc',
     () => {
-      const result = runBackup(['diff'], {}, {});
+      const result = runBackup(['diff'], {}, { DC_ROOT: root });
       expect(result.status, result.stderr).toBe(1);
       expect(result.stderr).toContain('/srv/app/dc');
       expect(
@@ -351,7 +551,7 @@ describe('backup.sh: il servizio postgres e /srv/app/dc', () => {
   );
 });
 
-describe('backup.sh full', () => {
+describe('backup.sh full', SUITE_OPTIONS, () => {
   it('OPS-002, OPS-003: ps, backup --type=full con timeout 330m nel container, riassunto, registrazione --ok con tipo e byte dell’ultima riga backup; termina con 0', () => {
     const result = runBackup(['full'], { summaries: [{ out: summaryOf('0', FULL_1, DIFF_1, FULL_2) }] });
     expect(result.status, result.stderr).toBe(0);
@@ -405,7 +605,7 @@ describe('backup.sh full', () => {
   });
 });
 
-describe('backup.sh diff', () => {
+describe('backup.sh diff', SUITE_OPTIONS, () => {
   it('OPS-002, OPS-003: con un completo nel repository (stanza 0): riassunto, backup --type=diff, riassunto, registrazione --kind diff --ok con i byte dell’ultima riga; termina con 0', () => {
     const result = runBackup(['diff'], {
       summaries: [{ out: summaryOf('0', FULL_2, DIFF_2) }, { out: summaryOf('0', FULL_2, DIFF_2, DIFF_3) }],
@@ -581,7 +781,7 @@ describe('backup.sh diff', () => {
   });
 });
 
-describe('backup.sh: registrazione con ops:record-backup', () => {
+describe('backup.sh: registrazione con ops:record-backup', SUITE_OPTIONS, () => {
   // Il backup finto dura 1,2 secondi: la durata registrata, intera e misurata da prima a dopo il backup, vale almeno 1
   // (anche arrotondata per difetto) e al massimo 15, il limite di spawnSync (non un orario in secondi dal 1970).
   it.each([
@@ -658,7 +858,7 @@ describe('backup.sh: registrazione con ops:record-backup', () => {
   });
 });
 
-describe('backup.sh: uscite nel journal del timer', () => {
+describe('backup.sh: uscite nel journal del timer', SUITE_OPTIONS, () => {
   it('OPS-002: stdout e stderr di pgbackrest backup e di ops:record-backup passano a stdout e stderr di backup.sh, e passa lo stderr di pgbackrest-summary', () => {
     const result = runBackup(['diff'], {
       summaries: [{ out: summaryOf('0', FULL_2) }, { out: summaryOf('0', FULL_2, DIFF_3) }],
@@ -676,4 +876,187 @@ describe('backup.sh: uscite nel journal del timer', () => {
     expect(lines(result.stdout)).toEqual(expect.arrayContaining([BACKUP_STDOUT, RECORD_STDOUT]));
     expect(lines(result.stderr)).toEqual(expect.arrayContaining([BACKUP_STDERR, RECORD_STDERR]));
   });
+});
+
+describe('backup.sh: il blocco di /srv/app/dc (FON-T08)', SUITE_OPTIONS, () => {
+  // Il dc finto chiamato da un padre bash che prepara il descrittore 9 (98: il padre stesso non ci è riuscito).
+  // Etichette entro 40 caratteri: Vitest accorcia quelle più lunghe nel nome della prova.
+  it.each<{ label: string; setup: string; env: Record<string, string>; files: string[]; state: string[] }>([
+    {
+      label: 'DC_LOCKED=1 e il blocco del padre',
+      setup: 'exec 9>>"$DC_ROOT/dc.lock" && flock -n 9 || exit 98',
+      env: { DC_LOCKED: '1' },
+      files: [],
+      state: [...HELD, 'prima del segno'],
+    },
+    {
+      label: 'nessun descrittore 9 e nessun dc.lock',
+      setup: 'exec 9>&-',
+      env: {},
+      files: [],
+      state: ['DC_LOCKED assente', 'fd9 chiuso', 'blocco assente', 'prima del segno'],
+    },
+    {
+      label: 'fd 9 su altro file, dc.lock e segno',
+      setup: 'exec 9>>"$DC_ROOT/altro.lock" && flock -n 9 || exit 98',
+      env: {},
+      files: ['dc.lock', SIGN_FILE],
+      state: ['DC_LOCKED assente', 'fd9 su un altro file', 'blocco libero', 'dopo il segno'],
+    },
+  ])(
+    'OPS-002, FON-006: (prova dei programmi finti) il dc finto, figlio di un padre bash, registra $label',
+    ({ setup, env, files, state }) => {
+      for (const file of files) writeFileSync(join(root, file), '');
+      writeFileSync(join(root, 'ps.out'), RUNNING);
+      writeFileSync(join(root, 'ps.code'), '0');
+      const childEnv: Record<string, string> = { PATH: `${binDir}:/usr/bin:/bin`, DC_ROOT: root, ...env };
+      const result = spawnSync(BASH, ['-c', parentScript(setup), 'padre', dcPath, ...PS_ARGS], {
+        // I tipi di Next.js vogliono NODE_ENV in ProcessEnv: qui l'ambiente ha solo le variabili date.
+        env: childEnv as NodeJS.ProcessEnv,
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      if (result.error) throw result.error;
+      expect(result.status, result.stderr).toBe(0);
+      expect(readCalls(join(root, 'dc-calls'))).toEqual([PS_ARGS]);
+      expect(readCalls(join(root, 'dc-lock'))).toEqual([state]);
+    },
+  );
+
+  it('OPS-002, FON-006: senza BACKUP_LOCK_WAIT aspetta il blocco al più 1200 secondi (20 minuti): il valore predefinito nel testo di backup.sh', () => {
+    const text = readFileSync(BACKUP_SH, 'utf8');
+    expect(/\$\{BACKUP_LOCK_WAIT:?-1200\}/.test(text), 'manca ${BACKUP_LOCK_WAIT:-1200} in backup.sh').toBe(true);
+  });
+
+  it('OPS-002, FON-006: il controllo dell’uso viene prima del blocco: con il blocco preso da un altro, backup.sh incr termina subito con 2, senza chiamate a dc', async () => {
+    await holdLock(lockPath);
+    const result = runBackup(['incr']);
+    expect(result.status, result.stderr).toBe(2);
+    expect(lines(result.stderr)).toContain(USAGE);
+    expect(result.calls).toEqual([]);
+    expect(lockState(lockPath)).toBe('occupato');
+  });
+
+  it.each<{ type: string; answers: Answers }>([
+    { type: 'full', answers: { summaries: [{ out: summaryOf('0', FULL_2) }] } },
+    {
+      type: 'diff',
+      answers: { summaries: [{ out: summaryOf('0', FULL_2) }, { out: summaryOf('0', FULL_2, DIFF_3) }] },
+    },
+  ])(
+    'OPS-002, FON-006: backup.sh $type con il blocco preso da un altro e BACKUP_LOCK_WAIT=1 termina con 1 e una riga «backup.sh: errore: …» che nomina dc.lock, senza nessuna chiamata a dc',
+    async ({ type, answers }) => {
+      await holdLock(lockPath);
+      const result = runBackup([type], answers, { DC: dcPath, DC_ROOT: root, BACKUP_LOCK_WAIT: '1' });
+      expect(result.status, result.stderr).toBe(1);
+      expect(
+        lines(result.stderr).some((line) => line.startsWith(ERROR_START) && line.includes('dc.lock')),
+        result.stderr,
+      ).toBe(true);
+      expect(result.calls).toEqual([]);
+      expect(lockState(lockPath)).toBe('occupato');
+    },
+  );
+
+  it.each<{ label: string; args: string[]; answers: Answers; status: number; steps: Step[] }>([
+    {
+      label: 'diff con il ripiego su full',
+      args: ['diff'],
+      answers: { summaries: [{ out: summaryOf('2') }, { out: summaryOf('0', FULL_3) }] },
+      status: 0,
+      steps: [PS_STEP, SUMMARY_STEP, backupStep('full'), SUMMARY_STEP, okRecord('full', '4200000')],
+    },
+    {
+      label: 'full con il backup che termina con 55',
+      args: ['full'],
+      answers: { backupCode: 55 },
+      status: 1,
+      steps: [PS_STEP, backupStep('full'), failedRecord('full', 'pgbackrest backup terminato con codice 55')],
+    },
+    {
+      label: 'postgres non in esecuzione',
+      args: ['diff'],
+      answers: { ps: { out: 'caddy\napp\n', code: 0 } },
+      status: 0,
+      steps: [PS_STEP],
+    },
+  ])(
+    'OPS-002, FON-006: ogni chiamata a dc ($label) ha DC_LOCKED=1 e il descrittore 9 su DC_ROOT/dc.lock, che tiene il blocco; alla fine il blocco è libero',
+    ({ args, answers, status, steps }) => {
+      const result = runBackup(args, answers);
+      expect(result.status, result.stderr).toBe(status);
+      expect(result.steps).toEqual(steps);
+      expect(lockFields(result.lockStates), 'il blocco visto da ogni chiamata a dc').toEqual(steps.map(() => HELD));
+      expect(lockState(lockPath)).toBe('libero');
+    },
+  );
+
+  // Il dc vero al posto del dc finto, con deploy-env «test» in DC_ROOT e il docker finto dietro di lui nel PATH. Il dc
+  // finto qui non sta nel PATH, ma solo dietro il docker finto: ogni chiamata che registra è passata dal dc vero, anche
+  // se backup.sh chiamasse `dc` per nome invece di "$DC". La registrazione è `dc run`, un comando che prende il blocco:
+  // con DC_LOCKED=1 dc controlla il descrittore 9 di backup.sh senza aspettare. DC_LOCK_WAIT=1: un dc che aspettasse il
+  // blocco tenuto da backup.sh uscirebbe con 75 dopo un secondo, e la prova fallirebbe con il suo errore invece che
+  // contro il tempo massimo di spawnSync.
+  it.each<{ label: string; args: string[]; answers: Answers; steps: Step[] }>([
+    {
+      label: 'full',
+      args: ['full'],
+      answers: { summaries: [{ out: summaryOf('0', FULL_2) }] },
+      steps: [PS_STEP, backupStep('full'), SUMMARY_STEP, okRecord('full', '4123456')],
+    },
+    {
+      label: 'diff con il ripiego su full',
+      args: ['diff'],
+      answers: { summaries: [{ out: summaryOf('2') }, { out: summaryOf('0', FULL_3) }] },
+      steps: [PS_STEP, SUMMARY_STEP, backupStep('full'), SUMMARY_STEP, okRecord('full', '4200000')],
+    },
+  ])(
+    'OPS-002, FON-006: con il dc vero e un docker finto, backup.sh $label arriva in fondo senza fermarsi sul blocco che tiene già: termina con 0, ogni chiamata a docker ha DC_LOCKED=1 e il descrittore 9 su DC_ROOT/dc.lock, che tiene il blocco; alla fine il blocco è libero',
+    ({ args, answers, steps }) => {
+      writeFileSync(join(root, 'deploy-env'), 'test\n');
+      const fakeDcBehindDocker = join(root, 'dc finto dietro docker');
+      writeExecutable(fakeDcBehindDocker, fakeDc(root));
+      rmSync(dcPath);
+      writeExecutable(join(binDir, 'docker'), fakeDockerBehindDc(root, fakeDcBehindDocker));
+      const result = runBackup(args, answers, { DC: DC_SCRIPT, DC_ROOT: root, DC_LOCK_WAIT: '1' });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.steps).toEqual(steps);
+      expect(lockFields(result.lockStates), 'il blocco visto da ogni chiamata a docker, dietro il dc vero').toEqual(
+        steps.map(() => HELD),
+      );
+      expect(lockState(lockPath)).toBe('libero');
+    },
+  );
+
+  it('OPS-002, FON-006: con un «rilascio» in corso backup.sh aspetta il blocco: la prima chiamata a dc arriva dopo il segno che chi lo teneva scrive prima di lasciarlo, poi il backup va come sempre', async () => {
+    // Chi tiene il blocco lo lascia dopo 2 secondi, subito dopo aver scritto il segno.
+    await holdLock(lockPath, '/bin/sleep 2; : >"$SEGNO"', { SEGNO: join(root, SIGN_FILE) });
+    const result = runBackup(['full'], { summaries: [{ out: summaryOf('0', FULL_2) }] });
+    expect(result.lockStates[0]?.[3], 'la prima chiamata a dc').toBe('dopo il segno');
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.steps).toEqual([PS_STEP, backupStep('full'), SUMMARY_STEP, okRecord('full', '4123456')]);
+    expect(lockFields(result.lockStates)).toEqual(result.steps.map(() => HELD));
+  });
+
+  it('OPS-002, FON-006: se DC_ROOT non esiste termina con 1 e un errore che nomina DC_ROOT/dc.lock, senza nessuna chiamata a dc', () => {
+    const missing = join(root, 'cartella-che-non-esiste');
+    const result = runBackup(
+      ['full'],
+      { summaries: [{ out: summaryOf('0', FULL_2) }] },
+      { DC: dcPath, DC_ROOT: missing },
+    );
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(join(missing, 'dc.lock'));
+    expect(result.calls).toEqual([]);
+  });
+
+  it.skipIf(existsSync('/srv/app'))(
+    'OPS-002, FON-006: senza DC_ROOT il blocco è /srv/app/dc.lock; dove /srv/app non esiste termina con 1 e l’errore nomina /srv/app/dc.lock, senza chiamate a dc',
+    () => {
+      const result = runBackup(['full'], { summaries: [{ out: summaryOf('0', FULL_2) }] }, { DC: dcPath });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain('/srv/app/dc.lock');
+      expect(result.calls).toEqual([]);
+    },
+  );
 });
