@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { getAuth } from '@/server/auth/auth';
-import { enforceSessionPolicy } from '@/server/auth/session-policy';
+import { type EnforcedSession, enforceSessionPolicy } from '@/server/auth/session-policy';
 import { closeDb } from '@/server/db/client';
 import {
   ADMIN_HOST,
@@ -34,6 +34,10 @@ async function newUser(label: string): Promise<TestUser> {
   createdUsers.push(user);
   return user;
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 afterAll(async () => {
   await deleteTestUsers(
@@ -126,17 +130,22 @@ const within = (date: Date | null, fromMs: number, toMs: number) =>
   date !== null && date.getTime() >= fromMs && date.getTime() <= toMs;
 
 describe('registrazione e password', () => {
-  it('ACC-001: /sign-up/email risponde 400 EMAIL_PASSWORD_SIGN_UP_DISABLED e non crea nessun utente', async () => {
-    const email = `prova-registrazione-${Date.now()}@prove.invalid`;
-    const response = await call('/sign-up/email', {
-      body: { email, password: 'una-password-lunga-e-nuova', name: 'Registrazione libera' },
-    });
-    expect(response.status).toBe(400);
-    expect(await bodyOf(response)).toMatchObject({ code: 'EMAIL_PASSWORD_SIGN_UP_DISABLED' });
-    expect(await countUsersWithEmail(email)).toBe(0);
+  // Da ACC-T03 /sign-up/* non è nell'elenco consentito di nessun host (03 §Better Auth): la richiesta risponde 404
+  // dall'hook prima degli endpoint, prima di arrivare al rifiuto di disableSignUp, che resta acceso (test unitario delle
+  // opzioni).
+  it('ACC-001: /sign-up/email risponde 404 su app e su admin e non crea nessun utente', async () => {
+    for (const host of [APP_HOST, ADMIN_HOST]) {
+      const email = `prova-registrazione-${randomUUID()}@prove.invalid`;
+      const response = await call('/sign-up/email', {
+        host,
+        body: { email, password: 'una-password-lunga-e-nuova', name: 'Registrazione libera' },
+      });
+      expect(response.status, host).toBe(404);
+      expect(await countUsersWithEmail(email), host).toBe(0);
+    }
   });
 
-  it('ACC-001: anche auth.api.signUpEmail dal server è rifiutata e non crea nessun utente', async () => {
+  it('ACC-001: anche auth.api.signUpEmail dal server è rifiutata (404) e non crea nessun utente', async () => {
     const email = `prova-registrazione-api-${Date.now()}@prove.invalid`;
     const error: unknown = await getAuth()
       .api.signUpEmail({
@@ -147,13 +156,17 @@ describe('registrazione e password', () => {
         () => null,
         (reason: unknown) => reason,
       );
-    const { statusCode, body } = (error ?? {}) as { statusCode?: number; body?: { code?: string } };
-    expect(statusCode).toBe(400);
-    expect(body?.code).toBe('EMAIL_PASSWORD_SIGN_UP_DISABLED');
+    const { statusCode } = (error ?? {}) as { statusCode?: number };
+    expect(statusCode).toBe(404);
     expect(await countUsersWithEmail(email)).toBe(0);
   });
 
   it('ACC-002: /change-password rifiuta una password di 9 caratteri (PASSWORD_TOO_SHORT) e accetta una di 10', async () => {
+    // Da ACC-T03 pwnedCheck chiama il servizio delle password trapelate: qui risponde «nessuna corrispondenza».
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('0000000000000000000000000000000000A:1\r\n', { status: 200 })),
+    );
     const user = await newUser('lunghezza');
     const { cookie } = await signIn(user);
     const short = await call('/change-password', {
@@ -235,15 +248,15 @@ describe('login e campi della sessione', () => {
   it('ACC-T01: /update-session non imposta i campi aggiuntivi della sessione: ogni tentativo è rifiutato e la riga non cambia', async () => {
     const user = await newUser('campi-update');
     const { cookie } = await signIn(user);
-    // Controllo positivo: il cookie porta una sessione valida, quindi i rifiuti qui sotto vengono da input: false e non
-    // da una richiesta senza sessione (401) o fermata dal controllo dell'origine (403).
+    // Controllo positivo: il cookie porta una sessione valida, quindi i rifiuti qui sotto non vengono da una richiesta
+    // senza sessione (401) o fermata dal controllo dell'origine (403).
     const valid = await call('/get-session', { cookie });
     expect(valid.status).toBe(200);
     expect(await bodyOf(valid)).toMatchObject({ user: { email: user.email } });
     const [before] = await sessionsOf(user);
-    // Better Auth 1.7.29 (db/schema.mjs, parseInputData): un campo con input: false e un valore non vuoto risponde 400
-    // FIELD_NOT_ALLOWED; un valore falso viene scartato senza errore, e senza campi da aggiornare /update-session
-    // risponde 400 «No fields to update».
+    // Da ACC-T03 /update-session non è nell'elenco consentito di nessun host (03 §Better Auth) e risponde 404 a ogni
+    // tentativo, su app e su admin; che i campi siano dichiarati con input: false lo prova il test unitario di
+    // sessionPolicy (in ACC-T01 l'endpoint rispondeva 400 FIELD_NOT_ALLOWED, Better Auth 1.7.29, db/schema.mjs).
     const notAllowed: Record<string, unknown>[] = [
       { kind: 'passkey' },
       { originHost: ADMIN_HOST },
@@ -254,21 +267,17 @@ describe('login e campi della sessione', () => {
       { fromInvite: true },
       { factorEnrollUntil: '2099-01-01T00:00:00.000Z' },
     ];
-    for (const body of notAllowed) {
+    for (const body of [...notAllowed, { rememberMe: false }, { fromInvite: false }]) {
       const response = await call('/update-session', { cookie, body });
-      const label = JSON.stringify(body);
-      expect(response.status, label).toBe(400);
-      expect(await bodyOf(response), label).toMatchObject({
-        code: 'FIELD_NOT_ALLOWED',
-        message: `${Object.keys(body)[0]} is not allowed to be set`,
-      });
+      expect(response.status, JSON.stringify(body)).toBe(404);
     }
-    for (const body of [{ rememberMe: false }, { fromInvite: false }]) {
-      const response = await call('/update-session', { cookie, body });
-      const label = JSON.stringify(body);
-      expect(response.status, label).toBe(400);
-      expect(await bodyOf(response), label).toMatchObject({ message: 'No fields to update' });
-    }
+    const adminSession = await signIn(user, { host: ADMIN_HOST });
+    const onAdmin = await call('/update-session', {
+      host: ADMIN_HOST,
+      cookie: adminSession.cookie,
+      body: { kind: 'x' },
+    });
+    expect(onAdmin.status, 'su admin').toBe(404);
     const [after] = await sessionsOf(user);
     expect(after).toEqual(before);
   });
@@ -349,6 +358,19 @@ describe('host e origini', () => {
   });
 });
 
+// Da ACC-T03 l'hook prima degli endpoint applica enforceSessionPolicy anche a get-session: qui la funzione si prova
+// da sola, sulla riga letta dal proprietario, senza passare da Better Auth.
+/** La sessione dell'utente (una sola) nella forma che enforceSessionPolicy riceve. */
+async function policySessionOf(user: TestUser): Promise<EnforcedSession> {
+  const result = await owner().query<EnforcedSession>(
+    `SELECT "token", "kind", "rememberMe", "authenticatedAt", "lastActivityAt", "expiresAt"
+       FROM public."session" WHERE "userId" = $1`,
+    [user.id],
+  );
+  expect(result.rows, 'una sessione').toHaveLength(1);
+  return result.rows[0]!;
+}
+
 describe('durata delle sessioni', () => {
   it('ACC-007: una sessione senza ricordami con authenticatedAt di 12 ore e 1 minuto fa è revocata, anche se la scadenza di Better Auth è più lontana', async () => {
     const user = await newUser('dodici-ore');
@@ -363,10 +385,9 @@ describe('durata delle sessioni', () => {
       [user.id],
     );
     expect(expires.rows, 'la scadenza di Better Auth è ancora nel futuro').toEqual([{ later: true }]);
-    const found = await currentSession(cookie);
-    expect(found, 'Better Auth considera ancora valida la sessione').not.toBeNull();
+    const found = await policySessionOf(user);
 
-    expect(await enforceSessionPolicy(found!.session)).toEqual({ outcome: 'expired', touchActivity: false });
+    expect(await enforceSessionPolicy(found)).toEqual({ outcome: 'expired', touchActivity: false });
     expect(await sessionsOf(user)).toEqual([]);
     expect(await currentSession(cookie)).toBeNull();
   });
@@ -378,39 +399,38 @@ describe('durata delle sessioni', () => {
       `UPDATE public."session" SET "lastActivityAt" = now() - interval '30 days 1 minute' WHERE "userId" = $1`,
       [user.id],
     );
-    const found = await currentSession(cookie);
-    expect(found).not.toBeNull();
-    expect(await enforceSessionPolicy(found!.session)).toEqual({ outcome: 'expired', touchActivity: false });
+    expect(await enforceSessionPolicy(await policySessionOf(user))).toEqual({
+      outcome: 'expired',
+      touchActivity: false,
+    });
     expect(await sessionsOf(user)).toEqual([]);
+    expect(await currentSession(cookie)).toBeNull();
   });
 
   it('ACC-007: una sessione valida con ultima attività di 2 minuti fa resta e lastActivityAt torna a adesso', async () => {
     const user = await newUser('attivita');
-    const { cookie } = await signIn(user, { rememberMe: false });
+    await signIn(user, { rememberMe: false });
     await owner().query(
       `UPDATE public."session" SET "lastActivityAt" = now() - interval '2 minutes', "authenticatedAt" = now() - interval '1 hour'
         WHERE "userId" = $1`,
       [user.id],
     );
-    const found = await currentSession(cookie);
-    expect(found).not.toBeNull();
+    const found = await policySessionOf(user);
     const before = Date.now() - 1000;
-    expect(await enforceSessionPolicy(found!.session)).toEqual({ outcome: 'ok', touchActivity: true });
+    expect(await enforceSessionPolicy(found)).toEqual({ outcome: 'ok', touchActivity: true });
     const [row] = await sessionsOf(user);
     expect(within(row!.lastActivityAt, before, Date.now() + 1000), 'lastActivityAt aggiornata').toBe(true);
   });
 
   it('ACC-007: una sessione valida con ultima attività di 10 secondi fa resta e lastActivityAt non cambia', async () => {
     const user = await newUser('attivita-recente');
-    const { cookie } = await signIn(user, { rememberMe: true });
+    await signIn(user, { rememberMe: true });
     await owner().query(
       `UPDATE public."session" SET "lastActivityAt" = now() - interval '10 seconds' WHERE "userId" = $1`,
       [user.id],
     );
     const [before] = await sessionsOf(user);
-    const found = await currentSession(cookie);
-    expect(found).not.toBeNull();
-    expect(await enforceSessionPolicy(found!.session)).toEqual({ outcome: 'ok', touchActivity: false });
+    expect(await enforceSessionPolicy(await policySessionOf(user))).toEqual({ outcome: 'ok', touchActivity: false });
     const [after] = await sessionsOf(user);
     expect(after!.lastActivityAt).toEqual(before!.lastActivityAt);
   });

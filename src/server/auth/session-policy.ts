@@ -1,16 +1,46 @@
-// Plugin sessionPolicy (03 §Plugin `sessionPolicy`, ACC-003, ACC-007; ACC-T01). In questo compito:
-// - i campi aggiuntivi della sessione, tutti `input: false` (un client non li imposta, né al login né con
-//   /update-session); `kind`, `originHost`, `rememberMe` e `authenticatedAt` obbligatori e senza `defaultValue`, perché
-//   Better Auth riapplicherebbe il predefinito a ogni creazione, rotazioni comprese; `lastActivityAt` con il predefinito
-//   dell'ora attuale; `passkeyId`, `fromInvite` e `factorEnrollUntil` facoltativi;
-// - l'hook databaseHooks.session.create.before (beforeSessionCreate), registrato dall'init del plugin: senza il contesto
-//   di un endpoint lancia (fuori da un endpoint Better Auth passa undefined, non null), su /sign-in/email scrive i campi
-//   dal percorso e dalla richiesta senza copiare nulla dalla sessione del contesto, e rifiuta ogni altro percorso, che i
-//   compiti successivi aggiungono (ACC-T03, ACC-T06, ADM-T01);
+// Plugin sessionPolicy (03 §Plugin `sessionPolicy`, ACC-003, ACC-007, ACC-008; ACC-T01 e ACC-T03).
+// - Campi aggiuntivi della sessione, tutti `input: false`; `kind`, `originHost`, `rememberMe` e `authenticatedAt`
+//   obbligatori e senza `defaultValue` (Better Auth riapplicherebbe il predefinito a ogni creazione, rotazioni comprese);
+//   `lastActivityAt` con il predefinito dell'ora attuale; `passkeyId`, `fromInvite` e `factorEnrollUntil` facoltativi.
+// - Hook del database: session.create.before (beforeSessionCreate: `kind` e gli altri campi dal percorso, rotazioni
+//   riconosciute solo dal percorso), session.create.after e session.delete.after (righe session_created e
+//   session_revoked, OPS-020: il registro rispecchia ogni scrittura, compresa la sessione provvisoria del TOTP).
+// - Hook prima di ogni endpoint, che legge la sessione senza scambiare un errore per «nessuna sessione» (un errore
+//   della lettura ferma la richiesta con 500), poi nell'ordine: originHost (401 FOREIGN_HOST_SESSION con i cookie fatti
+//   scadere), elenco consentito per host (404), checkSessionPolicy (sessione scaduta revocata: sugli endpoint di login
+//   si prosegue come anonimi, sugli altri 401 SESSION_EXPIRED), la sessione enrollment ammessa solo alla registrazione
+//   della passkey, i campi trustDevice, disableSession e createSession rifiutati, le regole di ACC-008
+//   (factor-rules.ts), e le annotazioni su ctx.context per gli hook dopo (rememberMe dalla query del login con
+//   passkey, riga twoFactor non verificata).
+// - Hook dopo gli endpoint: login con passkey (passkeyId, cookie riemesso secondo rememberMe, utente passato da
+//   parseUserOutput), promozione sul posto dopo la registrazione della passkey, righe di registro ed email a ogni
+//   aggiunta e rimozione dei fattori e alla rigenerazione dei codici di recupero.
+// - Gli endpoint factor-enroll/* (factor-enroll.ts).
 // - checkSessionPolicy(session, now), funzione pura delle durate di ACC-007, ed enforceSessionPolicy(session), che ne
 //   applica la decisione con l'adattatore interno di Better Auth: revoca la sessione scaduta o aggiorna lastActivityAt.
-// L'hook prima di ogni endpoint (originHost, elenco degli endpoint per host, revoca) arriva con ACC-T03.
+// Va registrato in plugins[] dopo twoFactor e passkey (03 §Better Auth): i suoi hook dopo vedono ctx.context.newSession
+// già sistemata da quelli dei due plugin.
+import { tryGetCurrentAuthEndpointContext } from '@better-auth/core/context';
 import { APIError, type BetterAuthPlugin, type GenericEndpointContext, type Session } from 'better-auth';
+import { createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api';
+import { setSessionCookie } from 'better-auth/cookies';
+import { parseUserOutput } from 'better-auth/db';
+import { errorMessage } from '@/lib/errors';
+import {
+  deleteUnverifiedTwoFactor,
+  findPasskey,
+  hasUnverifiedTwoFactor,
+  isPlatformAdmin,
+  userFactors,
+} from '@/server/db/auth-counters';
+import { auditUser } from '@/server/db/platform-audit';
+import { enqueueEmail } from '@/server/email/enqueue';
+import type { FactorMethod } from '@/server/email/templates/factor-changes';
+import { getAppBoss } from '@/server/jobs/app-boss';
+import { factorEnrollEndpoints } from './factor-enroll';
+import { checkFactorChange, type FactorChange } from './factor-rules';
+import { authHostKind, isEndpointAllowed, loginHosts } from './host-endpoints';
+import { requestHeader, requestMeta } from './request-meta';
 
 /** I metodi di accesso di una sessione (ACC-003). */
 export const SESSION_KINDS = ['password', 'password_totp', 'passkey', 'enrollment'] as const;
@@ -88,14 +118,64 @@ export function checkSessionPolicy(session: PolicySession, now: Date): SessionPo
 /** La sessione che Better Auth sta per scrivere. */
 type PendingSession = Session & Record<string, unknown>;
 
-/** Il `kind` di ogni percorso che in ACC-T01 può creare una sessione. */
-const LOGIN_KINDS: ReadonlyMap<string, SessionKind> = new Map([['/sign-in/email', 'password']]);
+/** La riga di session con i campi aggiuntivi. */
+type PolicySessionRow = Session & {
+  kind: string;
+  originHost: string;
+  rememberMe: boolean;
+  authenticatedAt: Date;
+  lastActivityAt: Date;
+  passkeyId?: string | null;
+  fromInvite?: boolean | null;
+  factorEnrollUntil?: Date | null;
+};
+
+/** Lo stato che l'hook prima degli endpoint annota su ctx.context per gli hook successivi. */
+interface PolicyState {
+  /** Login con passkey: `?rememberMe=1` nella query di /passkey/verify-authentication. */
+  rememberMeFromQuery?: boolean;
+  /** /two-factor/verify-totp con una sessione: è l'aggiunta del TOTP (ACC-008), non un login. */
+  totpActivation?: boolean;
+  /** La riga di twoFactor era non verificata prima di verify-totp con una sessione. */
+  twoFactorWasUnverified?: boolean;
+  /**
+   * Il TOTP era attivo prima di /two-factor/disable: Better Auth risponde 200 anche se non lo è, e solo una rimozione
+   * vera scrive two_factor_disabled e l'email (ACC-008).
+   */
+  totpWasEnabled?: boolean;
+}
+
+/** I percorsi di login e il loro `kind` (ACC-003). */
+const LOGIN_KINDS: ReadonlyMap<string, SessionKind> = new Map([
+  ['/sign-in/email', 'password'],
+  ['/passkey/verify-authentication', 'passkey'],
+  ['/two-factor/verify-totp', 'password_totp'],
+  ['/two-factor/verify-backup-code', 'password_totp'],
+]);
+
+/** Le rotazioni riconosciute dal percorso, con una sessione precedente dello stesso utente (prima regola). */
+const ROTATION_PATHS = new Set([
+  '/two-factor/verify-totp',
+  '/two-factor/enable',
+  '/two-factor/disable',
+  '/change-password',
+]);
+
+/** La sessione precedente nel contesto, se è dello stesso utente della sessione in creazione. */
+function previousSessionOf(ctx: GenericEndpointContext, userId: string): PolicySessionRow | null {
+  const current = (ctx.context as { session?: { session?: PolicySessionRow } | null }).session;
+  const previous = current?.session;
+  return previous !== undefined && previous.userId === userId ? previous : null;
+}
 
 /**
  * databaseHooks.session.create.before. Su un percorso di login non copia nulla dalla sessione del contesto (03 §Plugin
  * `sessionPolicy`, prima regola): `kind` dal percorso, `authenticatedAt` adesso, `originHost` dall'header Host,
- * `rememberMe` dalla scadenza (Better Auth dà 1 giorno senza "ricordami" e session.expiresIn con), `fromInvite` e
- * `factorEnrollUntil` nulli.
+ * `rememberMe` dalla scadenza (Better Auth dà 1 giorno senza "ricordami" e session.expiresIn con) o, per la passkey,
+ * dalla query del login; passkeyId nullo. Su una rotazione con una sessione precedente dello stesso utente copia `kind`,
+ * `authenticatedAt` e `rememberMe` (verify-totp da `password` promuove a password_totp con authenticatedAt adesso) e,
+ * su /change-password, che crea la sessione senza la vecchia, anche passkeyId. fromInvite e factorEnrollUntil tornano
+ * sempre nulli. Ogni altro percorso, e una rotazione senza sessione precedente dello stesso utente, è rifiutato.
  */
 export async function beforeSessionCreate(
   session: PendingSession,
@@ -104,38 +184,63 @@ export async function beforeSessionCreate(
   if (!ctx) {
     throw new Error('sessionPolicy: una sessione nasce solo dentro un endpoint di Better Auth.');
   }
+  const host = requestHeader(ctx, 'host')?.toLowerCase();
+  if (host === undefined || host === null || host === '') {
+    throw new Error('sessionPolicy: manca l’header Host della richiesta che crea la sessione.');
+  }
+  const now = new Date();
+  const base = { ...session, originHost: host, fromInvite: null, factorEnrollUntil: null };
+  const previous = previousSessionOf(ctx, session.userId);
+  if (ROTATION_PATHS.has(ctx.path) && previous !== null) {
+    const promote = ctx.path === '/two-factor/verify-totp' && previous.kind === 'password';
+    return {
+      data: {
+        ...base,
+        kind: promote ? 'password_totp' : previous.kind,
+        authenticatedAt: promote ? now : previous.authenticatedAt,
+        rememberMe: previous.rememberMe,
+        ...(ctx.path === '/change-password' ? { passkeyId: previous.passkeyId ?? null } : {}),
+      },
+    };
+  }
   const kind = LOGIN_KINDS.get(ctx.path);
   if (kind === undefined) {
     throw new APIError('FORBIDDEN', { message: 'Questo percorso non crea sessioni.' });
   }
-  const host = (ctx.headers?.get('host') ?? ctx.request?.headers.get('host'))?.toLowerCase();
-  if (host === undefined || host === '') {
-    throw new Error('sessionPolicy: manca l’header Host della richiesta che crea la sessione.');
-  }
-  const now = new Date();
   const remaining = new Date(session.expiresAt).getTime() - now.getTime();
-  return {
-    data: {
-      ...session,
-      kind,
-      originHost: host,
-      rememberMe: remaining > (SESSION_EXPIRES_IN_SECONDS * SECOND_MS) / 2,
-      authenticatedAt: now,
-      fromInvite: null,
-      factorEnrollUntil: null,
-    },
-  };
+  const rememberMe =
+    ctx.path === '/passkey/verify-authentication'
+      ? (ctx.context as PolicyState).rememberMeFromQuery === true
+      : remaining > (SESSION_EXPIRES_IN_SECONDS * SECOND_MS) / 2;
+  return { data: { ...base, kind, rememberMe, authenticatedAt: now, passkeyId: null } };
 }
 
-/** Il plugin: i campi aggiuntivi della sessione e l'hook di creazione. */
-export function sessionPolicy() {
-  return {
-    id: 'session-policy',
-    schema: { session: { fields: SESSION_FIELDS } },
-    init() {
-      return { options: { databaseHooks: { session: { create: { before: beforeSessionCreate } } } } };
-    },
-  } satisfies BetterAuthPlugin;
+/** databaseHooks.session.create.after: la riga session_created (OPS-020). */
+async function afterSessionCreate(session: Session, ctx: GenericEndpointContext | null | undefined): Promise<void> {
+  await auditUser({
+    userId: session.userId,
+    action: 'session_created',
+    objectType: 'session',
+    objectId: session.id,
+    ...requestMeta(ctx ?? tryGetCurrentAuthEndpointContext()),
+  });
+}
+
+/** databaseHooks.session.delete.after: la riga session_revoked (OPS-020), unico scrittore di questa azione. */
+async function afterSessionDelete(session: Session, ctx: GenericEndpointContext | null | undefined): Promise<void> {
+  await auditUser({
+    userId: session.userId,
+    action: 'session_revoked',
+    objectType: 'session',
+    objectId: session.id,
+    ...requestMeta(ctx ?? tryGetCurrentAuthEndpointContext()),
+  });
+}
+
+/** Le operazioni dell'adattatore interno che servono a enforceSessionPolicy. */
+interface SessionWriter {
+  deleteSession(token: string): Promise<unknown>;
+  updateSession(token: string, data: Record<string, unknown>): Promise<unknown>;
 }
 
 /** La sessione come la restituisce Better Auth, con i campi di ACC-007 e il token. */
@@ -143,16 +248,429 @@ export type EnforcedSession = PolicySession & { token: string };
 
 /**
  * Applica checkSessionPolicy adesso: revoca la sessione scaduta, oppure aggiorna lastActivityAt. Usata da
- * requireShopAccess, requireAdmin e dall'hook prima di ogni endpoint (ACC-T03, ACC-T05, ADM-T01). L'istanza di Better
- * Auth si importa al momento della chiamata: auth.ts importa questo plugin.
+ * requireShopAccess, requireAdmin e dall'hook prima di ogni endpoint (che passa il proprio adattatore interno). Senza
+ * adattatore, l'istanza di Better Auth si importa al momento della chiamata: auth.ts importa questo plugin.
  */
-export async function enforceSessionPolicy(session: EnforcedSession): Promise<SessionPolicyDecision> {
+export async function enforceSessionPolicy(
+  session: EnforcedSession,
+  writer?: SessionWriter,
+): Promise<SessionPolicyDecision> {
   const now = new Date();
   const decision = checkSessionPolicy(session, now);
   if (decision.outcome === 'ok' && !decision.touchActivity) return decision;
-  const { getAuth } = await import('./auth');
-  const { internalAdapter } = await getAuth().$context;
-  if (decision.outcome === 'expired') await internalAdapter.deleteSession(session.token);
-  else await internalAdapter.updateSession(session.token, { lastActivityAt: now });
+  let adapter = writer;
+  if (adapter === undefined) {
+    const { getAuth } = await import('./auth');
+    adapter = (await getAuth().$context).internalAdapter;
+  }
+  if (decision.outcome === 'expired') await adapter.deleteSession(session.token);
+  else await adapter.updateSession(session.token, { lastActivityAt: now });
   return decision;
 }
+
+/** Gli endpoint di login: con una sessione scaduta si prosegue come anonimi. */
+const LOGIN_ENDPOINTS = new Set([
+  '/sign-in/email',
+  '/passkey/generate-authenticate-options',
+  '/passkey/verify-authentication',
+  '/two-factor/verify-totp',
+  '/two-factor/verify-backup-code',
+  '/request-password-reset',
+  '/reset-password',
+  '/invites/accept',
+  '/admin-enrollment/start',
+]);
+
+/** Gli endpoint della registrazione della passkey, gli unici di una sessione enrollment. */
+const PASSKEY_REGISTRATION = new Set(['/passkey/generate-register-options', '/passkey/verify-registration']);
+
+/** Il cambio di fattori dell'endpoint (ACC-008), se c'è; verify-totp lo è solo con una sessione. */
+function factorChangeOf(path: string, hasSession: boolean): FactorChange | null {
+  if (PASSKEY_REGISTRATION.has(path)) return 'add-passkey';
+  if (path === '/two-factor/enable') return 'add-totp';
+  if (path === '/two-factor/verify-totp') return hasSession ? 'add-totp' : null;
+  if (path === '/passkey/delete-passkey') return 'remove-passkey';
+  if (path === '/two-factor/disable') return 'remove-totp';
+  if (path === '/two-factor/generate-backup-codes') return 'regenerate-backup-codes';
+  return null;
+}
+
+/**
+ * Il 404 di un endpoint non consentito su quell'host: lo stesso stato di una route inesistente, con il corpo JSON degli
+ * altri errori di Better Auth (una route sconosciuta a Better Auth risponde 404 con il corpo vuoto).
+ */
+const notFound = () => new APIError('NOT_FOUND', { code: 'NOT_FOUND', message: 'Not Found' });
+
+/** Un campo del corpo grezzo, se c'è (con qualunque valore). */
+function bodyHas(body: unknown, field: string): boolean {
+  return typeof body === 'object' && body !== null && Object.hasOwn(body, field);
+}
+
+interface CookieSpec {
+  name: string;
+  attributes: { path?: string; sameSite?: string; httpOnly?: boolean; secure?: boolean };
+}
+
+/** Una riga Set-Cookie che fa scadere il cookie, con gli stessi nome, percorso e attributi. */
+function expiredCookieLine({ name, attributes }: CookieSpec): string {
+  const sameSite = attributes.sameSite ?? 'lax';
+  return [
+    `${name}=`,
+    'Max-Age=0',
+    `Path=${attributes.path ?? '/'}`,
+    ...(attributes.httpOnly === false ? [] : ['HttpOnly']),
+    'Secure',
+    `SameSite=${sameSite.charAt(0).toUpperCase()}${sameSite.slice(1)}`,
+  ].join('; ');
+}
+
+interface AuthCookies {
+  sessionToken: CookieSpec;
+  sessionData: CookieSpec;
+}
+
+/** Gli header che fanno scadere il cookie di sessione e quello dei dati in cache (00 §4.6). */
+function expiredSessionHeaders(cookies: AuthCookies): Headers {
+  const headers = new Headers();
+  headers.append('set-cookie', expiredCookieLine(cookies.sessionToken));
+  headers.append('set-cookie', expiredCookieLine(cookies.sessionData));
+  return headers;
+}
+
+/**
+ * La sessione del cookie per l'hook prima degli endpoint, letta come fa getSessionFromCtx di Better Auth (senza la
+ * cache dei cookie e senza rinnovo), ma senza che un errore della lettura diventi «nessuna sessione» (03, riga di
+ * ACC-T03, nota (k) della quarta revisione). getSessionFromCtx restituisce null anche quando la lettura fallisce: con
+ * un cookie di sessione firmato e nessuna sessione, la riga si rilegge con l'adattatore interno. Se anche questa
+ * lettura fallisce, o se trova una sessione valida che la prima non ha restituito, la richiesta si ferma qui con 500:
+ * l'endpoint rileggerebbe la sessione dal cookie senza i controlli dell'hook.
+ */
+async function loadSession(ctx: GenericEndpointContext, cookies: AuthCookies) {
+  const loaded = await getSessionFromCtx(ctx, { disableRefresh: true, disableCookieCache: true });
+  if (loaded !== null) return loaded;
+  const token = await ctx.getSignedCookie(cookies.sessionToken.name, ctx.context.secret);
+  if (!token) return null;
+  const row = await ctx.context.internalAdapter.findSession(token);
+  if (row !== null && row.session.expiresAt.getTime() >= Date.now()) {
+    throw new APIError('INTERNAL_SERVER_ERROR', {
+      code: 'FAILED_TO_GET_SESSION',
+      message: 'Non è stato possibile leggere la sessione: riprova tra poco.',
+    });
+  }
+  return null;
+}
+
+/** Il messaggio d'errore per il log, senza l'indirizzo email dato, in qualunque maiuscolo (00 §4.2). */
+function withoutAddress(error: unknown, email: string): string {
+  const message = errorMessage(error);
+  if (email === '') return message;
+  return message.replace(new RegExp(email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '<indirizzo>');
+}
+
+export interface SessionPolicyOptions {
+  /** PUBLIC_BASE_DOMAIN: il dominio della piattaforma, oppure localhost; senza, si legge dall'ambiente. */
+  publicBaseDomain?: string;
+}
+
+/** Il plugin: campi aggiuntivi, hook del database, hook prima e dopo gli endpoint, endpoint factor-enroll/*. */
+export function sessionPolicy(options: SessionPolicyOptions = {}) {
+  const domain = () => (options.publicBaseDomain ?? process.env.PUBLIC_BASE_DOMAIN ?? 'localhost').toLowerCase();
+  const securityUrl = () => {
+    const hosts = loginHosts(domain());
+    return `${hosts.protocol}://${hosts.app}/sicurezza`;
+  };
+
+  /**
+   * Riga di registro ed email per un cambio di fattore riuscito, già avvenuto nell'endpoint (03, riga di ACC-T03, nota
+   * (i) della quarta revisione). Se la riga di registro non si scrive l'errore risale e la risposta è 500. Se l'email
+   * non si accoda (anche quando pg-boss non parte), la risposta resta quella dell'endpoint, l'email si perde e il log
+   * scrive l'azione e la causa senza l'indirizzo, come l'avviso del webhook di FON-T10 (nota (5)).
+   */
+  async function recordFactorChange(
+    user: { id: string; email: string },
+    action: string,
+    objectType: string,
+    objectId: string,
+    email:
+      { template: 'factor-added' | 'factor-removed'; method: FactorMethod } | { template: 'backup-codes-regenerated' },
+    meta: ReturnType<typeof requestMeta>,
+  ): Promise<void> {
+    await auditUser({ userId: user.id, action, objectType, objectId, ...meta });
+    const at = new Date().toISOString();
+    try {
+      const boss = await getAppBoss();
+      if (email.template === 'backup-codes-regenerated') {
+        await enqueueEmail(boss, {
+          to: user.email,
+          template: email.template,
+          data: { at, securityUrl: securityUrl() },
+        });
+      } else {
+        await enqueueEmail(boss, {
+          to: user.email,
+          template: email.template,
+          data: { method: email.method, at, securityUrl: securityUrl() },
+        });
+      }
+    } catch (error) {
+      console.error(
+        `Cambio di fattori registrato (${action}), ma l'email ${email.template} non è stata accodata ` +
+          `(${withoutAddress(error, user.email)}).`,
+      );
+    }
+  }
+
+  const beforeEndpoint = createAuthMiddleware(async (ctx) => {
+    const path = ctx.path;
+    const state = ctx.context as unknown as PolicyState;
+    const host = requestHeader(ctx, 'host')?.toLowerCase() ?? '';
+    const hostKind = authHostKind(host, domain());
+    if (hostKind === null) throw notFound();
+    const cookies = ctx.context.authCookies as unknown as AuthCookies;
+
+    // 1. originHost: una sessione nata su un altro host non vale, e il suo cookie sparisce. Un errore della lettura
+    // ferma la richiesta con 500 (loadSession).
+    const loaded = await loadSession(ctx, cookies);
+    const current = loaded?.session as PolicySessionRow | undefined;
+    if (current !== undefined && current.originHost?.toLowerCase() !== host) {
+      throw new APIError(
+        'UNAUTHORIZED',
+        { code: 'FOREIGN_HOST_SESSION', message: 'La sessione appartiene a un altro indirizzo.' },
+        expiredSessionHeaders(cookies),
+      );
+    }
+    const userId = loaded?.user.id;
+    // is_platform_admin serve all'elenco di admin e alle regole di ACC-008: si legge solo in quei casi.
+    const possibleChange = factorChangeOf(path, current !== undefined);
+    const admin =
+      userId !== undefined && (hostKind === 'admin' || possibleChange !== null) ? await isPlatformAdmin(userId) : false;
+
+    // 2. Elenco consentito per host.
+    if (!isEndpointAllowed({ host: hostKind, path, sessionKind: current?.kind ?? null, isPlatformAdmin: admin })) {
+      throw notFound();
+    }
+
+    // 3. Durata della sessione (ACC-007).
+    if (current !== undefined && loaded !== null) {
+      const decision = await enforceSessionPolicy(current, ctx.context.internalAdapter);
+      if (decision.outcome === 'expired') {
+        if (!LOGIN_ENDPOINTS.has(path)) {
+          throw new APIError(
+            'UNAUTHORIZED',
+            { code: 'SESSION_EXPIRED', message: 'La sessione è scaduta: entra di nuovo.' },
+            expiredSessionHeaders(cookies),
+          );
+        }
+        for (const cookie of [cookies.sessionToken, cookies.sessionData]) {
+          ctx.setCookie(cookie.name, '', { ...(cookie.attributes as Record<string, unknown>), maxAge: 0 });
+        }
+        ctx.context.session = null;
+      }
+    }
+    const session = ctx.context.session === null ? undefined : current;
+    // Il cambio di fattori con la sessione rimasta dopo il controllo della durata: verify-totp con una sessione appena
+    // revocata è un login.
+    const factorChange = factorChangeOf(path, session !== undefined);
+
+    // 4. Sessione enrollment: solo la registrazione della passkey.
+    if (session?.kind === 'enrollment' && !PASSKEY_REGISTRATION.has(path)) {
+      throw new APIError('FORBIDDEN', {
+        code: 'ENROLLMENT_SESSION',
+        message: 'Questa sessione serve solo a registrare la passkey.',
+      });
+    }
+
+    // 5. Campi rifiutati.
+    if (path.startsWith('/two-factor/') && bodyHas(ctx.body, 'trustDevice')) {
+      throw new APIError('BAD_REQUEST', {
+        code: 'TRUST_DEVICE_NOT_ALLOWED',
+        message: 'Il dispositivo fidato non si usa: il codice va inserito a ogni accesso.',
+      });
+    }
+    if (path === '/two-factor/verify-backup-code' && bodyHas(ctx.body, 'disableSession')) {
+      throw new APIError('BAD_REQUEST', {
+        code: 'DISABLE_SESSION_NOT_ALLOWED',
+        message: 'Il codice di recupero si usa solo per entrare.',
+      });
+    }
+    if (path === '/passkey/verify-registration' && bodyHas(ctx.body, 'createSession')) {
+      throw new APIError('BAD_REQUEST', {
+        code: 'CREATE_SESSION_NOT_ALLOWED',
+        message: 'La registrazione della passkey non apre una sessione nuova.',
+      });
+    }
+
+    // 6. Regole di ACC-008. Un cambio di fattori senza sessione si ferma qui, con il 401 che l'endpoint darebbe
+    // comunque: le regole non si saltano se la lettura della sessione nell'hook non è riuscita.
+    if (factorChange !== null && (session === undefined || loaded === null)) {
+      throw new APIError('UNAUTHORIZED', { code: 'UNAUTHORIZED', message: 'Serve una sessione: entra di nuovo.' });
+    }
+    if (factorChange !== null && session !== undefined && loaded !== null) {
+      const factors = await userFactors(loaded.user.id);
+      if (path === '/two-factor/disable') state.totpWasEnabled = factors.totpEnabled;
+      const decision = checkFactorChange({
+        change: factorChange,
+        session: {
+          kind: session.kind,
+          authenticatedAt: session.authenticatedAt,
+          fromInvite: session.fromInvite ?? null,
+          factorEnrollUntil: session.factorEnrollUntil ?? null,
+        },
+        factors,
+        isPlatformAdmin: admin,
+        now: new Date(),
+      });
+      if (!decision.allowed) {
+        throw new APIError('FORBIDDEN', { code: decision.code, message: FACTOR_MESSAGES[decision.code] });
+      }
+    }
+
+    // 7. Annotazioni per gli hook successivi.
+    if (path === '/passkey/verify-authentication') {
+      const fromUrl = ctx.request === undefined ? null : new URL(ctx.request.url).searchParams.get('rememberMe');
+      const fromQuery = (ctx.query as { rememberMe?: unknown } | undefined)?.rememberMe;
+      state.rememberMeFromQuery = (fromUrl ?? fromQuery) === '1';
+    }
+    if (path === '/two-factor/verify-totp' && session !== undefined && loaded !== null) {
+      state.totpActivation = true;
+      state.twoFactorWasUnverified = await hasUnverifiedTwoFactor(loaded.user.id);
+    }
+  });
+
+  const afterPasskeyLogin = createAuthMiddleware(async (ctx) => {
+    const created = ctx.context.newSession;
+    if (created === null || created === undefined || isAPIError(ctx.context.returned)) return;
+    const state = ctx.context as unknown as PolicyState;
+    const rememberMe = state.rememberMeFromQuery === true;
+    const credentialID = (ctx.body as { response?: { id?: unknown } } | undefined)?.response?.id;
+    const passkey = typeof credentialID === 'string' ? await findPasskey(credentialID, created.user.id) : null;
+    const session = { ...created.session, passkeyId: passkey?.id ?? null };
+    if (passkey !== null) {
+      await ctx.context.internalAdapter.updateSession(created.session.token, { passkeyId: passkey.id });
+    }
+    const withPasskey = { session, user: created.user };
+    await setSessionCookie(ctx, withPasskey, !rememberMe);
+    return ctx.json({ session, user: parseUserOutput(ctx.context.options, created.user) });
+  });
+
+  const afterFactorChange = createAuthMiddleware(async (ctx) => {
+    if (isAPIError(ctx.context.returned)) return;
+    const path = ctx.path;
+    const state = ctx.context as unknown as PolicyState;
+    const current = ctx.context.session;
+    if (current === null || current === undefined) return;
+    const user = { id: current.user.id, email: current.user.email };
+    const meta = requestMeta(ctx);
+    if (path === '/passkey/verify-registration') {
+      const returned = ctx.context.returned as { id?: unknown } | undefined;
+      const passkeyId = typeof returned?.id === 'string' ? returned.id : null;
+      if (passkeyId === null) return;
+      const row = current.session as PolicySessionRow;
+      if (row.kind === 'enrollment') {
+        await ctx.context.internalAdapter.deleteSession(row.token);
+      } else {
+        await ctx.context.internalAdapter.updateSession(row.token, { kind: 'passkey', authenticatedAt: new Date() });
+      }
+      await deleteUnverifiedTwoFactor(user.id);
+      await recordFactorChange(
+        user,
+        'passkey_added',
+        'passkey',
+        passkeyId,
+        { template: 'factor-added', method: 'passkey' },
+        meta,
+      );
+      return;
+    }
+    if (path === '/two-factor/verify-totp') {
+      if (state.totpActivation !== true || state.twoFactorWasUnverified !== true) return;
+      await recordFactorChange(
+        user,
+        'two_factor_enabled',
+        'user',
+        user.id,
+        { template: 'factor-added', method: 'totp' },
+        meta,
+      );
+      return;
+    }
+    if (path === '/passkey/delete-passkey') {
+      const id = (ctx.body as { id?: unknown } | undefined)?.id;
+      if (typeof id !== 'string') return;
+      await recordFactorChange(
+        user,
+        'passkey_removed',
+        'passkey',
+        id,
+        { template: 'factor-removed', method: 'passkey' },
+        meta,
+      );
+      return;
+    }
+    if (path === '/two-factor/disable') {
+      if (state.totpWasEnabled !== true) return;
+      await recordFactorChange(
+        user,
+        'two_factor_disabled',
+        'user',
+        user.id,
+        { template: 'factor-removed', method: 'totp' },
+        meta,
+      );
+      return;
+    }
+    if (path === '/two-factor/generate-backup-codes') {
+      await recordFactorChange(
+        user,
+        'backup_codes_regenerated',
+        'user',
+        user.id,
+        { template: 'backup-codes-regenerated' },
+        meta,
+      );
+    }
+  });
+
+  return {
+    id: 'session-policy',
+    schema: { session: { fields: SESSION_FIELDS } },
+    init() {
+      return {
+        options: {
+          databaseHooks: {
+            session: {
+              create: { before: beforeSessionCreate, after: afterSessionCreate },
+              delete: { after: afterSessionDelete },
+            },
+          },
+        },
+      };
+    },
+    endpoints: factorEnrollEndpoints(options.publicBaseDomain ?? process.env.PUBLIC_BASE_DOMAIN ?? 'localhost'),
+    hooks: {
+      before: [{ matcher: () => true, handler: beforeEndpoint }],
+      after: [
+        { matcher: (ctx) => ctx.path === '/passkey/verify-authentication', handler: afterPasskeyLogin },
+        {
+          matcher: (ctx) =>
+            [
+              '/passkey/verify-registration',
+              '/two-factor/verify-totp',
+              '/passkey/delete-passkey',
+              '/two-factor/disable',
+              '/two-factor/generate-backup-codes',
+            ].includes(ctx.path ?? ''),
+          handler: afterFactorChange,
+        },
+      ],
+    },
+  } satisfies BetterAuthPlugin;
+}
+
+const FACTOR_MESSAGES = {
+  RECENT_STRONG_AUTH_REQUIRED:
+    "Per cambiare i metodi di accesso serve un accesso con la passkey o con l'app di autenticazione di meno di 5 minuti.",
+  FACTOR_ENROLL_CONFIRMATION_REQUIRED:
+    'Per attivare il primo metodo di accesso conferma il link che ti mandiamo per email.',
+  LAST_FACTOR: "Questo è l'ultimo metodo di accesso: aggiungine prima un altro.",
+} as const;

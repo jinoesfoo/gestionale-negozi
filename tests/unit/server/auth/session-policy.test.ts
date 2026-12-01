@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { beforeSessionCreate, checkSessionPolicy } from '@/server/auth/session-policy';
+import { beforeSessionCreate, checkSessionPolicy, sessionPolicy } from '@/server/auth/session-policy';
 
 // Plugin sessionPolicy (03 §Plugin `sessionPolicy`, ACC-007; ACC-T01). checkSessionPolicy(session, now) è una funzione
 // pura: la durata delle sessioni dipende dal tipo, con `now` passato dal test e senza guardare la scadenza registrata da
@@ -7,7 +7,8 @@ import { beforeSessionCreate, checkSessionPolicy } from '@/server/auth/session-p
 // endpoint lancia (nessuna sessione della fase 0 nasce fuori da un endpoint; fuori da un endpoint il contesto vale
 // undefined, non null), su /sign-in/email scrive kind, originHost (dall'header Host), rememberMe (da expiresAt: più di
 // metà di session.expiresIn), authenticatedAt, fromInvite e factorEnrollUntil senza copiare nulla dalla sessione del
-// contesto, e in ACC-T01 rifiuta ogni altro percorso (gli altri li aggiungono ACC-T03, ACC-T06 e ADM-T01).
+// contesto; ACC-T03 aggiunge gli altri login e le rotazioni (in fondo al file), e l'hook rifiuta ancora i percorsi di
+// ACC-T06 e ADM-T01.
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -268,12 +269,242 @@ describe('hook session.create.before', () => {
     expect((data.authenticatedAt as Date).getFullYear()).toBeGreaterThan(2000);
   });
 
-  it.each(['/two-factor/verify-totp', '/passkey/verify-authentication', '/change-password', '/invites/accept'])(
-    "ACC-003: in ACC-T01 l'hook rifiuta la creazione di una sessione su %s (i percorsi oltre il login con password arrivano nei compiti successivi)",
+  it.each([
+    '/invites/accept',
+    '/admin-enrollment/start',
+    '/passkey/verify-registration',
+    '/sign-up/email',
+    '/update-user',
+  ])(
+    "ACC-003: l'hook rifiuta la creazione di una sessione su %s (invites/accept arriva con ACC-T06, admin-enrollment/start con ADM-T01; /passkey/verify-registration non crea sessioni)",
     async (path) => {
       await expect(
         beforeSessionCreate(pendingSession(30 * DAY), endpointContext(path, 'app.localhost:3000')),
       ).rejects.toThrow();
     },
   );
+});
+
+// ACC-T03: gli altri percorsi di login e le rotazioni (03 §Plugin `sessionPolicy`, prima regola; note del piano di
+// ACC-T03, (1)). Su un login (/passkey/verify-authentication, /two-factor/verify-totp e /two-factor/verify-backup-code
+// senza una sessione dello stesso utente nel contesto) l'hook non copia nulla: `kind` dal percorso, authenticatedAt
+// adesso, passkeyId nullo (lo scrive l'hook dopo /passkey/verify-authentication). `rememberMe`: per la passkey dalla
+// query string, letta dall'hook prima dell'endpoint e salvata in ctx.context.rememberMeFromQuery; per password e TOTP
+// dalla scadenza. Su una rotazione riconosciuta dal percorso (/two-factor/verify-totp con una sessione,
+// /two-factor/enable, /two-factor/disable, /change-password) e solo con una sessione precedente dello stesso utente,
+// copia `kind`, authenticatedAt e rememberMe, tranne la promozione di verify-totp da `password` (password_totp e
+// authenticatedAt adesso); su /change-password copia anche passkeyId. fromInvite e factorEnrollUntil tornano sempre
+// nulli. Le rotazioni senza una sessione precedente dello stesso utente sono rifiutate: su questi percorsi Better Auth
+// richiede sempre una sessione.
+
+/** Una sessione precedente nel contesto, come { session, user }. */
+function previousSession(fields: Record<string, unknown>, userId = USER_ID) {
+  return { session: { id: 'sessione-precedente', userId, token: 'token-precedente', ...fields }, user: { id: userId } };
+}
+
+/** Il contesto dell'endpoint con campi in più su ctx.context. */
+function endpointContextWith(path: string, current: unknown, extra: Record<string, unknown>): HookContext {
+  return {
+    path,
+    headers: new Headers({ host: 'app.localhost:3000' }),
+    body: {},
+    context: { session: current, ...extra },
+  } as unknown as HookContext;
+}
+
+const expectNow = (value: unknown, before: number) => {
+  expect(value).toBeInstanceOf(Date);
+  expect((value as Date).getTime()).toBeGreaterThanOrEqual(before);
+  expect((value as Date).getTime()).toBeLessThanOrEqual(Date.now());
+};
+
+describe('hook session.create.before sui login di ACC-T03', () => {
+  it('ACC-003: su /passkey/verify-authentication scrive kind passkey, authenticatedAt adesso e passkeyId, fromInvite e factorEnrollUntil nulli', async () => {
+    const before = Date.now();
+    const pending = pendingSession(30 * DAY, { passkeyId: 'passkey-inventata', fromInvite: true });
+    const data = await hookData(pending, endpointContextWith('/passkey/verify-authentication', null, {}));
+    expect(data).toMatchObject({
+      kind: 'passkey',
+      originHost: 'app.localhost:3000',
+      passkeyId: null,
+      fromInvite: null,
+      factorEnrollUntil: null,
+    });
+    expectNow(data.authenticatedAt, before);
+  });
+
+  it('ACC-007: su /passkey/verify-authentication rememberMe viene da ctx.context.rememberMeFromQuery e non dalla scadenza', async () => {
+    const path = '/passkey/verify-authentication';
+    const remembered = await hookData(
+      pendingSession(DAY),
+      endpointContextWith(path, null, { rememberMeFromQuery: true }),
+    );
+    expect(remembered).toMatchObject({ kind: 'passkey', rememberMe: true });
+    const notRemembered = await hookData(
+      pendingSession(30 * DAY),
+      endpointContextWith(path, null, { rememberMeFromQuery: false }),
+    );
+    expect(notRemembered).toMatchObject({ kind: 'passkey', rememberMe: false });
+    const missing = await hookData(pendingSession(30 * DAY), endpointContextWith(path, null, {}));
+    expect(missing).toMatchObject({ kind: 'passkey', rememberMe: false });
+  });
+
+  it('ACC-003: un login con passkey da un browser con la sessione password_totp dello stesso utente non copia nulla', async () => {
+    const before = Date.now();
+    const current = previousSession({
+      kind: 'password_totp',
+      authenticatedAt: new Date(Date.now() - 3 * DAY),
+      rememberMe: true,
+      passkeyId: 'passkey-vecchia',
+    });
+    const data = await hookData(
+      pendingSession(30 * DAY),
+      endpointContextWith('/passkey/verify-authentication', current, { rememberMeFromQuery: false }),
+    );
+    expect(data).toMatchObject({ kind: 'passkey', rememberMe: false, passkeyId: null });
+    expectNow(data.authenticatedAt, before);
+  });
+
+  it.each(['/two-factor/verify-totp', '/two-factor/verify-backup-code'])(
+    'ACC-003 ACC-007: su %s senza sessione nel contesto (login con TOTP o codice di recupero) scrive kind password_totp, authenticatedAt adesso e rememberMe dalla scadenza',
+    async (path) => {
+      const before = Date.now();
+      const remembered = await hookData(pendingSession(30 * DAY), endpointContextWith(path, null, {}));
+      expect(remembered).toMatchObject({
+        kind: 'password_totp',
+        rememberMe: true,
+        passkeyId: null,
+        fromInvite: null,
+        factorEnrollUntil: null,
+      });
+      expectNow(remembered.authenticatedAt, before);
+      const notRemembered = await hookData(pendingSession(DAY), endpointContextWith(path, null, {}));
+      expect(notRemembered).toMatchObject({ kind: 'password_totp', rememberMe: false });
+    },
+  );
+
+  it("ACC-003: su /two-factor/verify-totp con la sessione di un altro utente nel contesto è un login: password_totp, authenticatedAt adesso, nessun campo dell'altra sessione", async () => {
+    const before = Date.now();
+    const other = previousSession(
+      { kind: 'passkey', authenticatedAt: new Date(Date.now() - 3 * DAY), rememberMe: true, passkeyId: 'pk-altro' },
+      'un-altro-utente',
+    );
+    const data = await hookData(pendingSession(DAY), endpointContextWith('/two-factor/verify-totp', other, {}));
+    expect(data).toMatchObject({ kind: 'password_totp', rememberMe: false, passkeyId: null, fromInvite: null });
+    expectNow(data.authenticatedAt, before);
+  });
+});
+
+describe('hook session.create.before sulle rotazioni di ACC-T03', () => {
+  it('ACC-003: /two-factor/verify-totp da una sessione password dello stesso utente promuove sul posto: kind password_totp, authenticatedAt adesso, rememberMe copiato', async () => {
+    const before = Date.now();
+    const current = previousSession({
+      kind: 'password',
+      authenticatedAt: new Date(Date.now() - 2 * 60 * 1000),
+      rememberMe: false,
+      fromInvite: true,
+    });
+    // Nella rotazione Better Auth passa la sessione vecchia: la sessione in creazione ne contiene già i campi.
+    const pending = pendingSession(30 * DAY, { kind: 'password', rememberMe: false, fromInvite: true });
+    const data = await hookData(pending, endpointContextWith('/two-factor/verify-totp', current, {}));
+    expect(data).toMatchObject({
+      kind: 'password_totp',
+      rememberMe: false,
+      originHost: 'app.localhost:3000',
+      fromInvite: null,
+      factorEnrollUntil: null,
+    });
+    expectNow(data.authenticatedAt, before);
+  });
+
+  it('ACC-003: /two-factor/verify-totp da una sessione passkey dello stesso utente: kind resta passkey, authenticatedAt e rememberMe copiati, passkeyId conservato', async () => {
+    const authenticatedAt = new Date(Date.now() - 3 * 60 * 1000);
+    const current = previousSession({ kind: 'passkey', authenticatedAt, rememberMe: true, passkeyId: 'pk-1' });
+    const pending = pendingSession(30 * DAY, { kind: 'passkey', authenticatedAt, rememberMe: true, passkeyId: 'pk-1' });
+    const data = await hookData(pending, endpointContextWith('/two-factor/verify-totp', current, {}));
+    expect(data).toMatchObject({ kind: 'passkey', rememberMe: true, passkeyId: 'pk-1', fromInvite: null });
+    expect((data.authenticatedAt as Date).getTime()).toBe(authenticatedAt.getTime());
+  });
+
+  it.each(['/two-factor/enable', '/two-factor/disable'])(
+    'ACC-003: %s con una sessione dello stesso utente copia kind, authenticatedAt e rememberMe, e azzera fromInvite e factorEnrollUntil',
+    async (path) => {
+      const authenticatedAt = new Date(Date.now() - 4 * 60 * 1000);
+      const current = previousSession({
+        kind: 'password_totp',
+        authenticatedAt,
+        rememberMe: false,
+        fromInvite: true,
+        factorEnrollUntil: new Date(Date.now() + 60 * 1000),
+      });
+      const pending = pendingSession(30 * DAY, {
+        kind: 'password_totp',
+        authenticatedAt,
+        rememberMe: false,
+        fromInvite: true,
+        factorEnrollUntil: new Date(Date.now() + 60 * 1000),
+      });
+      const data = await hookData(pending, endpointContextWith(path, current, {}));
+      expect(data).toMatchObject({
+        kind: 'password_totp',
+        rememberMe: false,
+        fromInvite: null,
+        factorEnrollUntil: null,
+      });
+      expect((data.authenticatedAt as Date).getTime()).toBe(authenticatedAt.getTime());
+    },
+  );
+
+  it('ACC-003: /change-password crea la sessione senza la vecchia, e l’hook copia dal contesto kind, authenticatedAt, rememberMe e passkeyId', async () => {
+    const authenticatedAt = new Date(Date.now() - 60 * 1000);
+    const current = previousSession({ kind: 'passkey', authenticatedAt, rememberMe: true, passkeyId: 'pk-9' });
+    // Better Auth crea la sessione nuova con la scadenza piena e senza i campi della vecchia.
+    const data = await hookData(pendingSession(30 * DAY), endpointContextWith('/change-password', current, {}));
+    expect(data).toMatchObject({
+      kind: 'passkey',
+      rememberMe: true,
+      passkeyId: 'pk-9',
+      fromInvite: null,
+      factorEnrollUntil: null,
+    });
+    expect((data.authenticatedAt as Date).getTime()).toBe(authenticatedAt.getTime());
+  });
+
+  it('ACC-007: /change-password copia rememberMe falso anche se la scadenza della sessione nuova è di 30 giorni', async () => {
+    const current = previousSession({ kind: 'password', authenticatedAt: new Date(), rememberMe: false });
+    const data = await hookData(pendingSession(30 * DAY), endpointContextWith('/change-password', current, {}));
+    expect(data).toMatchObject({ kind: 'password', rememberMe: false, passkeyId: null });
+  });
+
+  it.each(['/two-factor/enable', '/two-factor/disable', '/change-password'])(
+    'ACC-003: %s senza una sessione dello stesso utente nel contesto è rifiutato (nessun kind dal percorso)',
+    async (path) => {
+      await expect(
+        beforeSessionCreate(pendingSession(30 * DAY), endpointContextWith(path, null, {})),
+      ).rejects.toThrow();
+      const other = previousSession({ kind: 'passkey', authenticatedAt: new Date(), rememberMe: true }, 'altro');
+      await expect(
+        beforeSessionCreate(pendingSession(30 * DAY), endpointContextWith(path, other, {})),
+      ).rejects.toThrow();
+    },
+  );
+});
+
+describe('campi aggiuntivi della sessione', () => {
+  it('ACC-003 ACC-008: ogni campo aggiuntivo della sessione è dichiarato con input: false', () => {
+    const fields = sessionPolicy().schema.session.fields as Record<string, { input?: boolean }>;
+    expect(Object.keys(fields).sort()).toEqual(
+      [
+        'authenticatedAt',
+        'factorEnrollUntil',
+        'fromInvite',
+        'kind',
+        'lastActivityAt',
+        'originHost',
+        'passkeyId',
+        'rememberMe',
+      ].sort(),
+    );
+    for (const [name, field] of Object.entries(fields)) expect(field.input, name).toBe(false);
+  });
 });

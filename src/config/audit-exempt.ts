@@ -17,6 +17,20 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
     write: 'session.lastActivityAt (enforceSessionPolicy, src/server/auth/session-policy.ts)',
     reason: "Data tecnica dell'ultima attività della sessione, aggiornata al massimo una volta al minuto (ACC-007).",
   },
+  // ACC-T03 (03 §Plugin `sessionPolicy`, hook dopo /passkey/verify-authentication).
+  {
+    write: 'session.passkeyId (hook dopo /passkey/verify-authentication, src/server/auth/session-policy.ts)',
+    reason:
+      'Annota sulla sessione appena creata la passkey usata per il login; la creazione è già registrata con ' +
+      'session_created.',
+  },
+  // ACC-T03 (03 §Plugin `sessionPolicy`, «Link di conferma per il primo fattore»).
+  {
+    write: 'verification, righe factor-enroll: (factor-enroll/request, src/server/auth/factor-enroll.ts)',
+    reason:
+      'Il link di conferma del primo fattore è solo una richiesta: la riga di registro la scrive la conferma ' +
+      '(factor_enroll_confirmed).',
+  },
   // ACC-T01 (03 §Better Auth: rateLimit con storage 'database'; le regole arrivano con ACC-T04).
   {
     write: 'rateLimit (limitatore di Better Auth)',

@@ -138,6 +138,12 @@ describe('nomi fisici delle tabelle di Better Auth', () => {
       ['verification', 'identifier'],
       ['verification', 'value'],
       ['verification', 'expiresAt'],
+      // ACC-T03 (03, riga di ACC-T01): la colonna del plugin twoFactor su user e le colonne di verification citate
+      // dalle query di src/server/db/auth-counters.ts (fattori dell'utente e link di conferma del primo fattore).
+      ['user', 'twoFactorEnabled'],
+      ['verification', 'id'],
+      ['verification', 'createdAt'],
+      ['verification', 'updatedAt'],
     ];
     expect(expected.filter(([table, column]) => !has(table, column))).toEqual([]);
     const snake = columns.filter((row) => /_/.test(row.column)).map((row) => `${row.table}.${row.column}`);
@@ -317,5 +323,113 @@ describe('amministratori della piattaforma', () => {
     const logins = await owner().query('SELECT 1 FROM public.known_logins WHERE user_id = $1', [user.id]);
     expect(admins.rowCount).toBe(0);
     expect(logins.rowCount).toBe(0);
+  });
+});
+
+// ACC-T03: le tabelle dei plugin twoFactor e passkey (03 §Better Auth e §Tabelle; note del piano di ACC-T03, (2)). Nomi
+// fisici di Better Auth in camelCase, nessuna colonna shop_id; in twoFactor la colonna del progetto pending_since
+// (timestamptz NOT NULL DEFAULT now()), riportata ad adesso dal trigger two_factor_pending_since a ogni inserimento e
+// a ogni cambio del segreto, non quando cambia un'altra colonna; credentialID di passkey unico; le righe seguono la
+// cancellazione dell'utente (ON DELETE CASCADE).
+describe('tabelle twoFactor e passkey', () => {
+  async function insertTwoFactor(userId: string, pendingSince = "now() - interval '1 hour'"): Promise<string> {
+    const id = randomUUID();
+    await owner().query(
+      `INSERT INTO public."twoFactor" ("id", "secret", "backupCodes", "userId", "verified", "pending_since")
+       VALUES ($1, 'segreto-cifrato', 'codici-cifrati', $2, false, ${pendingSince})`,
+      [id, userId],
+    );
+    return id;
+  }
+
+  async function pendingSinceAgeSeconds(id: string): Promise<number> {
+    const result = await owner().query<{ age: number }>(
+      `SELECT extract(epoch FROM now() - "pending_since")::float AS age FROM public."twoFactor" WHERE "id" = $1`,
+      [id],
+    );
+    return result.rows[0]!.age;
+  }
+
+  async function insertPasskeyRow(userId: string, credentialID: string): Promise<void> {
+    await owner().query(
+      `INSERT INTO public."passkey" ("id", "name", "publicKey", "userId", "credentialID", "counter", "deviceType",
+                                     "backedUp", "transports", "createdAt")
+       VALUES ($1, 'prova', 'chiave', $2, $3, 0, 'singleDevice', false, 'internal', now())`,
+      [randomUUID(), userId, credentialID],
+    );
+  }
+
+  it('ACC-008: le tabelle twoFactor e passkey esistono con quei nomi esatti, two_factor no, e nessuna ha shop_id', async () => {
+    expect(await existingTables(['twoFactor', 'passkey', 'two_factor', 'passkeys'])).toEqual(['passkey', 'twoFactor']);
+    const columns = await columnsOf(['twoFactor', 'passkey']);
+    expect(columns.filter((row) => row.column === 'shop_id')).toEqual([]);
+  });
+
+  it('ACC-008: le colonne di Better Auth sono in camelCase; l’unica snake_case è pending_since, timestamptz NOT NULL con predefinito now()', async () => {
+    const columns = await columnsOf(['twoFactor', 'passkey']);
+    const names = (table: string) => columns.filter((row) => row.table === table).map((row) => row.column);
+    expect(names('twoFactor')).toEqual(expect.arrayContaining(['id', 'secret', 'backupCodes', 'userId', 'verified']));
+    expect(names('passkey')).toEqual(
+      expect.arrayContaining(['id', 'name', 'publicKey', 'userId', 'credentialID', 'counter', 'createdAt']),
+    );
+    const snake = columns.filter((row) => /_/.test(row.column)).map((row) => `${row.table}.${row.column}`);
+    expect(snake).toEqual(['twoFactor.pending_since']);
+    const pending = await owner().query<{ type: string; nullable: string; fallback: string | null }>(
+      `SELECT data_type::text AS type, is_nullable::text AS nullable, column_default::text AS fallback
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'twoFactor' AND column_name = 'pending_since'`,
+    );
+    expect(pending.rows[0]).toMatchObject({ type: 'timestamp with time zone', nullable: 'NO' });
+    expect(pending.rows[0]!.fallback).toMatch(/now\(\)/);
+  });
+
+  it('ACC-008: il trigger two_factor_pending_since riporta pending_since ad adesso all’inserimento e al cambio del segreto, non al cambio di un’altra colonna', async () => {
+    const user = await newUser('pending-trigger');
+    const id = await insertTwoFactor(user.id);
+    expect(await pendingSinceAgeSeconds(id), 'all’inserimento, anche con un valore dato').toBeLessThan(5);
+
+    await owner().query(
+      `UPDATE public."twoFactor" SET "pending_since" = now() - interval '20 minutes' WHERE "id" = $1`,
+      [id],
+    );
+    await owner().query(`UPDATE public."twoFactor" SET "verified" = true WHERE "id" = $1`, [id]);
+    expect(await pendingSinceAgeSeconds(id), 'un’altra colonna non lo tocca').toBeGreaterThan(19 * 60);
+
+    await owner().query(`UPDATE public."twoFactor" SET "secret" = 'segreto-nuovo' WHERE "id" = $1`, [id]);
+    expect(await pendingSinceAgeSeconds(id), 'al cambio del segreto').toBeLessThan(5);
+  });
+
+  it('ACC-008: passkey.credentialID è unico: un secondo inserimento con lo stesso valore è rifiutato, anche per un altro utente', async () => {
+    const first = await newUser('credenziale-a');
+    const second = await newUser('credenziale-b');
+    const credentialID = `credenziale-${randomUUID()}`;
+    await insertPasskeyRow(first.id, credentialID);
+    await expect(insertPasskeyRow(second.id, credentialID)).rejects.toMatchObject({ code: '23505' });
+    await expect(insertPasskeyRow(first.id, credentialID)).rejects.toMatchObject({ code: '23505' });
+  });
+
+  it('ACC-T03: cancellare un utente cancella le sue righe di twoFactor e passkey (ON DELETE CASCADE)', async () => {
+    const user = await newUser('cancellato-fattori');
+    await insertTwoFactor(user.id);
+    await insertPasskeyRow(user.id, `credenziale-${randomUUID()}`);
+    await owner().query('DELETE FROM public."session" WHERE "userId" = $1', [user.id]);
+    await owner().query('DELETE FROM public."account" WHERE "userId" = $1', [user.id]);
+    await owner().query('DELETE FROM public."user" WHERE "id" = $1', [user.id]);
+    const twoFactor = await owner().query('SELECT 1 FROM public."twoFactor" WHERE "userId" = $1', [user.id]);
+    const passkey = await owner().query('SELECT 1 FROM public."passkey" WHERE "userId" = $1', [user.id]);
+    expect(twoFactor.rowCount).toBe(0);
+    expect(passkey.rowCount).toBe(0);
+  });
+
+  it('NEG-012: app_user legge e scrive twoFactor e passkey; app_worker non ha nessun permesso', async () => {
+    const user = await newUser('permessi-fattori');
+    await insertTwoFactor(user.id);
+    const read = await rolePool('app').query('SELECT "id" FROM public."twoFactor" WHERE "userId" = $1', [user.id]);
+    expect(read.rowCount).toBe(1);
+    for (const table of ['twoFactor', 'passkey']) {
+      await expect(rolePool('worker').query(`SELECT 1 FROM public."${table}" LIMIT 1`), table).rejects.toMatchObject({
+        code: '42501',
+      });
+    }
   });
 });

@@ -172,6 +172,26 @@ describe('permessi dei ruoli di runtime', () => {
     expect(grants.filter((grant) => grant.startsWith('platform_admins '))).toEqual([]);
   });
 
+  it('NEG-012: la lettura del catalogo vede le tabelle twoFactor e passkey di ACC-T03, ognuna con la sua voce: app_user le legge e le scrive, app_worker niente (controllo positivo)', async () => {
+    const factorTables = ['twoFactor', 'passkey'];
+    expect(await tablesOf(owner(), 'public')).toEqual(expect.arrayContaining(factorTables));
+    for (const table of factorTables) expect(TABLE_PRIVILEGES, table).toHaveProperty(table);
+    const grants = (await effectiveTableGrants(owner(), 'public')).map(grantKey);
+    for (const table of factorTables) {
+      for (const privilege of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) {
+        expect(grants, `${table} app_user ${privilege}`).toContain(`${table} app_user ${privilege}`);
+      }
+      expect(
+        grants.filter((grant) => grant.startsWith(`${table} app_worker`)),
+        table,
+      ).toEqual([]);
+      expect(
+        grants.filter((grant) => grant.startsWith(`${table} app_jobs`)),
+        table,
+      ).toEqual([]);
+    }
+  });
+
   it('NEG-012: il controllo segnala un permesso in più, un permesso mancante, una tabella senza voce, un permesso in più sullo schema e i permessi concedibili', async () => {
     const client = await owner().connect();
     try {
