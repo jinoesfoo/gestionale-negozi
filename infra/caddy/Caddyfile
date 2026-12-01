@@ -1,3 +1,4 @@
+# prova-caddy (FON-T08, righe C6 e R4): una riga di commento in più, perché l'avvio a mano costruisca Caddy dal ramo.
 # Caddyfile dell'immagine Caddy (06 §Caddy, DOM-T02). È copiato nell'immagine: ogni modifica di questo file è una
 # revisione nuova dell'immagine (infra/versions.env). I valori arrivano da /srv/app/env/caddy.env: BASE_DOMAIN e
 # ACME_EMAIL si sostituiscono quando Caddy legge il file; il token di Cloudflare lo legge il modulo DNS quando Caddy
