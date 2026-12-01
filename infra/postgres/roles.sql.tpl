@@ -10,7 +10,7 @@ GRANT CREATE ON DATABASE app TO app_owner;              -- schema "drizzle" dell
 GRANT CREATE ON DATABASE app TO app_jobs;               -- pg-boss crea da sé lo schema "pgboss"
 -- search_path fisso per ogni ruolo: impedisce che uno schema creato con il nome di un ruolo
 -- (il percorso predefinito è "$user", public) faccia trovare oggetti "esca" al posto di quelli veri (CVE-2018-1058)
-ALTER ROLE app_owner  SET search_path = public;
+ALTER ROLE app_owner SET search_path = public, pg_temp;
 ALTER ROLE app_user   SET search_path = public;
 ALTER ROLE app_worker SET search_path = public;
 ALTER ROLE app_jobs   SET search_path = pgboss;
