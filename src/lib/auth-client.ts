@@ -1,10 +1,20 @@
 // Il client di Better Auth delle pagine di app (03 §Better Auth; ACC-T03): stessa origine della pagina (/api/auth),
 // con i client dei plugin twoFactor e passkey. Si usa solo nei componenti client.
+// Con catchAllError (03, riga di ACC-T03, nota (m) della quinta revisione) una chiamata che non arriva al server non
+// lancia più un'eccezione, che le pagine non intercettano: restituisce un errore con stato 500 e senza codice, e la
+// pagina mostra il messaggio del servizio. Vale per tutto il client, $fetch dei plugin compreso; con un errore di rete
+// gli atomi useAuthQuery dei plugin restano in caricamento senza errore (ACC-T03 non li usa; nota nella riga di
+// ACC-T04). L'opzione sta solo nel tipo CreateFetchOption, non in quello delle fetchOptions: da qui la costante.
 import { passkeyClient } from '@better-auth/passkey/client';
-import { createAuthClient } from 'better-auth/client';
+import { createAuthClient, type CreateFetchOption } from 'better-auth/client';
 import { twoFactorClient } from 'better-auth/client/plugins';
 
-export const authClient = createAuthClient({ plugins: [twoFactorClient(), passkeyClient()] });
+const FETCH_OPTIONS: CreateFetchOption = { catchAllError: true };
+
+export const authClient = createAuthClient({
+  fetchOptions: FETCH_OPTIONS,
+  plugins: [twoFactorClient(), passkeyClient()],
+});
 
 /**
  * I messaggi in italiano per i codici d'errore di Better Auth, dei suoi plugin e di SimpleWebAuthn nel browser (00 §7):
@@ -29,7 +39,21 @@ const MESSAGES: Readonly<Record<string, string>> = {
   AUTHENTICATION_FAILED: 'Accesso con la passkey non riuscito: il dispositivo deve chiedere impronta, volto o PIN.',
   PASSKEY_NOT_FOUND: 'Passkey non riconosciuta: entra con email e password.',
   CHALLENGE_NOT_FOUND: 'Il tempo per completare la passkey è scaduto: riprova.',
+  // Il 500 della sessione che il server non riesce a leggere (nota (k)): con il messaggio inglese di Better Auth o con
+  // quello del progetto, il testo è questo.
+  FAILED_TO_GET_SESSION: 'Non è stato possibile leggere la sessione: riprova tra poco.',
+  // L'errore che il client della passkey scrive da sé, con stato 500, quando il browser non registra la passkey
+  // (WebAuthn assente, registrazione non completata); mai una risposta del server.
+  UNKNOWN_ERROR:
+    "Questo browser non è riuscito a registrare la passkey: aggiornalo o prova con un altro browser, oppure usa un'app di autenticazione.",
 };
+
+/** Il messaggio di un guasto del servizio: stato da 500 in su, 502–504 del proxy o chiamata che non arriva al server. */
+const SERVICE_DOWN = 'Il servizio non risponde: controlla la connessione e riprova tra poco.';
+const TOO_MANY_ATTEMPTS = 'Troppi tentativi: riprova fra qualche minuto.';
+
+/** I codici che con uno stato da 500 in su mostrano il loro testo invece del messaggio del servizio. */
+const SERVER_ERROR_CODES: ReadonlySet<string> = new Set(['FAILED_TO_GET_SESSION', 'UNKNOWN_ERROR']);
 
 /**
  * I codici degli errori del progetto (session-policy.ts, factor-enroll.ts, pwned-check.ts): il loro messaggio è già in
@@ -52,13 +76,32 @@ const PROJECT_CODES = new Set([
   'PASSWORD_COMPROMISED',
 ]);
 
-/** Il messaggio da mostrare per un errore del client: in italiano, con il testo di riserva per i codici sconosciuti. */
-export function errorMessage(error: { message?: string; code?: string } | null | undefined, fallback: string): string {
-  const code = error?.code;
-  if (code === undefined) return fallback;
+/** Il testo di un codice noto: un codice di Better Auth, dei plugin o del browser, o un codice del progetto. */
+function knownCodeMessage(code: string | undefined, message: string | undefined): string | undefined {
+  if (code === undefined) return undefined;
   const known = MESSAGES[code];
   if (known !== undefined) return known;
-  const message = error?.message?.trim();
-  if (PROJECT_CODES.has(code) && message !== undefined && message !== '') return message;
+  const text = message?.trim();
+  return PROJECT_CODES.has(code) && text !== undefined && text !== '' ? text : undefined;
+}
+
+/**
+ * Il messaggio da mostrare per un errore del client, in italiano (03, riga di ACC-T03, nota (m) della quinta revisione,
+ * che aggiorna la (d)), in quest'ordine: con uno stato da 500 in su il messaggio del servizio, anche se il codice è
+ * noto, tranne FAILED_TO_GET_SESSION e UNKNOWN_ERROR; poi il testo di un codice noto; poi, con 429, i troppi tentativi;
+ * altrimenti il testo di riserva della pagina. Il client di Better Auth mette lo stato in ogni errore.
+ */
+export function errorMessage(
+  error: { message?: string; code?: string; status?: number } | null | undefined,
+  fallback: string,
+): string {
+  const code = error?.code;
+  const status = error?.status;
+  if (status !== undefined && status >= 500 && (code === undefined || !SERVER_ERROR_CODES.has(code))) {
+    return SERVICE_DOWN;
+  }
+  const known = knownCodeMessage(code, error?.message);
+  if (known !== undefined) return known;
+  if (status === 429) return TOO_MANY_ATTEMPTS;
   return fallback;
 }

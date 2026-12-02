@@ -1,6 +1,13 @@
 import { runWithEndpointContext } from '@better-auth/core/context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pwnedCheck } from '@/server/auth/pwned-check';
+import { auditUser } from '@/server/db/platform-audit';
+
+// La riga di registro si simula: i test unitari non hanno il database.
+vi.mock('@/server/db/platform-audit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/db/platform-audit')>()),
+  auditUser: vi.fn(async () => undefined),
+}));
 
 // Plugin del progetto pwnedCheck (03 ACC-002 e §Better Auth, «Plugin»; ACC-T03). Al posto di haveIBeenPwned() riavvolge
 // ctx.password.hash: sui percorsi che impostano una password (/sign-up/email, /change-password, /reset-password,
@@ -132,4 +139,60 @@ describe('pwnedCheck', () => {
   it('ACC-002: la verifica della password resta quella originale', () => {
     expect(wrappedPassword(vi.fn(async () => false)).verify).toBe(verify);
   });
+});
+
+// Nota (n) della quinta revisione di ACC-T03: su /reset-password l'autore della riga pwned_check_skipped è solo l'utente
+// del token (pwnedCheckUserId, dalla riga di verification letta dall'hook prima dell'endpoint), mai l'utente di una
+// sessione presente nella stessa richiesta; lo stesso su /invites/accept, con l'utente che il plugin invites salva in
+// ctx.context.pwnedCheckUserId (ACC-T06). L'hook dopo l'endpoint si chiama come lo chiama Better Auth: con il percorso,
+// il ctx.context dell'endpoint riuscito e gli header della richiesta.
+
+/** Esegue l'hook di pwnedCheck dopo l'endpoint `path`, con il ctx.context dato. */
+async function runAfterHook(path: string, context: Record<string, unknown>): Promise<void> {
+  const hook = pwnedCheck({ isCompromised: async () => false }).hooks.after[0]!;
+  expect(hook.matcher({ path } as Parameters<typeof hook.matcher>[0]), path).toBe(true);
+  const handler = hook.handler as unknown as (ctx: unknown) => Promise<unknown>;
+  await handler({ path, context, headers: new Headers({ host: 'app.localhost:3000', 'user-agent': 'Prova' }) });
+}
+
+/** La sessione di un utente come la mette getSessionFromCtx in ctx.context.session. */
+const sessionOf = (userId: string) => ({ session: { id: `sessione-${userId}`, userId }, user: { id: userId } });
+
+describe('pwnedCheck dopo l’endpoint', () => {
+  afterEach(() => {
+    vi.mocked(auditUser).mockClear();
+  });
+
+  it.each(['/reset-password', '/invites/accept'])(
+    'ACC-002: su %s, con il salto annotato e la sessione di un altro utente nel contesto ma senza pwnedCheckUserId, non scrive nessuna riga',
+    async (path) => {
+      await runAfterHook(path, {
+        pwnedCheckSkipped: true,
+        session: sessionOf('utente-della-sessione'),
+        returned: { status: true },
+      });
+      expect(auditUser).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['/reset-password', '/invites/accept'])(
+    'ACC-002: su %s, con pwnedCheckUserId, scrive pwned_check_skipped per quell’utente anche con la sessione di un altro',
+    async (path) => {
+      await runAfterHook(path, {
+        pwnedCheckSkipped: true,
+        pwnedCheckUserId: 'utente-del-token',
+        session: sessionOf('utente-della-sessione'),
+        returned: { status: true },
+      });
+      expect(auditUser).toHaveBeenCalledTimes(1);
+      expect(auditUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'utente-del-token',
+          action: 'pwned_check_skipped',
+          objectType: 'user',
+          objectId: 'utente-del-token',
+        }),
+      );
+    },
+  );
 });

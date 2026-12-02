@@ -16,6 +16,12 @@
 //   obbligatoria (ACC-008); pwnedCheck (ACC-002); sessionPolicy per ultimo, perché i suoi hook dopo gli endpoint
 //   devono vedere ctx.context.newSession già sistemata da twoFactor (03 §Better Auth).
 // - rateLimit su database (crea la tabella rateLimit; le regole arrivano con ACC-T04); telemetria spenta.
+// - Nessun dato nei log di Better Auth (00 §4.2; 03, riga di ACC-T03, nota (l) della quinta revisione): le tracce
+//   OpenTelemetry di Better Auth sono spente, perché registrano l'errore grezzo dell'adattatore, con i parametri della
+//   query, prima dell'involucro di auth-adapter.ts (con un raccoglitore registrato, come quello di Sentry di OPS-T04,
+//   porterebbero il token fuori dal server); il logger scrive di ogni log il messaggio e, degli argomenti, solo gli
+//   Error, perché il join di ripiego della factory degli adattatori scrive il `where` della query, cioè l'id di un
+//   utente.
 import { passkey } from '@better-auth/passkey';
 import type { BetterAuthOptions } from 'better-auth';
 import { twoFactor } from 'better-auth/plugins';
@@ -47,6 +53,20 @@ function cookieOptions() {
   return Object.fromEntries(COOKIES.map((name) => [name, { name: `__Host-ba.${name}`, attributes: { secure: true } }]));
 }
 
+/**
+ * Il logger.log di Better Auth (il filtro del livello lo applica Better Auth prima di chiamarlo): il messaggio così
+ * com'è, perché può essere un Error (/list-sessions scrive così l'errore del database) e la console deve mostrarne le
+ * proprietà, come il codice SQLSTATE; degli argomenti solo gli Error, perché gli altri possono portare dati (il
+ * `where` del join di ripiego, con l'id di un utente). Un messaggio di testo passa da '%s', così un % che contiene non
+ * diventa un segnaposto della console.
+ */
+function logWithoutData(level: 'debug' | 'info' | 'warn' | 'error', message: unknown, ...args: unknown[]): void {
+  const errors = args.filter((arg) => arg instanceof Error);
+  const write = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
+  if (typeof message === 'string') write('%s', message, ...errors);
+  else write(message, ...errors);
+}
+
 /** Le opzioni di Better Auth per il dominio dato. */
 export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
   const domain = publicBaseDomain.toLowerCase();
@@ -67,6 +87,8 @@ export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
       cookies: cookieOptions(),
     },
     telemetry: { enabled: false },
+    experimental: { instrumentation: { enabled: false } },
+    logger: { log: logWithoutData },
     plugins: [
       twoFactor({ issuer: platform.productName, accountLockout: { enabled: false } }),
       passkey({

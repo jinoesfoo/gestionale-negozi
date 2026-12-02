@@ -338,25 +338,36 @@ function expiredSessionHeaders(cookies: AuthCookies): Headers {
 }
 
 /**
+ * Il 500 della sessione che non si riesce a leggere (nota (k)); con l'errore della lettura in `cause`, se c'è: ormai
+ * senza valori (auth-adapter.ts), il router di Better Auth lo scrive nel log con il codice SQLSTATE, e better-call non lo
+ * mette nel corpo della risposta (03, riga di ACC-T03, nota (l) della quinta revisione).
+ */
+function sessionReadFailed(cause?: unknown): APIError {
+  return new APIError('INTERNAL_SERVER_ERROR', {
+    code: 'FAILED_TO_GET_SESSION',
+    message: 'Non è stato possibile leggere la sessione: riprova tra poco.',
+    ...(cause === undefined ? {} : { cause }),
+  });
+}
+
+/**
  * La sessione del cookie per l'hook prima degli endpoint, letta come fa getSessionFromCtx di Better Auth (senza la
  * cache dei cookie e senza rinnovo), ma senza che un errore della lettura diventi «nessuna sessione» (03, riga di
  * ACC-T03, nota (k) della quarta revisione). getSessionFromCtx restituisce null anche quando la lettura fallisce: con
  * un cookie di sessione firmato e nessuna sessione, la riga si rilegge con l'adattatore interno. Se anche questa
  * lettura fallisce, o se trova una sessione valida che la prima non ha restituito, la richiesta si ferma qui con 500:
- * l'endpoint rileggerebbe la sessione dal cookie senza i controlli dell'hook.
+ * l'endpoint rileggerebbe la sessione dal cookie senza i controlli dell'hook. L'errore della seconda lettura va in
+ * `cause`: quando la prima non ha trovato la sessione, senza errore, è l'unica traccia del guasto nel log.
  */
 async function loadSession(ctx: GenericEndpointContext, cookies: AuthCookies) {
   const loaded = await getSessionFromCtx(ctx, { disableRefresh: true, disableCookieCache: true });
   if (loaded !== null) return loaded;
   const token = await ctx.getSignedCookie(cookies.sessionToken.name, ctx.context.secret);
   if (!token) return null;
-  const row = await ctx.context.internalAdapter.findSession(token);
-  if (row !== null && row.session.expiresAt.getTime() >= Date.now()) {
-    throw new APIError('INTERNAL_SERVER_ERROR', {
-      code: 'FAILED_TO_GET_SESSION',
-      message: 'Non è stato possibile leggere la sessione: riprova tra poco.',
-    });
-  }
+  const row = await ctx.context.internalAdapter.findSession(token).catch((error: unknown) => {
+    throw sessionReadFailed(error);
+  });
+  if (row !== null && row.session.expiresAt.getTime() >= Date.now()) throw sessionReadFailed();
   return null;
 }
 

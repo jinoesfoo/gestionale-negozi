@@ -661,6 +661,65 @@ test.describe('messaggi in italiano', () => {
     await expect(page.getByRole('main').getByRole('alert')).toHaveText('Email o password non corrette.');
     expect(new URL(page.url()).pathname).toBe('/accedi');
   });
+
+  // Nota (m) della quinta revisione di ACC-T03: un guasto del servizio (500 senza corpo, 502–504 del proxy) o una
+  // chiamata che non arriva al server mostrano il messaggio del servizio, non il testo di riserva della pagina, che su
+  // /accedi darebbe la colpa ai dati inseriti. «Invia il link» di /attiva-accesso segue lo stesso ordine di errorMessage:
+  // un guasto mostra il messaggio del servizio, e un codice noto il suo testo invece del testo di riserva. Le risposte si
+  // sostituiscono, o la richiesta si interrompe, nel browser, prima che arrivino alla pagina.
+  const SERVICE_DOWN = 'Il servizio non risponde: controlla la connessione e riprova tra poco.';
+
+  test('ACC-003: se /api/auth/sign-in/email risponde 500 senza corpo, /accedi mostra il messaggio del servizio, non «Email o password non corrette.»', async ({
+    page,
+  }) => {
+    const user = await newUser('login-servizio-500');
+    await page.route('**/api/auth/sign-in/email**', (route) => route.fulfill({ status: 500, body: '' }));
+    await signInWithPassword(page, user);
+    await expect(page.getByRole('main').getByRole('alert')).toHaveText(SERVICE_DOWN);
+    expect(new URL(page.url()).pathname).toBe('/accedi');
+  });
+
+  test('ACC-003: se la richiesta di /api/auth/sign-in/email non arriva al server (rete interrotta), /accedi mostra il messaggio del servizio', async ({
+    page,
+  }) => {
+    const user = await newUser('login-rete-interrotta');
+    await page.route('**/api/auth/sign-in/email**', (route) => route.abort('internetdisconnected'));
+    await signInWithPassword(page, user);
+    await expect(page.getByRole('main').getByRole('alert')).toHaveText(SERVICE_DOWN);
+    expect(new URL(page.url()).pathname).toBe('/accedi');
+  });
+
+  /** Apre «conferma dalla tua email» su /attiva-accesso con un utente senza secondo fattore, entrato con la password. */
+  async function openRequestLink(page: Page, label: string): Promise<TestUser> {
+    const user = await newUser(label);
+    await signInWithPassword(page, user, { next: '/attiva-accesso' });
+    await page.waitForURL(`${APP}/attiva-accesso`);
+    await expect(page.getByRole('button', { name: 'Invia il link' })).toBeVisible();
+    return user;
+  }
+
+  test('ACC-003 ACC-008: «Invia il link» con un errore dal codice noto (403 FACTOR_ENROLL_NOT_NEEDED) mostra il messaggio del progetto, non il testo di riserva', async ({
+    page,
+  }) => {
+    const message = 'Il link di conferma serve solo a chi entra con la password e non ha ancora un secondo fattore.';
+    const user = await openRequestLink(page, 'invia-link-errore');
+    await page.route('**/api/auth/factor-enroll/request**', (route) =>
+      route.fulfill({ status: 403, json: { code: 'FACTOR_ENROLL_NOT_NEEDED', message } }),
+    );
+    await page.getByRole('button', { name: 'Invia il link' }).click();
+    await expect(page.getByRole('main').getByRole('alert')).toHaveText(message);
+    expect(await queuedEmails(user.email, 'factor-enroll-confirm'), 'nessun link accodato').toHaveLength(0);
+  });
+
+  test('ACC-003 ACC-008: se /api/auth/factor-enroll/request risponde 500 senza corpo, «Invia il link» mostra il messaggio del servizio, non il testo di riserva', async ({
+    page,
+  }) => {
+    const user = await openRequestLink(page, 'invia-link-servizio-500');
+    await page.route('**/api/auth/factor-enroll/request**', (route) => route.fulfill({ status: 500, body: '' }));
+    await page.getByRole('button', { name: 'Invia il link' }).click();
+    await expect(page.getByRole('main').getByRole('alert')).toHaveText(SERVICE_DOWN);
+    expect(await queuedEmails(user.email, 'factor-enroll-confirm'), 'nessun link accodato').toHaveLength(0);
+  });
 });
 
 test.describe('host dei negozi', () => {

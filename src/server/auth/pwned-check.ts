@@ -7,10 +7,13 @@
 //   soltanto ctx.context.pwnedCheckSkipped = true.
 // La riga pwned_check_skipped la scrive un hooks.after sullo stesso percorso, solo se l'endpoint è riuscito
 // (/change-password cifra la nuova password prima di verificare quella attuale). L'utente: su /change-password dalla
-// sessione; su /reset-password dalla riga di verification del token (il suo valore è l'id dell'utente), letta prima
-// dell'endpoint con findVerificationValue, che applica lo stesso storeIdentifier della scrittura, perché l'endpoint
-// consuma la riga; su invites/accept dall'id dell'utente appena creato che il plugin invites salva su
-// ctx.context.pwnedCheckUserId (ACC-T06).
+// sessione; su /sign-up/email (chiuso da disableSignUp) dalla sessione appena creata; su /reset-password solo dalla riga
+// di verification del token (il suo valore è l'id dell'utente), letta prima dell'endpoint con findVerificationValue, che
+// applica lo stesso storeIdentifier della scrittura, perché l'endpoint consuma la riga; su invites/accept solo dall'id
+// dell'utente appena creato che il plugin invites salva su ctx.context.pwnedCheckUserId (ACC-T06). Su questi due
+// percorsi la sessione della richiesta non conta mai, anche se c'è (03, riga di ACC-T03, nota (n) della quinta
+// revisione): senza l'utente del token la riga non si scrive. Il token si legge come lo legge l'endpoint
+// (ctx.body.token || ctx.query?.token): quello del corpo se è una stringa non vuota, altrimenti quello della query.
 import { tryGetCurrentAuthEndpointContext } from '@better-auth/core/context';
 import type { BetterAuthPlugin } from 'better-auth';
 import { APIError, createAuthMiddleware, isAPIError } from 'better-auth/api';
@@ -73,6 +76,12 @@ interface PasswordContext {
   hash: (password: string) => Promise<string>;
 }
 
+/** I percorsi in cui l'utente della riga è solo pwnedCheckUserId, mai la sessione della richiesta. */
+const TOKEN_USER_PATHS: ReadonlySet<string> = new Set(['/reset-password', '/invites/accept']);
+
+/** Una stringa non vuota, oppure undefined. */
+const nonEmpty = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined);
+
 export function pwnedCheck(options: PwnedCheckOptions = {}) {
   const check = options.isCompromised ?? isPasswordCompromised;
   const timeoutMs = options.timeoutMs ?? platform.pwnedCheckTimeoutMs;
@@ -106,8 +115,8 @@ export function pwnedCheck(options: PwnedCheckOptions = {}) {
           matcher: (ctx) => ctx.path === '/reset-password',
           handler: createAuthMiddleware(async (ctx) => {
             const body = ctx.body as { token?: unknown } | undefined;
-            const token = typeof body?.token === 'string' ? body.token : ctx.query?.token;
-            if (typeof token !== 'string' || token === '') return;
+            const token = nonEmpty(body?.token) ?? nonEmpty(ctx.query?.token);
+            if (token === undefined) return;
             const row = await ctx.context.internalAdapter.findVerificationValue(`reset-password:${token}`);
             // findVerificationValue restituisce anche le righe scadute: la scadenza si controlla qui.
             if (row === null || row === undefined || new Date(row.expiresAt).getTime() <= Date.now()) return;
@@ -121,8 +130,10 @@ export function pwnedCheck(options: PwnedCheckOptions = {}) {
           handler: createAuthMiddleware(async (ctx) => {
             const state = ctx.context as unknown as PwnedCheckState;
             if (state.pwnedCheckSkipped !== true || isAPIError(ctx.context.returned)) return;
-            const userId =
-              state.pwnedCheckUserId ?? ctx.context.session?.user.id ?? ctx.context.newSession?.user.id ?? null;
+            // Su /reset-password e /invites/accept solo l'utente del token, mai la sessione della richiesta.
+            const userId = TOKEN_USER_PATHS.has(ctx.path ?? '')
+              ? (state.pwnedCheckUserId ?? null)
+              : (state.pwnedCheckUserId ?? ctx.context.session?.user.id ?? ctx.context.newSession?.user.id ?? null);
             if (userId === null) return;
             await auditUser({
               userId,

@@ -39,7 +39,7 @@ export function ActivationPanel({ next }: { next: string }) {
    * FACTOR_ENROLL_CONFIRMATION_REQUIRED), ricarica la pagina, che passa a «conferma dalla tua email» con il pulsante del
    * link invece di un errore (ACC-003).
    */
-  function fail(failure: { code?: string; message?: string } | null | undefined, fallback: string) {
+  function fail(failure: { code?: string; message?: string; status?: number } | null | undefined, fallback: string) {
     if (failure?.code === 'FACTOR_ENROLL_CONFIRMATION_REQUIRED') return router.refresh();
     setError(errorMessage(failure, fallback));
   }
@@ -161,12 +161,23 @@ export function SignOutButton() {
   );
 }
 
+/**
+ * «Invia il link» di «conferma dalla tua email». L'errore segue la regola di errorMessage, come gli altri errori delle
+ * pagine (03, riga di ACC-T03, nota (m) della quinta revisione): un guasto mostra il messaggio del servizio, un codice
+ * noto il suo testo, altrimenti il testo di riserva.
+ */
 export function RequestLinkButton() {
   const [state, setState] = useState<'idle' | 'busy' | 'sent' | 'error'>('idle');
+  const [error, setError] = useState<string | null>(null);
   async function request() {
     setState('busy');
-    const { error } = await authClient.$fetch('/factor-enroll/request', { method: 'POST', body: {} });
-    setState(error ? 'error' : 'sent');
+    setError(null);
+    const { error: failure } = await authClient.$fetch('/factor-enroll/request', { method: 'POST', body: {} });
+    if (failure) {
+      setError(errorMessage(failure, 'Non siamo riusciti a mandare il link: riprova fra un minuto.'));
+      return setState('error');
+    }
+    setState('sent');
   }
   return (
     <>
@@ -176,7 +187,7 @@ export function RequestLinkButton() {
       {state === 'sent' ? (
         <p role="status">Ti abbiamo mandato il link: aprilo in questo browser entro 15 minuti.</p>
       ) : null}
-      {state === 'error' ? <p role="alert">Non siamo riusciti a mandare il link: riprova fra un minuto.</p> : null}
+      {state === 'error' && error !== null ? <p role="alert">{error}</p> : null}
     </>
   );
 }

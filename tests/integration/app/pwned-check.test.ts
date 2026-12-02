@@ -176,6 +176,49 @@ describe('pwnedCheck su /reset-password', () => {
     expect(await skippedRows(user.id)).toEqual([]);
   });
 
+  // Nota (n) della quinta revisione di ACC-T03: l'hook prima dell'endpoint legge il token come l'endpoint
+  // (ctx.body.token || ctx.query?.token), e l'autore della riga è solo l'utente del token, mai quello di una sessione
+  // presente nella stessa richiesta.
+  it('ACC-002: con il servizio non raggiungibile, un token vuoto nel corpo e quello valido in ?token= il reset riesce e pwned_check_skipped ha come autore l’utente del token', async () => {
+    const user = await newUser('reset-query');
+    stubServiceDown();
+    const token = await resetToken(user.id);
+    const password = newPassword();
+    const response = await call(`/reset-password?token=${token}`, { body: { token: '', newPassword: password } });
+    expect(response.status).toBe(200);
+    expect(await skippedRows(user.id)).toMatchObject([{ actor_type: 'user', actor_user_id: user.id, shop_id: null }]);
+    await signIn({ ...user, password });
+  });
+
+  it('ACC-002: lo stesso reset con il cookie della sessione di un altro utente scrive pwned_check_skipped per l’utente del token e nessuna riga per l’altro', async () => {
+    const user = await newUser('reset-token-altrui');
+    const other = await newUser('reset-sessione-altrui');
+    const { cookie } = await signIn(other);
+    stubServiceDown();
+    const token = await resetToken(user.id);
+    const response = await call(`/reset-password?token=${token}`, {
+      cookie,
+      body: { token: '', newPassword: newPassword() },
+    });
+    expect(response.status).toBe(200);
+    expect(await skippedRows(user.id)).toMatchObject([{ actor_type: 'user', actor_user_id: user.id, shop_id: null }]);
+    expect(await skippedRows(other.id)).toEqual([]);
+  });
+
+  it('ACC-002: con un token nel corpo e un altro token valido in ?token= vale quello del corpo, come per l’endpoint: pwned_check_skipped ha come autore l’utente del token del corpo e nessuna riga va all’altro', async () => {
+    const user = await newUser('reset-token-corpo');
+    const other = await newUser('reset-token-query');
+    stubServiceDown();
+    const token = await resetToken(user.id);
+    const otherToken = await resetToken(other.id);
+    const password = newPassword();
+    const response = await call(`/reset-password?token=${otherToken}`, { body: { token, newPassword: password } });
+    expect(response.status).toBe(200);
+    expect(await skippedRows(user.id)).toMatchObject([{ actor_type: 'user', actor_user_id: user.id, shop_id: null }]);
+    expect(await skippedRows(other.id)).toEqual([]);
+    await signIn({ ...user, password });
+  });
+
   it('ACC-002: con un token che non esiste la richiesta fallisce e nessuna riga è scritta', async () => {
     const user = await newUser('reset-token-falso');
     stubServiceDown();

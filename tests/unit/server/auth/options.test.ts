@@ -1,7 +1,10 @@
+import type { BetterAuthOptions } from 'better-auth';
 import { createCookieGetter, getCookies } from 'better-auth/cookies';
 import { describe, expect, it } from 'vitest';
 import { platform } from '@/config/platform';
 import { authOptions } from '@/server/auth/options';
+import { DbError } from '@/server/db/errors';
+import { captureConsole } from '../../../fixtures/console';
 
 // Configurazione di Better Auth (03 §Better Auth; ACC-T01). authOptions({ publicBaseDomain }) è una funzione pura che
 // prepara le opzioni senza segreto e senza adattatore (li aggiunge src/server/auth/auth.ts), così si prova senza
@@ -152,6 +155,106 @@ describe('cookie __Host- dei plugin', () => {
         expect(attributes, key).toMatchObject({ secure: true, path: '/' });
         expect(attributes.domain, key).toBeUndefined();
       }
+    }
+  });
+});
+
+// Note della quinta revisione di ACC-T03, (l): nessun dato nei log di Better Auth (00 §4.2). Le tracce OpenTelemetry di
+// Better Auth sono spente, perché registrano l'errore grezzo dell'adattatore, con i parametri della query, prima
+// dell'involucro di auth-adapter.ts. Il logger.log scrive di ogni log, a ogni livello, il messaggio così com'è (può
+// essere un Error, come in /list-sessions) e, degli argomenti, solo gli Error: il join di ripiego della factory degli
+// adattatori scrive con il messaggio il `where` della query, cioè l'id di un utente. Le righe si leggono come le scrive
+// Node, con util.format (tests/fixtures/console.ts). Le prove valgono con un dominio vero e con localhost.
+
+const BOTH = [PRODUCTION, LOCAL] as BetterAuthOptions[];
+const USER_ID = 'prova-id-utente-segreto';
+const EMAIL = 'persona-segreta@prove.invalid';
+
+/** Un DbError di permesso negato: il messaggio di PostgreSQL per 42501 cita solo il nome della tabella, non il codice. */
+const permissionDenied = () =>
+  new DbError(Object.assign(new Error('permission denied for table session'), { code: '42501', severity: 'ERROR' }));
+
+/** Il logger.log che authOptions dà a Better Auth. */
+function betterAuthLog(options: BetterAuthOptions) {
+  const log = options.logger?.log;
+  expect(log, 'authOptions dà a Better Auth un logger.log').toBeTypeOf('function');
+  return log!;
+}
+
+describe('tracce e log di Better Auth', () => {
+  it('00§4.2: le tracce OpenTelemetry di Better Auth sono spente (experimental.instrumentation.enabled false), con un dominio vero e con localhost', () => {
+    for (const options of BOTH) {
+      expect(options.experimental?.instrumentation?.enabled).toBe(false);
+    }
+  });
+
+  it('00§4.2: logger.log chiamato con il messaggio del join di ripiego, l’oggetto con l’id dell’utente, una stringa e un Error scrive con console.error una riga con il messaggio e l’errore, senza l’oggetto né la stringa', async () => {
+    // La factory degli adattatori 1.7.29 passa al log solo { where, limit } e rilancia l'errore: la stringa e l'Error in
+    // più provano la regola degli argomenti, e un Error fra gli argomenti lo passa getSession
+    // (logger.error('INTERNAL_SERVER_ERROR', error)).
+    const where = [{ field: 'id', value: USER_ID, operator: 'eq', connector: 'AND' }];
+    for (const options of BOTH) {
+      const log = betterAuthLog(options);
+      const { logged } = await captureConsole(() =>
+        log(
+          'error',
+          'Failed to query fallback join for model user:',
+          { where, limit: undefined },
+          EMAIL,
+          new Error('connessione al database caduta'),
+        ),
+      );
+      expect(logged.errors).toHaveLength(1);
+      expect(logged.errors[0]).toContain('Failed to query fallback join for model user:');
+      expect(logged.errors[0]).toContain('connessione al database caduta');
+      for (const value of [USER_ID, EMAIL]) expect(logged.all.join('\n')).not.toContain(value);
+    }
+  });
+
+  it('00§4.2: logger.log usa console.warn per warn e console.log per info e debug, e anche lì degli argomenti scrive solo gli Error', async () => {
+    for (const options of BOTH) {
+      const log = betterAuthLog(options);
+      const { logged } = await captureConsole(() => {
+        log('warn', 'avviso di prova', { email: EMAIL }, new Error('errore di avviso'));
+        log('info', 'informazione di prova', EMAIL, new Error('errore informativo'));
+        log('debug', 'dettaglio di prova', { userId: USER_ID });
+      });
+      expect(logged.byMethod.warn).toEqual([expect.stringContaining('avviso di prova')]);
+      expect(logged.byMethod.warn[0]).toContain('errore di avviso');
+      expect(logged.byMethod.log).toEqual([
+        expect.stringContaining('informazione di prova'),
+        expect.stringContaining('dettaglio di prova'),
+      ]);
+      expect(logged.byMethod.log[0]).toContain('errore informativo');
+      expect([...logged.byMethod.error, ...logged.byMethod.info, ...logged.byMethod.debug]).toEqual([]);
+      for (const value of [USER_ID, EMAIL]) expect(logged.all.join('\n')).not.toContain(value);
+    }
+  });
+
+  it('00§4.2: un Error passato come messaggio, come fa /list-sessions, arriva a console.error come errore, con il suo messaggio e il codice SQLSTATE', async () => {
+    const error = permissionDenied();
+    for (const options of BOTH) {
+      const log = betterAuthLog(options);
+      const { logged } = await captureConsole(() => log('error', error as unknown as string));
+      expect(logged.errors).toHaveLength(1);
+      expect(logged.errors[0]).toContain('permission denied for table session');
+      expect(logged.errors[0]).toContain('42501');
+    }
+  });
+
+  it('00§4.2: un Error fra gli argomenti, come quello di getSession o l’errore del router con il DbError in cause, arriva a console.error come oggetto, con il codice SQLSTATE', async () => {
+    // getSession scrive logger.error('INTERNAL_SERVER_ERROR', error); il router scrive l'APIError del 500, che porta
+    // l'errore del database in cause (non enumerabile, come in better-call): il codice si legge solo dall'oggetto.
+    const error = permissionDenied();
+    const routerError = new Error('Non è stato possibile leggere la sessione: riprova tra poco.', { cause: error });
+    for (const options of BOTH) {
+      const log = betterAuthLog(options);
+      const { logged } = await captureConsole(() => {
+        log('error', 'INTERNAL_SERVER_ERROR', error);
+        log('error', 'INTERNAL_SERVER_ERROR', routerError);
+      });
+      expect(logged.errors).toHaveLength(2);
+      for (const line of logged.errors) expect(line).toContain('42501');
     }
   });
 });

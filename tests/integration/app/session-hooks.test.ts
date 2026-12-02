@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { DatabaseError } from 'pg';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { getAuth } from '@/server/auth/auth';
-import { closeDb } from '@/server/db/client';
+import { closeDb, getPool } from '@/server/db/client';
 import { stopAppBoss } from '@/server/jobs/app-boss';
 import { ADMIN_HOST, cookiePair, createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
 import {
@@ -19,6 +20,7 @@ import {
   queuedEmails,
   sessionOf,
   sessionsOf,
+  sessionTokenOf,
   setCookieLines,
   signIn,
   signInWithTotp,
@@ -26,6 +28,7 @@ import {
   statusAndCode,
   twoFactorEnabledOf,
 } from '../../fixtures/auth-flows';
+import { type Logged, withConsole } from '../../fixtures/console';
 import { closeRolePools, rolePool } from '../../fixtures/db';
 import { totpCode } from '../../fixtures/totp';
 
@@ -51,6 +54,9 @@ async function newUser(label: string): Promise<TestUser> {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // Anche dopo un test scaduto a richiesta aperta: nessun guasto del database e nessuno spy della console resta attivo
+  // al test successivo (vi.spyOn su un metodo che è già uno spy restituirebbe lo stesso spy).
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -279,8 +285,10 @@ describe('lettura della sessione che non riesce nell’hook', () => {
     try {
       return await request();
     } finally {
-      spy.mockRestore();
-      quiet.mockRestore();
+      // Solo se sono ancora al loro posto: dopo un test scaduto l'afterEach li ha già ripristinati, e il test
+      // successivo può averne messi di suoi (tests/fixtures/console.ts).
+      if (Object.is(adapter.findSession, spy)) spy.mockRestore();
+      if (Object.is(console.error, quiet)) quiet.mockRestore();
     }
   }
 
@@ -320,6 +328,136 @@ describe('lettura della sessione che non riesce nell’hook', () => {
 
     const refused = await call('/list-sessions', { cookie, method: 'GET' });
     expect(await statusAndCode(refused)).toEqual({ status: 401, code: 'SESSION_EXPIRED' });
+  });
+});
+
+// Nota (l) della quinta revisione di ACC-T03: un errore del database non porta token, password, email né altri dati
+// nei log, su nessun percorso di Better Auth (00 §4.2). Il guasto si simula nel pool dell'app: pool.query rifiuta, con un
+// errore di PostgreSQL, le sole query che hanno fra i parametri il valore dato (il secondo argomento, come lo passa
+// drizzle-orm), così il DrizzleQueryError, con i parametri nel messaggio, nasce davvero da drizzle. Ogni chiamata dei
+// metodi della console si legge come la scrive Node, con util.format dei suoi argomenti (tests/fixtures/console.ts).
+describe('errori del database senza valori nel log', () => {
+  /** Il codice SQLSTATE del guasto simulato: connessione chiusa dall'amministratore del database. */
+  const FAILURE_CODE = '57P01';
+
+  /** L'errore di PostgreSQL come lo restituisce pg: DatabaseError con severity e codice SQLSTATE. */
+  function pgFailure(): Error {
+    return Object.assign(new DatabaseError('terminating connection due to administrator command', 0, 'error'), {
+      severity: 'FATAL',
+      code: FAILURE_CODE,
+    });
+  }
+
+  /** Esegue `run` con il pool dell'app che rifiuta le query i cui parametri soddisfano `fails`; le altre vanno avanti. */
+  async function withQueryFailure<T>(
+    fails: (params: readonly unknown[]) => boolean,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const pool = getPool();
+    const query = pool.query.bind(pool) as (...args: unknown[]) => Promise<unknown>;
+    const spy = vi.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const params = args[1];
+      return Array.isArray(params) && fails(params) ? Promise.reject(pgFailure()) : query(...args);
+    }) as never);
+    try {
+      return await run();
+    } finally {
+      // Solo se è ancora al suo posto: dopo un test scaduto l'afterEach l'ha già ripristinato, e il test successivo
+      // può averne messo uno suo (tests/fixtures/console.ts).
+      if (Object.is(pool.query, spy)) spy.mockRestore();
+    }
+  }
+
+  /** Nessuna riga della console contiene uno dei valori dati. */
+  function expectNoValues(logged: Logged, values: Record<string, string>): void {
+    const text = logged.all.join('\n');
+    for (const [name, value] of Object.entries(values)) expect(text, `nessuna riga con ${name}`).not.toContain(value);
+  }
+
+  it('00§4.2 ACC-007: list-sessions con una sessione che l’hook non riesce a leggere nemmeno la seconda volta risponde 500 FAILED_TO_GET_SESSION con il messaggio della nota (k); console.error scrive, nessuna riga porta il token, e senza il guasto la sessione c’è ancora', async () => {
+    const user = await newUser('log-lettura');
+    const { cookie } = await signIn(user);
+    const token = sessionTokenOf(cookie);
+    const { response, logged } = await withConsole(() =>
+      withQueryFailure(
+        (params) => params.includes(token),
+        () => call('/list-sessions', { cookie, method: 'GET' }),
+      ),
+    );
+    expect(response.status).toBe(500);
+    expect(await bodyOf(response)).toMatchObject({
+      code: 'FAILED_TO_GET_SESSION',
+      message: 'Non è stato possibile leggere la sessione: riprova tra poco.',
+    });
+    expect(logged.errors.length, 'righe di console.error').toBeGreaterThan(0);
+    expectNoValues(logged, { 'il token': token });
+    expect(await sessionOf(owner(), cookie), 'la sessione c’è ancora').toBeDefined();
+    expect((await call('/list-sessions', { cookie, method: 'GET' })).status, 'senza il guasto').toBe(200);
+  });
+
+  it('00§4.2: revoke-session verso un’altra sessione dello stesso utente, la cui lettura non riesce, risponde 500; console.error scrive, nessuna riga porta i token, e senza il guasto l’altra sessione c’è ancora', async () => {
+    const user = await newUser('log-revoca');
+    const current = await signIn(user);
+    const other = await signIn(user);
+    const otherToken = sessionTokenOf(other.cookie);
+    const { response, logged } = await withConsole(() =>
+      withQueryFailure(
+        (params) => params.includes(otherToken),
+        () => call('/revoke-session', { cookie: current.cookie, body: { token: otherToken } }),
+      ),
+    );
+    expect(response.status).toBe(500);
+    expect(logged.errors.length, 'righe di console.error').toBeGreaterThan(0);
+    expectNoValues(logged, {
+      'il token dell’altra sessione': otherToken,
+      'il token della sessione corrente': sessionTokenOf(current.cookie),
+    });
+    expect(await sessionOf(owner(), other.cookie), 'l’altra sessione c’è ancora').toBeDefined();
+  });
+
+  it('00§4.2 ACC-007: list-sessions con il guasto sulla lettura dell’utente nel join di ripiego di findSession risponde 500 FAILED_TO_GET_SESSION; una riga di console.error cita il join di ripiego, nessuna riga porta l’id dell’utente né il token, e senza il guasto la sessione c’è ancora', async () => {
+    const user = await newUser('log-join');
+    const { cookie } = await signIn(user);
+    const { response, logged } = await withConsole(() =>
+      withQueryFailure(
+        (params) => params.includes(user.id),
+        () => call('/list-sessions', { cookie, method: 'GET' }),
+      ),
+    );
+    expect(await statusAndCode(response)).toEqual({ status: 500, code: 'FAILED_TO_GET_SESSION' });
+    expect(
+      logged.errors.some((line) => line.includes('Failed to query fallback join for model user')),
+      'la riga di console.error del join di ripiego',
+    ).toBe(true);
+    expectNoValues(logged, { 'l’id dell’utente': user.id, 'il token': sessionTokenOf(cookie) });
+    expect(await sessionOf(owner(), cookie), 'la sessione c’è ancora').toBeDefined();
+    expect((await call('/list-sessions', { cookie, method: 'GET' })).status, 'senza il guasto').toBe(200);
+  });
+
+  it('00§4.2 ACC-007: con il cookie firmato di una sessione cancellata e il guasto sulla sola seconda lettura del token la risposta è 500 FAILED_TO_GET_SESSION; una riga di console.error riporta il codice SQLSTATE del guasto, nessuna il token', async () => {
+    const user = await newUser('log-cancellata');
+    const { cookie } = await signIn(user);
+    const token = sessionTokenOf(cookie);
+    const deleted = await owner().query('DELETE FROM public."session" WHERE "token" = $1', [token]);
+    expect(deleted.rowCount).toBe(1);
+    let reads = 0;
+    const { response, logged } = await withConsole(() =>
+      withQueryFailure(
+        (params) => params.includes(token) && ++reads === 2,
+        () => call('/list-sessions', { cookie, method: 'GET' }),
+      ),
+    );
+    expect(reads, 'la seconda lettura con il token c’è stata').toBeGreaterThanOrEqual(2);
+    expect(await statusAndCode(response)).toEqual({ status: 500, code: 'FAILED_TO_GET_SESSION' });
+    expect(
+      logged.errors.some((line) => line.includes(FAILURE_CODE)),
+      `una riga di console.error con il codice ${FAILURE_CODE}`,
+    ).toBe(true);
+    expectNoValues(logged, { 'il token': token });
+  });
+
+  it('00§4.2: con l’adattatore avvolto il controllo dello schema di Better Auth resta attivo: checkSchema del contesto è una funzione', async () => {
+    expect(typeof (await getAuth().$context).checkSchema).toBe('function');
   });
 });
 

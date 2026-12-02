@@ -1,4 +1,3 @@
-import { format } from 'node:util';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDb } from '@/server/db/client';
 import { auditUser } from '@/server/db/platform-audit';
@@ -23,6 +22,7 @@ import {
   signInWithTotp,
   twoFactorEnabledOf,
 } from '../../fixtures/auth-flows';
+import { type Logged, withConsole } from '../../fixtures/console';
 import { closeRolePools, rolePool } from '../../fixtures/db';
 import { totpCode } from '../../fixtures/totp';
 
@@ -50,7 +50,6 @@ const owner = () => rolePool('owner');
 const createdUsers: TestUser[] = [];
 const FRESH_SECONDS = 60;
 const CAUSE = 'coda dei lavori non raggiungibile';
-const CONSOLE_METHODS = ['error', 'warn', 'log', 'info'] as const;
 
 async function newUser(label: string): Promise<TestUser> {
   const user = await createTestUser(owner(), label);
@@ -86,27 +85,6 @@ function failEnqueueOnce(user: TestUser): void {
 /** L'avvio di pg-boss fallisce una volta, con un errore che cita l'indirizzo. */
 function failBossOnce(user: TestUser): void {
   vi.mocked(getAppBoss).mockRejectedValueOnce(new Error(`${CAUSE}: pg-boss non parte (destinatario ${user.email})`));
-}
-
-interface Logged {
-  /** Le righe di console.error, formattate come le scrive la console. */
-  errors: string[];
-  /** Tutte le righe di console.error, warn, log e info. */
-  all: string[];
-}
-
-/** Esegue la richiesta con la console zittita e restituisce la risposta e le righe scritte nel frattempo. */
-async function withConsole(request: () => Promise<Response>): Promise<{ response: Response; logged: Logged }> {
-  const spies = CONSOLE_METHODS.map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
-  try {
-    const response = await request();
-    const lines = spies.map((spy) =>
-      spy.mock.calls.map((args: unknown[]) => (args.length === 0 ? '' : format(args[0], ...args.slice(1)))),
-    );
-    return { response, logged: { errors: lines[0]!, all: lines.flat() } };
-  } finally {
-    for (const spy of spies) spy.mockRestore();
-  }
 }
 
 /** Una sola riga di console.error riporta la causa e cita l'azione; nessuna riga della console riporta l'indirizzo. */
