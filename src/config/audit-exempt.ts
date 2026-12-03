@@ -85,4 +85,50 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
     write: 'rateLimit (limitatore di Better Auth)',
     reason: 'Contatori delle richieste per indirizzo e percorso, scritti dal limitatore (ACC-004).',
   },
+  // ACC-T04 (03, nota (11) del piano di ACC-T04; 08 OPS-020).
+  {
+    write:
+      'verification, righe dei link di recupero della password (reset-password-sha256:, scritte da ' +
+      '/request-password-reset, consumate da /reset-password e, per gli altri link dell’utente, cancellate da ' +
+      'onPasswordReset, src/server/auth/password-reset.ts)',
+    reason:
+      'Il link è solo una richiesta di recupero: il recupero avvenuto lo registra onPasswordReset con password_reset ' +
+      '(ACC-013).',
+  },
+  {
+    write:
+      'verification, riserve dell’invio del link di recupero (password-reset-sent:, scritte dall’hook ' +
+      'verification.create.before e cancellate se l’email non si accoda, password-reset.ts)',
+    reason: 'Data tecnica del limite di un link ogni 2 minuti per account (ACC-013), non un’azione di una persona.',
+  },
+  {
+    write:
+      'verification, cancellazione delle sessioni provvisorie del TOTP (2fa-*) dell’utente in onPasswordReset e ' +
+      'nell’hook dopo /change-password (session-policy.ts)',
+    reason:
+      'Pulizia che accompagna il cambio della password, registrato con password_reset o password_changed (ACC-013, ' +
+      'ACC-002).',
+  },
+  {
+    write: 'known_logins (hook dopo i login, src/server/auth/new-device.ts)',
+    reason:
+      'Elenco tecnico dei browser già visti; il primo login da un browser nuovo è registrato con new_device_login ' +
+      'nella stessa istruzione (ACC-005).',
+  },
+  {
+    write:
+      'login_failures (righe scritte e cancellate dagli hook di /sign-in/email, src/server/auth/login-failures.ts, e ' +
+      'cancellate da auth.cleanupLoginFailures)',
+    reason: 'Contatore tecnico dei login con password falliti, per il ritardo per email (ACC-004).',
+  },
+  {
+    write:
+      'two_factor_failures (riga scritta e cancellata dagli hook del secondo fattore all’accesso, compreso alerted_at, ' +
+      'src/server/auth/two-factor-failures.ts, e cancellata da auth.cleanupLoginFailures)',
+    reason: 'Contatore tecnico dei tentativi sul secondo fattore, per l’attesa e il blocco (ACC-004).',
+  },
+  {
+    write: 'twoFactor, righe non verificate cancellate da two_factor_purge_unverified() (auth.cleanupLoginFailures)',
+    reason: 'Pulizia delle attivazioni del TOTP iniziate e mai concluse: nessun fattore cambia (ACC-008).',
+  },
 ];

@@ -41,9 +41,11 @@ export async function createTestUser(owner: Pool, label: string): Promise<TestUs
 
 /**
  * Cancella gli utenti dati con le loro sessioni e i loro account; da ACC-T03 anche le loro membership, le righe di
- * verification con il loro id nel valore (sessioni provvisorie del TOTP, link factor-enroll:) e le righe del registro
- * di piattaforma che li hanno come autore. Le righe di twoFactor e passkey seguono la cancellazione dell'utente (chiave
- * esterna ON DELETE CASCADE, provata in tests/integration/app/access-tables.test.ts).
+ * verification con il loro id nel valore (sessioni provvisorie del TOTP, link factor-enroll:, e da ACC-T04 i link di
+ * recupero reset-password-sha256: e le loro riserve password-reset-sent:) e le righe del registro di piattaforma che li
+ * hanno come autore. Le righe di twoFactor e passkey, e da ACC-T04 quelle di known_logins e two_factor_failures,
+ * seguono la cancellazione dell'utente (chiave esterna ON DELETE CASCADE, provata in
+ * tests/integration/app/access-tables.test.ts).
  */
 export async function deleteTestUsers(owner: Pool, ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return;
@@ -63,6 +65,13 @@ export interface AuthCall {
   origin?: string | null;
   cookie?: string;
   body?: unknown;
+  /**
+   * L'header x-forwarded-for, che Caddy scrive con un solo indirizzo (03 ACC-004, ACC-T04): l'IP che vede il limitatore
+   * di Better Auth. Senza, con NODE_ENV=test Better Auth usa 127.0.0.1, cioè l'IP esente dei test.
+   */
+  ip?: string;
+  /** L'header user-agent (03 ACC-005: famiglia di browser e sistema nell'email del browser nuovo). */
+  userAgent?: string;
 }
 
 /** Una richiesta a /api/auth<path>, come la riceve la route di Better Auth dietro il proxy. */
@@ -73,6 +82,8 @@ export function authRequest(path: string, call: AuthCall = {}): Request {
   const origin = call.origin === undefined ? `http://${host}` : call.origin;
   if (origin !== null) headers.set('origin', origin);
   if (call.cookie !== undefined) headers.set('cookie', call.cookie);
+  if (call.ip !== undefined) headers.set('x-forwarded-for', call.ip);
+  if (call.userAgent !== undefined) headers.set('user-agent', call.userAgent);
   if (call.body !== undefined) headers.set('content-type', 'application/json');
   return new Request(`http://${host}/api/auth${path}`, {
     method,

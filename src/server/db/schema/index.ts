@@ -10,3 +10,4 @@ export * from './platform-admins';
 export * from './platform-config';
 export * from './shop-secrets';
 export * from './shops';
+export * from './two-factor-failures';

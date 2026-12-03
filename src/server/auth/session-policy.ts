@@ -13,10 +13,18 @@
 //   della passkey, i campi trustDevice, disableSession e createSession rifiutati, le regole di ACC-008
 //   (factor-rules.ts), e le annotazioni su ctx.context per gli hook dopo (rememberMe dalla query del login con
 //   passkey, riga twoFactor non verificata).
+//   Gli ultimi passi prima dell'endpoint sono i contatori di ACC-004 (ACC-T04): l'attesa del ritardo per email su
+//   /sign-in/email (login-failures.ts) e la riserva del tentativo sul secondo fattore all'accesso, su
+//   /two-factor/verify-totp senza sessione e /two-factor/verify-backup-code (two-factor-failures.ts): una richiesta
+//   rifiutata prima non conta.
 // - Hook dopo gli endpoint: login con passkey (passkeyId, cookie riemesso secondo rememberMe, utente passato da
 //   parseUserOutput), righe di registro ed email a ogni aggiunta e rimozione dei fattori e alla rigenerazione dei
-//   codici di recupero (dopo la registrazione della passkey prima la riga, poi la promozione sul posto), riga
-//   password_changed dopo /change-password riuscito.
+//   codici di recupero (dopo la registrazione della passkey prima la riga, poi la promozione sul posto), dopo
+//   /change-password riuscito la cancellazione delle sessioni provvisorie del TOTP e la riga password_changed (ACC-T04:
+//   la riga si scrive anche se la cancellazione non riesce, poi l'errore risale), i contatori di ACC-004 (riga di
+//   login_failures per una password sbagliata, cancellazione delle righe dell'email e della riga del secondo fattore a
+//   login riuscito) e, ultimo su ogni percorso di login, il browser nuovo di ACC-005 (new-device.ts): così un suo errore
+//   non salta la pulizia dei contatori.
 // - Gli endpoint factor-enroll/* (factor-enroll.ts).
 // - checkSessionPolicy(session, now), funzione pura delle durate di ACC-007, ed enforceSessionPolicy(session), che ne
 //   applica la decisione con l'adattatore interno di Better Auth: revoca la sessione scaduta o aggiorna lastActivityAt.
@@ -30,6 +38,7 @@ import { setSessionCookie } from 'better-auth/cookies';
 import { parseUserOutput } from 'better-auth/db';
 import { withoutAddress } from '@/lib/errors';
 import {
+  deletePendingVerifications,
   deleteUnverifiedTwoFactor,
   findPasskey,
   hasUnverifiedTwoFactor,
@@ -43,7 +52,10 @@ import { getAppBoss } from '@/server/jobs/app-boss';
 import { factorEnrollEndpoints } from './factor-enroll';
 import { checkFactorChange, type FactorChange } from './factor-rules';
 import { authHostKind, isEndpointAllowed, loginHosts } from './host-endpoints';
+import { delayPasswordLogin, recordPasswordLogin } from './login-failures';
+import { recordLoginDevice } from './new-device';
 import { requestHeader, requestMeta } from './request-meta';
+import { clearTwoFactorLoginFailures, pendingTwoFactorUser, reserveTwoFactorLoginAttempt } from './two-factor-failures';
 
 /** I metodi di accesso di una sessione (ACC-003). */
 export const SESSION_KINDS = ['password', 'password_totp', 'passkey', 'enrollment'] as const;
@@ -146,6 +158,26 @@ interface PolicyState {
    * vera scrive two_factor_disabled e l'email (ACC-008).
    */
   totpWasEnabled?: boolean;
+  /** L'utente del tentativo sul secondo fattore riservato prima dell'endpoint (contatore di ACC-004). */
+  twoFactorCounterUserId?: string;
+}
+
+/** I percorsi dei login che finiscono con una sessione definitiva: quelli del browser nuovo (ACC-005). */
+const DEVICE_LOGIN_PATHS = new Set([
+  '/sign-in/email',
+  '/two-factor/verify-totp',
+  '/two-factor/verify-backup-code',
+  '/passkey/verify-authentication',
+  '/invites/accept',
+]);
+
+/** I percorsi del secondo fattore all'accesso, quelli del contatore per utente (ACC-004). */
+const TWO_FACTOR_LOGIN_PATHS = new Set(['/two-factor/verify-totp', '/two-factor/verify-backup-code']);
+
+/** L'email del corpo della richiesta, se è una stringa. */
+function bodyEmail(body: unknown): string | null {
+  const email = (body as { email?: unknown } | undefined)?.email;
+  return typeof email === 'string' ? email : null;
 }
 
 /** I percorsi di login e il loro `kind` (ACC-003). */
@@ -385,10 +417,12 @@ export interface SessionPolicyOptions {
 /** Il plugin: campi aggiuntivi, hook del database, hook prima e dopo gli endpoint, endpoint factor-enroll/*. */
 export function sessionPolicy(options: SessionPolicyOptions = {}) {
   const domain = () => (options.publicBaseDomain ?? process.env.PUBLIC_BASE_DOMAIN ?? 'localhost').toLowerCase();
-  const securityUrl = () => {
+  const appUrl = () => {
     const hosts = loginHosts(domain());
-    return `${hosts.protocol}://${hosts.app}/sicurezza`;
+    return `${hosts.protocol}://${hosts.app}`;
   };
+  const securityUrl = () => `${appUrl()}/sicurezza`;
+  const recoveryUrl = () => `${appUrl()}/recupera-password`;
 
   /**
    * Riga di registro ed email per un cambio di fattore riuscito, già avvenuto nell'endpoint (03, riga di ACC-T03, nota
@@ -545,6 +579,22 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
       state.totpActivation = true;
       state.twoFactorWasUnverified = await hasUnverifiedTwoFactor(loaded.user.id);
     }
+
+    // 8. Contatori di ACC-004, gli ultimi passi prima dell'endpoint. Il ritardo per email dei login con password:
+    // l'email si legge solo se è una stringa, e un conteggio non riuscito ferma la richiesta con 500.
+    if (path === '/sign-in/email') {
+      const email = bodyEmail(ctx.body);
+      if (email !== null) await delayPasswordLogin(email, ctx.context.secret);
+    }
+    // Il contatore per utente del secondo fattore, solo all'accesso (verify-totp con una sessione è l'attivazione di
+    // ACC-008): senza una sessione provvisoria valida non fa nulla, e l'endpoint risponde comunque con un errore.
+    if (TWO_FACTOR_LOGIN_PATHS.has(path) && session === undefined) {
+      const userId = await pendingTwoFactorUser(ctx);
+      if (userId !== null) {
+        await reserveTwoFactorLoginAttempt(ctx, userId, { recoveryUrl: recoveryUrl(), securityUrl: securityUrl() });
+        state.twoFactorCounterUserId = userId;
+      }
+    }
   });
 
   const afterPasskeyLogin = createAuthMiddleware(async (ctx) => {
@@ -652,15 +702,24 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
   });
 
   /**
-   * Dopo /change-password riuscito, la riga password_changed (03 §Registro delle azioni a livello di utente; riga di
-   * ACC-T03, nota (w) della sesta revisione): Better Auth riscrive la password con il suo adattatore, senza righe. La
-   * sessione è quella della richiesta, che sensitiveSessionMiddleware lascia in ctx.context anche con
-   * revokeOtherSessions. Se la riga non si scrive la risposta è 500 a password già cambiata, come per la nota (i).
+   * Dopo /change-password riuscito: prima la cancellazione delle sessioni provvisorie del TOTP dell'utente (righe
+   * 2fa-*, ACC-T04: un cambio di password non tocca i link di recupero), poi la riga password_changed (03 §Registro
+   * delle azioni a livello di utente; riga di ACC-T03, nota (w) della sesta revisione), scritta anche se la
+   * cancellazione non è riuscita, poi l'errore della cancellazione. Better Auth riscrive la password con il suo
+   * adattatore, senza righe. La sessione è quella della richiesta, che sensitiveSessionMiddleware lascia in ctx.context
+   * anche con revokeOtherSessions. Se una scrittura non riesce la risposta è 500 a password già cambiata, come per la
+   * nota (i).
    */
   const afterPasswordChange = createAuthMiddleware(async (ctx) => {
     if (isAPIError(ctx.context.returned)) return;
     const current = ctx.context.session;
     if (current === null || current === undefined) return;
+    let cleanupError: unknown;
+    try {
+      await deletePendingVerifications(current.user.id, { resetLinks: false });
+    } catch (error) {
+      cleanupError = error;
+    }
     await auditUser({
       userId: current.user.id,
       action: 'password_changed',
@@ -668,6 +727,49 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
       objectId: current.user.id,
       ...requestMeta(ctx),
     });
+    if (cleanupError !== undefined) throw cleanupError;
+  });
+
+  /**
+   * Dopo /sign-in/email (ACC-004, ritardo per email): una riga di login_failures solo per il 401
+   * INVALID_EMAIL_OR_PASSWORD; un login con la password giusta, anche con la risposta { twoFactorRedirect }, cancella
+   * le righe dell'email. Gli altri errori non sono password sbagliate. Le scritture non cambiano la risposta.
+   */
+  const afterPasswordLogin = createAuthMiddleware(async (ctx) => {
+    const email = bodyEmail(ctx.body);
+    if (email === null) return;
+    const returned = ctx.context.returned;
+    if (isAPIError(returned)) {
+      const code = (returned.body as { code?: unknown } | undefined)?.code;
+      if (code === 'INVALID_EMAIL_OR_PASSWORD') await recordPasswordLogin('failed', email, ctx.context.secret);
+      return;
+    }
+    await recordPasswordLogin('succeeded', email, ctx.context.secret);
+  });
+
+  /**
+   * Dopo il secondo fattore all'accesso (ACC-004, contatore per utente): a verifica riuscita, con la sessione
+   * definitiva, la riga del contatore si cancella. Un errore dell'endpoint non cambia nulla: il tentativo è già contato.
+   */
+  const afterTwoFactorLogin = createAuthMiddleware(async (ctx) => {
+    const userId = (ctx.context as unknown as PolicyState).twoFactorCounterUserId;
+    if (userId === undefined || isAPIError(ctx.context.returned)) return;
+    const created = ctx.context.newSession;
+    if (created === null || created === undefined) return;
+    await clearTwoFactorLoginFailures(userId);
+  });
+
+  /**
+   * Il browser nuovo di ACC-005, ultimo hook dopo ogni login che finisce con una sessione definitiva: in 1.7.29
+   * newSession lo scrive ogni setSessionCookie, anche fuori dai login, per questo i percorsi sono elencati, e
+   * verify-totp con una sessione (l'attivazione di ACC-008) non conta.
+   */
+  const afterNewDevice = createAuthMiddleware(async (ctx) => {
+    if (isAPIError(ctx.context.returned)) return;
+    if ((ctx.context as unknown as PolicyState).totpActivation === true) return;
+    const created = ctx.context.newSession;
+    if (created === null || created === undefined) return;
+    await recordLoginDevice(ctx, { id: created.user.id, email: created.user.email }, securityUrl());
   });
 
   return {
@@ -702,6 +804,10 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
           handler: afterFactorChange,
         },
         { matcher: (ctx) => ctx.path === '/change-password', handler: afterPasswordChange },
+        // I contatori di ACC-004 prima del browser nuovo di ACC-005, l'ultimo: un suo errore non salta la pulizia.
+        { matcher: (ctx) => ctx.path === '/sign-in/email', handler: afterPasswordLogin },
+        { matcher: (ctx) => TWO_FACTOR_LOGIN_PATHS.has(ctx.path ?? ''), handler: afterTwoFactorLogin },
+        { matcher: (ctx) => DEVICE_LOGIN_PATHS.has(ctx.path ?? ''), handler: afterNewDevice },
       ],
     },
   } satisfies BetterAuthPlugin;

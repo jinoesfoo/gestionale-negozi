@@ -18,8 +18,12 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 //   app_worker; platform_admins non si legge direttamente.
 // - Chiavi esterne verso "user": memberships rifiuta un utente che non esiste; known_logins e platform_admins seguono
 //   la cancellazione dell'utente (ON DELETE CASCADE, decisione del piano di ACC-T01).
+// - two_factor_failures (ACC-T04, 03 ACC-004 e §Tabelle): colonne, chiave primaria user_id e chiave esterna verso
+//   "user" con ON DELETE CASCADE.
 // Negozi e utenti hanno nomi casuali (i file girano in parallelo sul database di sviluppo); il file cancella solo ciò
-// che ha creato.
+// che ha creato. Da ACC-T04 la pulizia notturna auth.cleanupLoginFailures, che un altro file può lanciare in qualunque
+// momento, cancella le righe di twoFactor non verificate con pending_since più vecchia di 15 minuti: nessuna riga di
+// questo file resta così fra due istruzioni.
 
 const owner = () => rolePool('owner');
 const POLICY_VIOLATION = /^new row violates row-level security policy/;
@@ -388,11 +392,16 @@ describe('tabelle twoFactor e passkey', () => {
     const id = await insertTwoFactor(user.id);
     expect(await pendingSinceAgeSeconds(id), 'all’inserimento, anche con un valore dato').toBeLessThan(5);
 
-    await owner().query(
-      `UPDATE public."twoFactor" SET "pending_since" = now() - interval '20 minutes' WHERE "id" = $1`,
+    // Retrodatata e verificata nella stessa istruzione (03, nota (7) del piano di ACC-T04): una riga non verificata
+    // di 20 minuti, rimasta tale fra due istruzioni, la cancellerebbe la pulizia lanciata da un altro file.
+    const backdated = await owner().query(
+      `UPDATE public."twoFactor" SET "pending_since" = now() - interval '20 minutes', "verified" = true
+        WHERE "id" = $1`,
       [id],
     );
-    await owner().query(`UPDATE public."twoFactor" SET "verified" = true WHERE "id" = $1`, [id]);
+    expect(backdated.rowCount, 'riga retrodatata e verificata').toBe(1);
+    expect(await pendingSinceAgeSeconds(id), 'verified nella stessa istruzione non lo tocca').toBeGreaterThan(19 * 60);
+    await owner().query(`UPDATE public."twoFactor" SET "backupCodes" = 'codici-nuovi' WHERE "id" = $1`, [id]);
     expect(await pendingSinceAgeSeconds(id), 'un’altra colonna non lo tocca').toBeGreaterThan(19 * 60);
 
     await owner().query(`UPDATE public."twoFactor" SET "secret" = 'segreto-nuovo' WHERE "id" = $1`, [id]);
@@ -442,5 +451,58 @@ describe('tabelle twoFactor e passkey', () => {
         code: '42501',
       });
     }
+  });
+});
+
+// ACC-T04: il contatore per utente dei fallimenti del secondo fattore (03 ACC-004, §Tabelle; nota (6) del piano di
+// ACC-T04). Tabella di piattaforma, senza shop_id: user_id text chiave primaria, con chiave esterna verso "user" e ON
+// DELETE CASCADE (la cancellazione di un utente, per esempio alla fine di purge_shop, porta via la sua riga); count,
+// window_start e last_failure_at obbligatori; alerted_at facoltativa (avviso «tentativi falliti» già prenotato nella
+// finestra). I permessi li prova il test di NEG-012 con l'elenco consentito.
+describe('tabella two_factor_failures', () => {
+  async function insertFailures(userId: string): Promise<void> {
+    await owner().query(
+      `INSERT INTO public.two_factor_failures (user_id, count, window_start, last_failure_at)
+       VALUES ($1, 1, now(), now())`,
+      [userId],
+    );
+  }
+
+  it('ACC-004: two_factor_failures ha le colonne di 03 §Tabelle: user_id text, count integer, window_start e last_failure_at timestamptz obbligatorie, alerted_at timestamptz facoltativa, e nessun’altra', async () => {
+    const columns = await columnsOf(['two_factor_failures']);
+    const shapes = Object.fromEntries(
+      columns.map((row) => [row.column, `${row.type} ${row.nullable === 'NO' ? 'NOT NULL' : 'NULL'}`]),
+    );
+    expect(shapes).toEqual({
+      user_id: 'text NOT NULL',
+      count: 'integer NOT NULL',
+      window_start: 'timestamp with time zone NOT NULL',
+      last_failure_at: 'timestamp with time zone NOT NULL',
+      alerted_at: 'timestamp with time zone NULL',
+    });
+  });
+
+  it('ACC-004: la chiave primaria di two_factor_failures è user_id: una seconda riga per lo stesso utente è rifiutata con 23505', async () => {
+    const primary = await owner().query<{ columns: string[] }>(
+      `SELECT array(SELECT a.attname::text FROM pg_attribute a
+                     WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) ORDER BY a.attnum) AS columns
+         FROM pg_constraint c
+        WHERE c.conrelid = to_regclass('public.two_factor_failures') AND c.contype = 'p'`,
+    );
+    expect(primary.rows).toEqual([{ columns: ['user_id'] }]);
+
+    const user = await newUser('contatore-doppio');
+    await insertFailures(user.id);
+    await expect(insertFailures(user.id)).rejects.toMatchObject({ code: '23505' });
+  });
+
+  it('ACC-004: two_factor_failures.user_id è una chiave esterna verso "user": un utente che non esiste è rifiutato, e cancellare un utente cancella la sua riga (ON DELETE CASCADE)', async () => {
+    await expect(insertFailures(`utente-inesistente-${randomUUID()}`)).rejects.toMatchObject({ code: '23503' });
+
+    const user = await newUser('contatore-cancellato');
+    await insertFailures(user.id);
+    await deleteTestUsers(owner(), [user.id]);
+    const left = await owner().query('SELECT 1 FROM public.two_factor_failures WHERE user_id = $1', [user.id]);
+    expect(left.rowCount).toBe(0);
   });
 });

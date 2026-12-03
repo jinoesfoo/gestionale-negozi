@@ -139,3 +139,38 @@ describe('errorMessage con lo stato della risposta', () => {
     expect(errorMessage(failure(400, 'SOMETHING_NEW', 'Something went wrong'), FALLBACK)).toBe(FALLBACK);
   });
 });
+
+// I 429 del contatore per utente del secondo fattore (03 ACC-004 e §Plugin `sessionPolicy`; riga di ACC-T04: nota della
+// quinta revisione di ACC-T03, nota (6) del piano e nota (c) della fase test). L'hook prima di verify-totp e
+// verify-backup-code risponde 429 con un codice del progetto, TWO_FACTOR_SLOW_DOWN o TWO_FACTOR_LOCKED, e un messaggio
+// italiano che dice quanto aspettare (per il blocco: 24 ore, oppure l'accesso con la passkey, che il blocco non tocca).
+// I due codici stanno in PROJECT_CODES: la pagina mostra quel messaggio e non «Troppi tentativi…», che resta per i 429
+// senza un codice noto, come quelli del limitatore di Better Auth; senza messaggio valgono le stesse riserve degli
+// altri codici del progetto.
+
+const COUNTER_MESSAGES: [string, string][] = [
+  ['TWO_FACTOR_SLOW_DOWN', 'Troppi codici sbagliati: riprova fra 16 secondi.'],
+  [
+    'TWO_FACTOR_LOCKED',
+    'Troppi codici sbagliati: il codice si potrà usare di nuovo fra 24 ore. Intanto puoi entrare con la passkey.',
+  ],
+];
+
+describe('errorMessage per i 429 del contatore del secondo fattore', () => {
+  it.each(COUNTER_MESSAGES)(
+    'ACC-004: il codice %s con il suo messaggio italiano e lo stato 429 mostra il suo messaggio, non «Troppi tentativi: riprova fra qualche minuto.»',
+    (code, message) => {
+      expect(errorMessage(failure(429, code, message), FALLBACK)).toBe(message);
+    },
+  );
+
+  it.each(COUNTER_MESSAGES)(
+    'ACC-004: %s è un codice del progetto: senza stato mostra il suo messaggio, e senza messaggio (assente o vuoto) ricade come gli altri codici del progetto, «Troppi tentativi…» con 429 e il testo di riserva senza stato',
+    (code, message) => {
+      expect(errorMessage({ code, message }, FALLBACK), 'senza stato').toBe(message);
+      expect(errorMessage(failure(429, code), FALLBACK), '429 senza messaggio').toBe(TOO_MANY_ATTEMPTS);
+      expect(errorMessage(failure(429, code, '  '), FALLBACK), '429 con il messaggio vuoto').toBe(TOO_MANY_ATTEMPTS);
+      expect(errorMessage({ code }, FALLBACK), 'senza stato né messaggio').toBe(FALLBACK);
+    },
+  );
+});

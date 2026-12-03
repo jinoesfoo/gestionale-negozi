@@ -84,6 +84,12 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
     app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
     app_worker: { table: ['SELECT', 'DELETE'] },
   },
+  // Migrazione 0015 (03 §Tabelle, ACC-T04): il contatore dei fallimenti del secondo fattore per intero ad app_user;
+  // app_worker legge e cancella le righe vecchie (pulizia di auth.cleanupLoginFailures).
+  two_factor_failures: {
+    app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+    app_worker: { table: ['SELECT', 'DELETE'] },
+  },
 };
 
 /** Gli schemi controllati: public dà solo USAGE ai due ruoli; pgboss (di app_jobs) non dà nulla ai ruoli di public. */

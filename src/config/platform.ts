@@ -51,6 +51,18 @@ export const platform = {
     twoFactor: { window: 900, max: 10 },
     passwordReset: { window: 900, max: 5 },
   },
+  /** Ritardo dei login con password per email: dopo delayAfter fallimenti in windowMinutes, min(2^(n−4), max) s. */
+  loginFailures: {
+    delayAfter: 5,
+    windowMinutes: 15,
+    maxDelaySeconds: 30,
+  },
+  /** Recupero della password (03 ACC-013): al più un link ogni minIntervalSeconds per account. */
+  passwordReset: {
+    minIntervalSeconds: 120,
+  },
+  /** Validità del link di recupero della password (03 ACC-013, resetPasswordTokenExpiresIn di Better Auth). */
+  passwordResetLinkMinutes: 30,
   /** Tentativi falliti del secondo fattore, per utente, in una finestra che parte dal primo fallimento. */
   twoFactorFailures: {
     /** Dopo questi tentativi ogni nuovo tentativo attende min(2^(n−5), maxDelaySeconds) secondi. */

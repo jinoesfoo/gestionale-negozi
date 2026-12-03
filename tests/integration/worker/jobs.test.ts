@@ -15,12 +15,41 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 // del worker, app_worker: DATABASE_URL = TEST_DATABASE_WORKER_URL) termina senza invio e con esito `suppressed`. Le
 // code esistono già: le crea il globalSetup dei test di integrazione con ensureQueues(). La coda di prova la crea e la
 // toglie questo file; le righe e i lavori di questo file si tolgono alla fine.
+// Da ACC-T04 registerJobs registra anche il gestore di auth.cleanupLoginFailures e ne scrive la pianificazione (03,
+// nota (7) del piano di ACC-T04): qui riceve un boss con i gestori veri e uno schedule che non fa nulla, perché una
+// pianificazione vera resterebbe in pgboss.schedule del database di sviluppo, che i test condividono con `pnpm worker`;
+// i gestori registrati si fermano tutti alla fine di ogni test.
 
 const DOMAIN = 'fon-t10-worker.example.com';
 const TEST_QUEUE = `test.fon-t10.${randomUUID()}`;
+const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const address = (tag: string) => `${tag}-${randomUUID()}@${DOMAIN}`;
 
 let boss: PgBoss;
+
+/** Il boss del worker per registerJobs: work() vero, schedule() che non scrive nulla nel database condiviso. */
+function withoutSchedules(): Pick<PgBoss, 'work' | 'schedule'> {
+  return { work: boss.work.bind(boss), schedule: async () => undefined };
+}
+
+/**
+ * L'istanza per accodare la mail di prova con priorità alta: il gestore di email.send prende i lavori per priorità e
+ * poi in ordine di creazione, uno ogni 2 secondi, e da ACC-T04 i file int-app che girano insieme accodano molte email
+ * (avvisi dei secondi fattori, link di recupero, browser nuovi); senza priorità la mail di prova potrebbe aspettarle
+ * tutte e superare i 20 secondi di `settled`. Il gestore, la coda e enqueueEmail restano quelli veri.
+ */
+function urgent(): { send: PgBoss['send'] } {
+  return {
+    send: ((name: string, data: object, options: { deleteAfterSeconds: number }) =>
+      boss.send(name, data, { ...options, priority: 10 })) as PgBoss['send'],
+  };
+}
+
+/** Ferma i gestori registrati da registerJobs. */
+async function stopRegisteredWorkers(): Promise<void> {
+  await boss.offWork('email.send');
+  await boss.offWork(CLEANUP_QUEUE);
+}
 
 /** Aspetta che il lavoro arrivi a uno stato finale; restituisce il lavoro. */
 async function settled(name: string, id: string, timeoutMs = 20_000) {
@@ -91,11 +120,11 @@ describe('lavori del worker', () => {
 
   it('FON-011: email.send, passando dalla coda, invia con il fornitore finto e apre il link cifrato', async () => {
     const sender = new FakeEmailSender();
-    await registerJobs(boss, { sender, isSuppressed: isEmailSuppressed });
+    await registerJobs(withoutSchedules(), { sender, isSuppressed: isEmailSuppressed });
     try {
       const to = address('destinatario');
       const link = `https://app.localhost/invito/${randomUUID()}`;
-      const id = await enqueueEmail(boss, { to, template: 'prova', data: {}, secrets: { link } });
+      const id = await enqueueEmail(urgent(), { to, template: 'prova', data: {}, secrets: { link } });
       expect(id).toBeTruthy();
       const job = await settled('email.send', id!);
       expect(job.state).toBe('completed');
@@ -103,7 +132,7 @@ describe('lavori del worker', () => {
       const message = sender.sent.find((sent) => sent.to === to);
       expect(message?.text).toContain(link);
     } finally {
-      await boss.offWork('email.send');
+      await stopRegisteredWorkers();
     }
   });
 
@@ -114,16 +143,16 @@ describe('lavori del worker', () => {
       email,
     ]);
     const sender = new FakeEmailSender();
-    await registerJobs(boss, { sender, isSuppressed: isEmailSuppressed });
+    await registerJobs(withoutSchedules(), { sender, isSuppressed: isEmailSuppressed });
     try {
-      const id = await enqueueEmail(boss, { to: email.toUpperCase(), template: 'prova', data: {} });
+      const id = await enqueueEmail(urgent(), { to: email.toUpperCase(), template: 'prova', data: {} });
       expect(id).toBeTruthy();
       const job = await settled('email.send', id!);
       expect(job.state).toBe('completed');
       expect(job.output).toEqual({ status: 'suppressed' });
       expect(sender.sent.filter((sent) => sent.to.toLowerCase() === email)).toEqual([]);
     } finally {
-      await boss.offWork('email.send');
+      await stopRegisteredWorkers();
     }
   });
 });

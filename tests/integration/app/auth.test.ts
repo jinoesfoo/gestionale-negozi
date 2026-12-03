@@ -3,6 +3,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { getAuth } from '@/server/auth/auth';
 import { type EnforcedSession, enforceSessionPolicy } from '@/server/auth/session-policy';
 import { closeDb } from '@/server/db/client';
+import { stopAppBoss } from '@/server/jobs/app-boss';
 import {
   ADMIN_HOST,
   APP_HOST,
@@ -16,6 +17,7 @@ import {
   setCookies,
   type TestUser,
 } from '../../fixtures/auth';
+import { deleteQueuedEmails } from '../../fixtures/auth-flows';
 import { closeRolePools, rolePool } from '../../fixtures/db';
 
 // Better Auth con l'adattatore Drizzle sul database dei test (03 §Better Auth e §Plugin `sessionPolicy`; ACC-T01). Le
@@ -23,6 +25,8 @@ import { closeRolePools, rolePool } from '../../fixtures/db';
 // app.localhost:3000 o admin.localhost:3000 (PUBLIC_BASE_DOMAIN=localhost in .env.test); il database è quello di
 // app_user (DATABASE_URL). Gli utenti li scrive il proprietario (tests/fixtures/auth.ts); le date si retrodatano con il
 // proprietario (00 §5). Il controllo dell'origine di Better Auth è acceso anche qui, dove NODE_ENV=test lo spegnerebbe.
+// I login di questo file vengono da un browser nuovo (senza __Host-known): da ACC-T04 ognuno accoda l'email di ACC-005
+// con l'istanza pg-boss dell'app, quindi alla fine il file cancella le email dei suoi utenti e ferma pg-boss.
 
 const owner = () => rolePool('owner');
 const SESSION_COOKIE = '__Host-ba.session_token';
@@ -40,10 +44,12 @@ afterEach(() => {
 });
 
 afterAll(async () => {
+  await deleteQueuedEmails(createdUsers.map((user) => user.email));
   await deleteTestUsers(
     owner(),
     createdUsers.map((user) => user.id),
   );
+  await stopAppBoss();
   await closeDb();
   await closeRolePools();
 });
@@ -284,17 +290,21 @@ describe('login e campi della sessione', () => {
 });
 
 describe('cookie della sessione', () => {
-  it('ACC-T01: il login imposta cookie che iniziano tutti con __Host-ba., con Path=/, Secure e HttpOnly e senza Domain', async () => {
+  // Da ACC-T04 il login imposta anche __Host-known, il browser riconosciuto di ACC-005 (03, nota (9) del piano di
+  // ACC-T04): non è un cookie di Better Auth, ma ha anch'esso il prefisso __Host-, e in più SameSite=Lax.
+  it('ACC-T01 ACC-005: il login imposta solo cookie __Host-ba.<nome> e __Host-known, tutti con Path=/, Secure e HttpOnly e senza Domain; __Host-known anche con SameSite=Lax', async () => {
     const user = await newUser('cookie');
     const { response } = await signIn(user, { rememberMe: false });
     const headers = setCookies(response);
     expect(headers.length).toBeGreaterThan(0);
     for (const header of headers) {
-      expect(header, header.split('=')[0]).toMatch(/^__Host-ba\./);
-      expect(header).toMatch(/;\s*Path=\/(;|$)/i);
-      expect(header).toMatch(/;\s*Secure(;|$)/i);
-      expect(header).toMatch(/;\s*HttpOnly(;|$)/i);
-      expect(header).not.toMatch(/;\s*Domain=/i);
+      const name = header.slice(0, header.indexOf('='));
+      expect(name.startsWith('__Host-ba.') || name === '__Host-known', name).toBe(true);
+      expect(header, name).toMatch(/;\s*Path=\/(;|$)/i);
+      expect(header, name).toMatch(/;\s*Secure(;|$)/i);
+      expect(header, name).toMatch(/;\s*HttpOnly(;|$)/i);
+      expect(header, name).not.toMatch(/;\s*Domain=/i);
+      if (name === '__Host-known') expect(header, name).toMatch(/;\s*SameSite=Lax(;|$)/i);
     }
   });
 

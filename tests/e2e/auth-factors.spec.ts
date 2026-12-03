@@ -4,6 +4,7 @@ import { createTestUser, deleteTestUsers, type TestUser } from '../fixtures/auth
 import { totpCode } from '../fixtures/totp';
 import { fixtureShopId } from './support/fixture-shops';
 import { closeJobsPool, deleteQueuedEmails, queuedEmails } from './support/jobs-pool';
+import { deleteLoginFailures } from './support/login-failures';
 import { closeOwnerPool, ownerPool } from './support/owner-pool';
 import { expectProxyNotFound, rawRequest } from './support/raw-request';
 import { addVirtualAuthenticator } from './support/webauthn';
@@ -38,6 +39,9 @@ async function newUser(label: string): Promise<TestUser> {
 
 test.afterAll(async () => {
   await deleteQueuedEmails(createdUsers.map((user) => user.email));
+  // Da ACC-T04 la password sbagliata di «messaggi in italiano» scrive una riga di login_failures (03 ACC-004), che non
+  // segue la cancellazione dell'utente: si cancella qui.
+  await deleteLoginFailures(createdUsers.map((user) => user.email));
   await deleteTestUsers(
     ownerPool(),
     createdUsers.map((user) => user.id),
