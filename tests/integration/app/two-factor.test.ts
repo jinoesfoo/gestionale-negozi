@@ -309,6 +309,23 @@ describe('login con TOTP e codici di recupero', () => {
       expect(accepted.status, 'lo stesso codice vale ancora').toBe(200);
     },
   );
+
+  // Nota (r) della sesta revisione di ACC-T03: verify-backup-code risponde solo senza sessione; con una sessione Better
+  // Auth consumerebbe il codice fuori dal login, senza le regole di kind né il contatore per utente.
+  it('ACC-003 NEG-010: verify-backup-code con la sessione password_totp di un utente con il TOTP risponde 404 NOT_FOUND e non consuma il codice, che vale poi per un login', async () => {
+    const user = await newUser('recupero-con-sessione');
+    const { backupCodes, cookie } = await activateTotp(owner(), user);
+    const code = backupCodes[0]!;
+    expect(await sessionOf(owner(), cookie)).toMatchObject({ kind: 'password_totp' });
+
+    const refused = await call('/two-factor/verify-backup-code', { cookie, body: { code } });
+    expect(await statusAndCode(refused)).toEqual({ status: 404, code: 'NOT_FOUND' });
+
+    const login = await startTotpSignIn(user);
+    const accepted = await call('/two-factor/verify-backup-code', { cookie: login.cookie, body: { code } });
+    expect(accepted.status, 'lo stesso codice vale per il login').toBe(200);
+    expect(await sessionOf(owner(), cookiePair(accepted, COOKIE.session)!)).toMatchObject({ kind: 'password_totp' });
+  });
 });
 
 describe('codici di recupero', () => {

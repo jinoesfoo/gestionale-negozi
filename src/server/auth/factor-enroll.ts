@@ -7,6 +7,10 @@
 //   `factor-enroll:<SHA-256 esadecimale del token>` (00 §4.3) con valore l'id dell'utente e scadenza 15 minuti, e accoda
 //   l'email con il link /sicurezza/conferma/<token>, cifrato nel lavoro. Controllo del minuto, cancellazione e
 //   scrittura stanno in un'unica transazione (startFactorEnrollRequest, auth-counters.ts), con l'orologio del database.
+//   L'email si accoda dopo il commit: se non si accoda (anche quando pg-boss non parte), la riga appena scritta si
+//   cancella (deleteFactorEnrollRow), il log scrive la causa senza l'indirizzo e la risposta è 500
+//   FACTOR_ENROLL_EMAIL_NOT_QUEUED, senza l'errore originale; così la richiesta non conta per il minuto (03, riga di
+//   ACC-T03, nota (o) della sesta revisione). Se non si cancella nemmeno la riga, il log ne scrive il DbError.
 // - POST /factor-enroll/confirm { token }: sessione password dello stesso utente (un altro utente: 403 senza consumare
 //   il token); consumo con una cancellazione condizionata (riga assente, scaduta o già usata: 410); factorEnrollUntil =
 //   adesso + 10 minuti sulla sola sessione corrente; riga factor_enroll_confirmed.
@@ -14,8 +18,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { APIError, createAuthEndpoint, sessionMiddleware } from 'better-auth/api';
 import { z } from 'zod';
 import { platform } from '@/config/platform';
+import { withoutAddress } from '@/lib/errors';
 import {
   consumeFactorEnrollRow,
+  deleteFactorEnrollRow,
   FACTOR_ENROLL_PREFIX,
   factorEnrollOwner,
   startFactorEnrollRequest,
@@ -55,19 +61,37 @@ export function factorEnrollEndpoints(publicBaseDomain: string) {
       // Controllo del minuto, cancellazione e scrittura in un'unica transazione: due richieste simultanee non mandano
       // due link.
       const token = randomBytes(32).toString('base64url');
+      const identifier = factorEnrollIdentifier(token);
       const started = await startFactorEnrollRequest({
         userId: user.id,
-        identifier: factorEnrollIdentifier(token),
+        identifier,
         linkMinutes: platform.factors.enrollLinkMinutes,
         intervalSeconds: platform.factors.enrollRequestIntervalSeconds,
       });
       if (!started) return ctx.json({ status: true });
-      await enqueueEmail(await getAppBoss(), {
-        to: user.email,
-        template: 'factor-enroll-confirm',
-        data: {},
-        secrets: { link: `${linkBase}${token}` },
-      });
+      try {
+        await enqueueEmail(await getAppBoss(), {
+          to: user.email,
+          template: 'factor-enroll-confirm',
+          data: {},
+          secrets: { link: `${linkBase}${token}` },
+        });
+      } catch (error) {
+        // Senza l'email la riga farebbe rispondere «inviato» alle richieste del minuto successivo: si cancella.
+        await deleteFactorEnrollRow(identifier, user.id).catch((cleanupError: unknown) => {
+          console.error(
+            'Link di conferma del primo fattore: riga non cancellata dopo il mancato accodamento.',
+            cleanupError,
+          );
+        });
+        // L'errore originale non risale: better-call lo scriverebbe intero nel log, e un errore di PostgreSQL
+        // sull'inserimento del lavoro può riportare i valori della riga, con l'indirizzo in chiaro (00 §4.2).
+        console.error(`Link di conferma del primo fattore non accodato (${withoutAddress(error, user.email)}).`);
+        throw new APIError('INTERNAL_SERVER_ERROR', {
+          code: 'FACTOR_ENROLL_EMAIL_NOT_QUEUED',
+          message: 'Non siamo riusciti a mandare il link: riprova tra poco.',
+        });
+      }
       return ctx.json({ status: true });
     },
   );

@@ -3,9 +3,9 @@
 // util.format dei suoi argomenti: un Error passato da solo si legge come lo mostra util.inspect, con le sue proprietà
 // (per esempio il codice SQLSTATE di un DbError) e la sua cause. Gli spy si ripristinano alla fine della chiamata, solo
 // se sono ancora al loro posto: il finally tardivo di un test scaduto a richiesta aperta non tocca quelli del test
-// successivo. I file che li usano attorno a una richiesta (tests/integration/app/session-hooks.test.ts e
-// factor-change-email.test.ts) li ripristinano anche in afterEach (vi.restoreAllMocks); con chiamate sincrone, come in
-// tests/unit/server/auth/options.test.ts, basta il finally.
+// successivo. I file che li usano attorno a una richiesta (in tests/integration/app/ session-hooks.test.ts,
+// factor-change-email.test.ts, factor-enroll.test.ts e pwned-check.test.ts) li ripristinano anche in afterEach
+// (vi.restoreAllMocks); con chiamate sincrone, come in tests/unit/server/auth/options.test.ts, basta il finally.
 import { format } from 'node:util';
 import { vi } from 'vitest';
 

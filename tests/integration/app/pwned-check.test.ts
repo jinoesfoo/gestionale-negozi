@@ -3,8 +3,9 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { getAuth } from '@/server/auth/auth';
 import { closeDb } from '@/server/db/client';
 import { stopAppBoss } from '@/server/jobs/app-boss';
-import { createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
-import { bodyOf, call, deleteQueuedEmails, platformAudit, signIn } from '../../fixtures/auth-flows';
+import { ADMIN_HOST, createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
+import { bodyOf, call, deleteQueuedEmails, platformAudit, signIn, statusAndCode } from '../../fixtures/auth-flows';
+import { withConsole } from '../../fixtures/console';
 import { closeRolePools, rolePool } from '../../fixtures/db';
 
 // Controllo delle password trapelate con fallback (03 ACC-002, §Better Auth, «Plugin», pwnedCheck; ACC-T03). Il servizio
@@ -13,7 +14,8 @@ import { closeRolePools, rolePool } from '../../fixtures/db';
 // nessuna risposta (timeout di 3 secondi). Con il servizio non raggiungibile la password è accettata e il registro di
 // piattaforma ha pwned_check_skipped con actor_user_id dell'utente: su /change-password dalla sessione, su
 // /reset-password dalla riga del token in verification (letta con findVerificationValue). La riga si scrive solo se
-// l'endpoint riesce. Il controllo non si esegue all'accesso.
+// l'endpoint riesce. Il controllo non si esegue all'accesso. pwnedCheck è registrato dopo sessionPolicy (nota (t) della
+// sesta revisione di ACC-T03): su admin /reset-password risponde 404 prima che l'hook cerchi la riga del token.
 
 const owner = () => rolePool('owner');
 const createdUsers: TestUser[] = [];
@@ -26,6 +28,9 @@ async function newUser(label: string): Promise<TestUser> {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // Anche gli spy di vi.spyOn (la ricerca della riga del token, la console): un rifiuto simulato e mai consumato non
+  // resta armato per i test successivi del file.
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -127,7 +132,7 @@ describe('pwnedCheck su /change-password', () => {
     expect(await skippedRows(user.id)).toEqual([]);
   });
 
-  it('ACC-002: con il servizio che risponde «non trapelata» la password è accettata senza righe di registro', async () => {
+  it('ACC-002: con il servizio che risponde «non trapelata» la password è accettata senza righe pwned_check_skipped', async () => {
     const user = await newUser('non-trapelata');
     const fake = stubServiceLeaking('una-password-diversa-da-quella-nuova');
     const { cookie } = await signIn(user);
@@ -225,6 +230,24 @@ describe('pwnedCheck su /reset-password', () => {
     const response = await call('/reset-password', { body: { token: 'token-inventato', newPassword: newPassword() } });
     expect(response.status).toBe(400);
     expect(await skippedRows(user.id)).toEqual([]);
+  });
+
+  // Nota (t) della sesta revisione di ACC-T03: pwnedCheck è registrato dopo sessionPolicy, e gli hook prima degli
+  // endpoint girano nell'ordine dei plugin: l'hook di pwnedCheck legge la riga del token solo dopo i controlli
+  // dell'host e dell'elenco consentito. La ricerca si simula in errore sull'adattatore interno, lo stesso oggetto di
+  // ogni richiesta, così vale con l'identificatore in chiaro e con quello cifrato (ACC-T04).
+  it('ACC-002 NEG-010: su admin /reset-password con un token risponde 404 NOT_FOUND senza cercare la riga del token, anche con la ricerca in errore', async () => {
+    const user = await newUser('reset-su-admin');
+    const token = await resetToken(user.id);
+    const { internalAdapter } = await getAuth().$context;
+    const lookup = vi
+      .spyOn(internalAdapter, 'findVerificationValue')
+      .mockRejectedValue(new Error('lettura di verification non riuscita'));
+    const { response } = await withConsole(() =>
+      call('/reset-password', { host: ADMIN_HOST, body: { token, newPassword: newPassword() } }),
+    );
+    expect(await statusAndCode(response)).toEqual({ status: 404, code: 'NOT_FOUND' });
+    expect(lookup, 'nessuna ricerca della riga del token').not.toHaveBeenCalled();
   });
 });
 

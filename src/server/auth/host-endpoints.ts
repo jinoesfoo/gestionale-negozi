@@ -1,10 +1,13 @@
 // Elenco consentito degli endpoint di Better Auth per host (03 §Better Auth, «Elenco consentito per host»; ACC-T03).
 // Funzione pura, usata dall'hook di sessionPolicy prima di ogni endpoint, dopo il controllo di originHost: un endpoint
 // non consentito su quell'host risponde 404, come una route inesistente. Il confronto è per percorso intero; i percorsi
-// con `*` della specifica (`/sign-in/*`, `/passkey/*`, `invites/*`, `factor-enroll/*`) valgono per un solo segmento.
-// Su admin alcuni endpoint dipendono dalla sessione: la registrazione della passkey per sessioni enrollment o di
-// amministratori della piattaforma; le modifiche dei fattori e verify-totp o verify-backup-code con una sessione solo
-// per amministratori; verify-totp e verify-backup-code senza sessione (login) per chiunque.
+// con `*` della specifica (`/sign-in/*`, `invites/*`, `factor-enroll/*`) valgono per un solo segmento; dei `/passkey/*`
+// su app rispondono solo i sei nominati (login, registrazione, elenco e rimozione: non `/passkey/update-passkey`, 03,
+// riga di ACC-T03, nota (p) della sesta revisione). `/two-factor/verify-backup-code` risponde solo senza sessione, su
+// entrambi gli host: con una sessione, anche scaduta (l'elenco viene prima del controllo della durata), Better Auth
+// consumerebbe il codice fuori dal login (nota (r) della sesta revisione). Su admin alcuni endpoint dipendono dalla
+// sessione: la registrazione della passkey per sessioni enrollment o di amministratori della piattaforma; le modifiche
+// dei fattori e verify-totp con una sessione solo per amministratori; verify-totp senza sessione (login) per chiunque.
 
 export type AuthHostKind = 'app' | 'admin';
 
@@ -49,6 +52,9 @@ const oneSegment = (prefix: string) => new RegExp(`^/${prefix}/[^/]+$`);
 
 const SIGN_IN = oneSegment('sign-in');
 
+/** Il login con un codice di recupero: su entrambi gli host, solo senza sessione. */
+const BACKUP_CODE_LOGIN = '/two-factor/verify-backup-code';
+
 const APP_EXACT = new Set([
   '/get-session',
   '/sign-out',
@@ -59,14 +65,19 @@ const APP_EXACT = new Set([
   '/change-password',
   '/request-password-reset',
   '/reset-password',
+  '/passkey/generate-authenticate-options',
+  '/passkey/verify-authentication',
+  '/passkey/generate-register-options',
+  '/passkey/verify-registration',
+  '/passkey/list-user-passkeys',
+  '/passkey/delete-passkey',
   '/two-factor/enable',
   '/two-factor/verify-totp',
-  '/two-factor/verify-backup-code',
   '/two-factor/disable',
   '/two-factor/generate-backup-codes',
 ]);
 
-const APP_PATTERNS = [SIGN_IN, oneSegment('passkey'), oneSegment('invites'), oneSegment('factor-enroll')];
+const APP_PATTERNS = [SIGN_IN, oneSegment('invites'), oneSegment('factor-enroll')];
 
 const ADMIN_ALWAYS = new Set([
   '/get-session',
@@ -76,8 +87,8 @@ const ADMIN_ALWAYS = new Set([
   '/admin-enrollment/start',
 ]);
 
-/** Su admin, il login con il secondo fattore senza sessione; con una sessione, solo per gli amministratori. */
-const ADMIN_TWO_FACTOR_LOGIN = new Set(['/two-factor/verify-totp', '/two-factor/verify-backup-code']);
+/** Su admin, il login con il TOTP senza sessione; con una sessione (aggiunta del TOTP), solo per gli amministratori. */
+const ADMIN_TOTP = '/two-factor/verify-totp';
 
 /** Su admin, la registrazione della passkey: sessione enrollment o di un amministratore. */
 const ADMIN_REGISTRATION = new Set(['/passkey/generate-register-options', '/passkey/verify-registration']);
@@ -92,11 +103,12 @@ const ADMIN_ONLY = new Set([
 
 /** Vero se l'endpoint risponde su quell'host, per quella sessione. */
 export function isEndpointAllowed({ host, path, sessionKind, isPlatformAdmin }: EndpointAccessInput): boolean {
-  if (host === 'app') return APP_EXACT.has(path) || APP_PATTERNS.some((pattern) => pattern.test(path));
   const hasSession = sessionKind !== null;
+  if (path === BACKUP_CODE_LOGIN) return !hasSession;
+  if (host === 'app') return APP_EXACT.has(path) || APP_PATTERNS.some((pattern) => pattern.test(path));
   const admin = hasSession && isPlatformAdmin;
   if (ADMIN_ALWAYS.has(path) || SIGN_IN.test(path)) return true;
-  if (ADMIN_TWO_FACTOR_LOGIN.has(path)) return !hasSession || admin;
+  if (path === ADMIN_TOTP) return !hasSession || admin;
   if (ADMIN_REGISTRATION.has(path)) return sessionKind === 'enrollment' || admin;
   if (ADMIN_ONLY.has(path)) return admin;
   return false;

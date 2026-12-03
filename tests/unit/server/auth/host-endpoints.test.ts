@@ -4,10 +4,12 @@ import { authHostKind, type EndpointAccessInput, isEndpointAllowed } from '@/ser
 // Elenco consentito degli endpoint di Better Auth per host (03 §Better Auth, «Elenco consentito per host»; ACC-T03,
 // nota (8) del piano: funzione pura in src/server/auth/host-endpoints.ts, usata dall'hook prima degli endpoint di
 // sessionPolicy). Un endpoint non consentito su quell'host risponde 404 come una route inesistente. Su app rispondono
-// login, passkey, cambio e recupero password, sessioni, inviti, factor-enroll e cinque endpoint di /two-factor/*; su
-// admin il login (password, passkey, TOTP e codici di recupero senza sessione), get-session e sign-out, e le
-// registrazioni e modifiche dei fattori solo per sessioni enrollment o di amministratori della piattaforma. Su entrambi
-// ogni altro endpoint (per esempio /update-user, /sign-up/*, /two-factor/get-totp-uri) risponde 404.
+// login, passkey (i sei endpoint di login, registrazione, elenco e rimozione), cambio e recupero password, sessioni,
+// inviti, factor-enroll e cinque endpoint di /two-factor/*; su admin il login (password, passkey, TOTP e codici di
+// recupero senza sessione), get-session e sign-out, e le registrazioni e modifiche dei fattori solo per sessioni
+// enrollment o di amministratori della piattaforma. Su entrambi ogni altro endpoint (per esempio /update-user,
+// /sign-up/*, /two-factor/get-totp-uri, /passkey/update-passkey) risponde 404, e /two-factor/verify-backup-code
+// risponde solo senza sessione (note (p) e (r) della sesta revisione di ACC-T03).
 // authHostKind riconosce i due host di login del dominio (con localhost le varianti con la porta 3000) e nessun altro.
 
 const ANONYMOUS = { sessionKind: null, isPlatformAdmin: false } as const;
@@ -54,12 +56,13 @@ const APP_ALLOWED = [
   '/factor-enroll/confirm',
   '/two-factor/enable',
   '/two-factor/verify-totp',
-  '/two-factor/verify-backup-code',
   '/two-factor/disable',
   '/two-factor/generate-backup-codes',
 ];
 
 const APP_NOT_FOUND = [
+  '/passkey/update-passkey',
+  '/passkey/inesistente',
   '/two-factor/get-totp-uri',
   '/two-factor/send-otp',
   '/two-factor/verify-otp',
@@ -206,6 +209,19 @@ describe('isEndpointAllowed', () => {
       for (const sessionKind of [null, 'password', 'password_totp', 'passkey', 'enrollment']) {
         for (const isPlatformAdmin of [false, true]) {
           const input = { host, path: '/two-factor/get-totp-uri', sessionKind, isPlatformAdmin };
+          expect(isEndpointAllowed(input), JSON.stringify(input)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('ACC-003 NEG-010: /two-factor/verify-backup-code risponde senza sessione su entrambi gli host e 404 con qualunque sessione, anche di un amministratore', () => {
+    for (const host of ['app', 'admin'] as const) {
+      const login = { host, path: '/two-factor/verify-backup-code', sessionKind: null, isPlatformAdmin: false };
+      expect(isEndpointAllowed(login), JSON.stringify(login)).toBe(true);
+      for (const sessionKind of ['password', 'password_totp', 'passkey', 'enrollment']) {
+        for (const isPlatformAdmin of [false, true]) {
+          const input = { host, path: '/two-factor/verify-backup-code', sessionKind, isPlatformAdmin };
           expect(isEndpointAllowed(input), JSON.stringify(input)).toBe(false);
         }
       }

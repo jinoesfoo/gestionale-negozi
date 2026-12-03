@@ -3,7 +3,8 @@
 // configurazione di Better Auth. Gli identificativi di Better Auth stanno tra virgolette doppie (00 §6). Connessione
 // dell'app (DATABASE_URL, app_user); gli errori escono come DbError, senza i dati della riga (00 §4.2).
 // In ACC-T03: i fattori dell'utente (ACC-008), le righe di twoFactor non verificate, la passkey di un login, le righe
-// del link di conferma del primo fattore (factor-enroll:) e is_platform_admin. ACC-T04 vi aggiunge i contatori,
+// del link di conferma del primo fattore (factor-enroll:, compresa la cancellazione della riga di una richiesta la cui
+// email non si accoda) e is_platform_admin. ACC-T04 vi aggiunge i contatori,
 // known_logins e la cancellazione delle righe 2fa-*.
 import type { PoolClient, QueryResultRow } from 'pg';
 import { getPool } from './client';
@@ -126,6 +127,15 @@ export async function startFactorEnrollRequest(request: FactorEnrollRequest): Pr
     client.off('error', onError);
     client.release(broken ? new Error('Connessione scartata dopo un errore.') : undefined);
   }
+}
+
+/**
+ * Cancella la riga del link scritta da startFactorEnrollRequest quando l'email non si accoda (03, riga di ACC-T03, nota
+ * (o) della sesta revisione): per identificatore, l'hash del token di quella sola richiesta, e utente, così non tocca
+ * mai la riga di un'altra richiesta, nemmeno di una arrivata dopo il minuto che ha già cancellato questa.
+ */
+export async function deleteFactorEnrollRow(identifier: string, userId: string): Promise<void> {
+  await query(`DELETE FROM public."verification" WHERE "identifier" = $1 AND "value" = $2`, [identifier, userId]);
 }
 
 /** L'utente della riga del link ancora valida, o null se la riga manca o è scaduta. */

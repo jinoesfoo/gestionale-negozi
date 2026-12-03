@@ -97,13 +97,16 @@ const pluginsOf = (options: typeof PRODUCTION) => options.plugins as unknown as 
 const pluginById = (options: typeof PRODUCTION, id: string) => pluginsOf(options).find((plugin) => plugin.id === id);
 
 describe('plugin', () => {
-  it('ACC-005 ACC-008: i plugin sono twoFactor, passkey, pwnedCheck e sessionPolicy, in questo ordine', () => {
+  // sessionPolicy dopo twoFactor e passkey (i suoi hook dopo gli endpoint vedono newSession già sistemata da
+  // twoFactor); pwnedCheck per ultimo, così il suo hook prima di /reset-password gira dopo i controlli dell'host e
+  // dell'elenco consentito di sessionPolicy (03, riga di ACC-T03, nota (t) della sesta revisione).
+  it('ACC-002 ACC-005 ACC-008: i plugin sono twoFactor, passkey, sessionPolicy e pwnedCheck, in questo ordine', () => {
     for (const options of [PRODUCTION, LOCAL]) {
       expect(pluginsOf(options).map((plugin) => plugin.id)).toEqual([
         'two-factor',
         'passkey',
-        'pwned-check',
         'session-policy',
+        'pwned-check',
       ]);
     }
   });

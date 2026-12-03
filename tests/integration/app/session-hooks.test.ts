@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { DatabaseError } from 'pg';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { getAuth } from '@/server/auth/auth';
-import { closeDb, getPool } from '@/server/db/client';
+import { closeDb } from '@/server/db/client';
 import { stopAppBoss } from '@/server/jobs/app-boss';
 import { ADMIN_HOST, cookiePair, createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
 import {
@@ -15,6 +14,7 @@ import {
   enableTotp,
   expiresCookie,
   insertPasskey,
+  passkeysOf,
   platformActions,
   platformAudit,
   queuedEmails,
@@ -30,6 +30,7 @@ import {
 } from '../../fixtures/auth-flows';
 import { type Logged, withConsole } from '../../fixtures/console';
 import { closeRolePools, rolePool } from '../../fixtures/db';
+import { FAILURE_CODE, withQueryFailure } from '../../fixtures/db-failure';
 import { totpCode } from '../../fixtures/totp';
 
 // L'hook di sessionPolicy prima di ogni endpoint di Better Auth e gli hook del database (03 §Better Auth, «Elenco
@@ -40,7 +41,8 @@ import { totpCode } from '../../fixtures/totp';
 // SESSION_EXPIRED. La rotazione si riconosce dal percorso: un login con il cookie di un'altra sessione nel browser non
 // copia nulla. session_created e session_revoked li scrivono gli hook del database. Nota (f) della terza revisione di
 // ACC-T03: un cambio di fattori senza sessione risponde 401 già nell'hook, con il messaggio del progetto, e
-// verify-totp con il cookie di una sessione appena revocata per durata resta un login.
+// verify-totp con il cookie di una sessione appena revocata per durata resta un login. Note (p) e (w) della sesta
+// revisione: su app /passkey/update-passkey risponde 404, e /change-password riuscito scrive password_changed.
 
 const owner = () => rolePool('owner');
 const createdUsers: TestUser[] = [];
@@ -109,6 +111,20 @@ describe('elenco consentito per host', () => {
     expect(name.rows[0]!.name).toBe('Utente elenco-app');
     // Controllo positivo: list-sessions su app risponde.
     expect((await call('/list-sessions', { cookie, method: 'GET' })).status).toBe(200);
+  });
+
+  // Nota (p) della sesta revisione di ACC-T03: su app dei /passkey/* rispondono solo i sei endpoint di login,
+  // registrazione, elenco e rimozione. Il test usa la passkey dell'utente della sessione: con un id inesistente
+  // l'endpoint risponderebbe già 404, ma con il codice PASSKEY_NOT_FOUND, e con la passkey di un altro utente 401.
+  it('NEG-010 ACC-006: su app /passkey/update-passkey risponde 404 NOT_FOUND anche alla sessione password del proprietario della passkey, e il nome non cambia; list-user-passkeys con la stessa sessione risponde 200', async () => {
+    const user = await newUser('rinomina-passkey');
+    const passkey = await insertPasskey(owner(), user.id, 'Nome dato alla registrazione');
+    const { cookie } = await signIn(user);
+    const response = await call('/passkey/update-passkey', { cookie, body: { id: passkey.id, name: 'Nome nuovo' } });
+    expect(await statusAndCode(response)).toEqual({ status: 404, code: 'NOT_FOUND' });
+    expect((await passkeysOf(owner(), user.id)).map((row) => row.name)).toEqual(['Nome dato alla registrazione']);
+    // Controllo positivo: con la stessa sessione l'elenco delle passkey su app risponde.
+    expect((await call('/passkey/list-user-passkeys', { cookie, method: 'GET' })).status).toBe(200);
   });
 
   it('NEG-010: su admin list-sessions, revoke-other-sessions, change-password, request-password-reset, passkey/list-user-passkeys e factor-enroll/request rispondono 404', async () => {
@@ -332,42 +348,11 @@ describe('lettura della sessione che non riesce nell’hook', () => {
 });
 
 // Nota (l) della quinta revisione di ACC-T03: un errore del database non porta token, password, email né altri dati
-// nei log, su nessun percorso di Better Auth (00 §4.2). Il guasto si simula nel pool dell'app: pool.query rifiuta, con un
-// errore di PostgreSQL, le sole query che hanno fra i parametri il valore dato (il secondo argomento, come lo passa
-// drizzle-orm), così il DrizzleQueryError, con i parametri nel messaggio, nasce davvero da drizzle. Ogni chiamata dei
+// nei log, su nessun percorso di Better Auth (00 §4.2). Il guasto si simula nel pool dell'app (withQueryFailure di
+// tests/fixtures/db-failure.ts): pool.query rifiuta, con un errore di PostgreSQL, le sole query che hanno fra i parametri
+// il valore dato, così il DrizzleQueryError, con i parametri nel messaggio, nasce davvero da drizzle. Ogni chiamata dei
 // metodi della console si legge come la scrive Node, con util.format dei suoi argomenti (tests/fixtures/console.ts).
 describe('errori del database senza valori nel log', () => {
-  /** Il codice SQLSTATE del guasto simulato: connessione chiusa dall'amministratore del database. */
-  const FAILURE_CODE = '57P01';
-
-  /** L'errore di PostgreSQL come lo restituisce pg: DatabaseError con severity e codice SQLSTATE. */
-  function pgFailure(): Error {
-    return Object.assign(new DatabaseError('terminating connection due to administrator command', 0, 'error'), {
-      severity: 'FATAL',
-      code: FAILURE_CODE,
-    });
-  }
-
-  /** Esegue `run` con il pool dell'app che rifiuta le query i cui parametri soddisfano `fails`; le altre vanno avanti. */
-  async function withQueryFailure<T>(
-    fails: (params: readonly unknown[]) => boolean,
-    run: () => Promise<T>,
-  ): Promise<T> {
-    const pool = getPool();
-    const query = pool.query.bind(pool) as (...args: unknown[]) => Promise<unknown>;
-    const spy = vi.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
-      const params = args[1];
-      return Array.isArray(params) && fails(params) ? Promise.reject(pgFailure()) : query(...args);
-    }) as never);
-    try {
-      return await run();
-    } finally {
-      // Solo se è ancora al suo posto: dopo un test scaduto l'afterEach l'ha già ripristinato, e il test successivo
-      // può averne messo uno suo (tests/fixtures/console.ts).
-      if (Object.is(pool.query, spy)) spy.mockRestore();
-    }
-  }
-
   /** Nessuna riga della console contiene uno dei valori dati. */
   function expectNoValues(logged: Logged, values: Record<string, string>): void {
     const text = logged.all.join('\n');
@@ -550,5 +535,34 @@ describe('registro delle sessioni (OPS-020)', () => {
       [ids[1]!.id, ids[2]!.id].sort(),
     );
     expect((await sessionsOf(owner(), user.id)).map((row) => row.id)).toEqual([ids[0]!.id]);
+  });
+});
+
+// Nota (w) della sesta revisione di ACC-T03: /change-password riscrive la password con l'adattatore di Better Auth, e
+// la riga password_changed la scrive un hook di sessionPolicy dopo l'endpoint, solo se è riuscito, con audit_platform.
+describe('cambio della password (OPS-020)', () => {
+  it('OPS-020 ACC-002: /change-password riuscito scrive password_changed con autore l’utente; uno con la password attuale sbagliata non scrive nulla', async () => {
+    stubPwnedServiceClean();
+    const user = await newUser('cambio-password-registro');
+    const { cookie } = await signIn(user);
+
+    const refused = await call('/change-password', {
+      cookie,
+      body: { currentPassword: 'una-password-sbagliata', newPassword: `nuova-${randomUUID()}` },
+    });
+    expect(await statusAndCode(refused), 'password attuale sbagliata').toEqual({
+      status: 400,
+      code: 'INVALID_PASSWORD',
+    });
+    expect(await platformActions(owner(), user.id, ['password_changed'])).toEqual([]);
+
+    const response = await call('/change-password', {
+      cookie,
+      body: { currentPassword: user.password, newPassword: `nuova-${randomUUID()}` },
+    });
+    expect(response.status).toBe(200);
+    expect(await platformAudit(owner(), user.id, ['password_changed'])).toMatchObject([
+      { actor_type: 'user', actor_user_id: user.id, object_type: 'user', object_id: user.id, shop_id: null },
+    ]);
   });
 });

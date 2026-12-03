@@ -4,7 +4,8 @@
 //   `lastActivityAt` con il predefinito dell'ora attuale; `passkeyId`, `fromInvite` e `factorEnrollUntil` facoltativi.
 // - Hook del database: session.create.before (beforeSessionCreate: `kind` e gli altri campi dal percorso, rotazioni
 //   riconosciute solo dal percorso), session.create.after e session.delete.after (righe session_created e
-//   session_revoked, OPS-020: il registro rispecchia ogni scrittura, compresa la sessione provvisoria del TOTP).
+//   session_revoked, OPS-020: il registro rispecchia ogni creazione e cancellazione di sessione, compresa la sessione
+//   provvisoria del TOTP; le altre scritture senza riga sono in src/config/audit-exempt.ts).
 // - Hook prima di ogni endpoint, che legge la sessione senza scambiare un errore per «nessuna sessione» (un errore
 //   della lettura ferma la richiesta con 500), poi nell'ordine: originHost (401 FOREIGN_HOST_SESSION con i cookie fatti
 //   scadere), elenco consentito per host (404), checkSessionPolicy (sessione scaduta revocata: sugli endpoint di login
@@ -13,19 +14,21 @@
 //   (factor-rules.ts), e le annotazioni su ctx.context per gli hook dopo (rememberMe dalla query del login con
 //   passkey, riga twoFactor non verificata).
 // - Hook dopo gli endpoint: login con passkey (passkeyId, cookie riemesso secondo rememberMe, utente passato da
-//   parseUserOutput), promozione sul posto dopo la registrazione della passkey, righe di registro ed email a ogni
-//   aggiunta e rimozione dei fattori e alla rigenerazione dei codici di recupero.
+//   parseUserOutput), righe di registro ed email a ogni aggiunta e rimozione dei fattori e alla rigenerazione dei
+//   codici di recupero (dopo la registrazione della passkey prima la riga, poi la promozione sul posto), riga
+//   password_changed dopo /change-password riuscito.
 // - Gli endpoint factor-enroll/* (factor-enroll.ts).
 // - checkSessionPolicy(session, now), funzione pura delle durate di ACC-007, ed enforceSessionPolicy(session), che ne
 //   applica la decisione con l'adattatore interno di Better Auth: revoca la sessione scaduta o aggiorna lastActivityAt.
 // Va registrato in plugins[] dopo twoFactor e passkey (03 §Better Auth): i suoi hook dopo vedono ctx.context.newSession
-// già sistemata da quelli dei due plugin.
+// già sistemata da quelli dei due plugin. pwnedCheck viene dopo di lui, così il suo hook prima di /reset-password gira
+// dopo i controlli dell'host e dell'elenco consentito (03, riga di ACC-T03, nota (t) della sesta revisione).
 import { tryGetCurrentAuthEndpointContext } from '@better-auth/core/context';
 import { APIError, type BetterAuthPlugin, type GenericEndpointContext, type Session } from 'better-auth';
 import { createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
 import { parseUserOutput } from 'better-auth/db';
-import { errorMessage } from '@/lib/errors';
+import { withoutAddress } from '@/lib/errors';
 import {
   deleteUnverifiedTwoFactor,
   findPasskey,
@@ -268,13 +271,16 @@ export async function enforceSessionPolicy(
   return decision;
 }
 
-/** Gli endpoint di login: con una sessione scaduta si prosegue come anonimi. */
+/**
+ * Gli endpoint di login: con una sessione scaduta si prosegue come anonimi. Non /two-factor/verify-backup-code, che
+ * con una sessione, anche scaduta, risponde già 404 dall'elenco per host (03, riga di ACC-T03, nota (r) della sesta
+ * revisione).
+ */
 const LOGIN_ENDPOINTS = new Set([
   '/sign-in/email',
   '/passkey/generate-authenticate-options',
   '/passkey/verify-authentication',
   '/two-factor/verify-totp',
-  '/two-factor/verify-backup-code',
   '/request-password-reset',
   '/reset-password',
   '/invites/accept',
@@ -369,13 +375,6 @@ async function loadSession(ctx: GenericEndpointContext, cookies: AuthCookies) {
   });
   if (row !== null && row.session.expiresAt.getTime() >= Date.now()) throw sessionReadFailed();
   return null;
-}
-
-/** Il messaggio d'errore per il log, senza l'indirizzo email dato, in qualunque maiuscolo (00 §4.2). */
-function withoutAddress(error: unknown, email: string): string {
-  const message = errorMessage(error);
-  if (email === '') return message;
-  return message.replace(new RegExp(email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '<indirizzo>');
 }
 
 export interface SessionPolicyOptions {
@@ -577,20 +576,30 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
       const passkeyId = typeof returned?.id === 'string' ? returned.id : null;
       if (passkeyId === null) return;
       const row = current.session as PolicySessionRow;
+      const recordAdded = () =>
+        recordFactorChange(
+          user,
+          'passkey_added',
+          'passkey',
+          passkeyId,
+          { template: 'factor-added', method: 'passkey' },
+          meta,
+        );
+      // Prima la riga di registro e l'email: la passkey è già salvata, e la promozione della sessione e la pulizia
+      // delle righe non verificate ne sono parte (03, riga di ACC-T03, nota (s) della sesta revisione). La sessione
+      // enrollment si chiude anche se la riga non si scrive (area 07: chiusa a registrazione avvenuta); quella
+      // password si promuove solo dopo la riga.
       if (row.kind === 'enrollment') {
-        await ctx.context.internalAdapter.deleteSession(row.token);
+        try {
+          await recordAdded();
+        } finally {
+          await ctx.context.internalAdapter.deleteSession(row.token);
+        }
       } else {
+        await recordAdded();
         await ctx.context.internalAdapter.updateSession(row.token, { kind: 'passkey', authenticatedAt: new Date() });
       }
       await deleteUnverifiedTwoFactor(user.id);
-      await recordFactorChange(
-        user,
-        'passkey_added',
-        'passkey',
-        passkeyId,
-        { template: 'factor-added', method: 'passkey' },
-        meta,
-      );
       return;
     }
     if (path === '/two-factor/verify-totp') {
@@ -642,6 +651,25 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
     }
   });
 
+  /**
+   * Dopo /change-password riuscito, la riga password_changed (03 §Registro delle azioni a livello di utente; riga di
+   * ACC-T03, nota (w) della sesta revisione): Better Auth riscrive la password con il suo adattatore, senza righe. La
+   * sessione è quella della richiesta, che sensitiveSessionMiddleware lascia in ctx.context anche con
+   * revokeOtherSessions. Se la riga non si scrive la risposta è 500 a password già cambiata, come per la nota (i).
+   */
+  const afterPasswordChange = createAuthMiddleware(async (ctx) => {
+    if (isAPIError(ctx.context.returned)) return;
+    const current = ctx.context.session;
+    if (current === null || current === undefined) return;
+    await auditUser({
+      userId: current.user.id,
+      action: 'password_changed',
+      objectType: 'user',
+      objectId: current.user.id,
+      ...requestMeta(ctx),
+    });
+  });
+
   return {
     id: 'session-policy',
     schema: { session: { fields: SESSION_FIELDS } },
@@ -673,6 +701,7 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
             ].includes(ctx.path ?? ''),
           handler: afterFactorChange,
         },
+        { matcher: (ctx) => ctx.path === '/change-password', handler: afterPasswordChange },
       ],
     },
   } satisfies BetterAuthPlugin;

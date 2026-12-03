@@ -5,11 +5,13 @@
 // non dipendono dal fuso del processo. I campi aggiuntivi di session vengono dal plugin sessionPolicy. Queste tabelle
 // non hanno shop_id né RLS; permessi nella migrazione scritta a mano (03 §Tabelle). Se si rigenera, si rifà la stessa
 // correzione delle date.
-// ACC-T03: user.twoFactorEnabled e le tabelle twoFactor e passkey dei plugin, più due correzioni a mano: la colonna del
+// ACC-T03: user.twoFactorEnabled e le tabelle twoFactor e passkey dei plugin, più tre correzioni a mano: la colonna del
 // progetto pending_since di twoFactor (timestamptz NOT NULL DEFAULT now(), sconosciuta a Better Auth, aggiornata dal
 // trigger two_factor_pending_since della migrazione scritta a mano: i 15 minuti della pulizia delle righe non verificate
-// si contano da lì, ACC-008) e l'indice unico su passkey.credentialID (WebAuthn Level 3 §7.1: un credentialID già
-// registrato va rifiutato; 03, nota (2) del piano di ACC-T03), al posto dell'indice semplice generato.
+// si contano da lì, ACC-008), l'indice unico su passkey.credentialID (WebAuthn Level 3 §7.1: un credentialID già
+// registrato va rifiutato; 03, nota (2) del piano di ACC-T03) e l'indice unico su twoFactor.userId (/two-factor/enable
+// cerca la riga e la crea se manca, senza transazione: due richieste simultanee ne creerebbero due; 03, nota (u) della
+// sesta revisione di ACC-T03), ciascuno al posto dell'indice semplice generato.
 import { relations } from 'drizzle-orm';
 import { pgTable, text, bigint, timestamp, boolean, integer, index, uniqueIndex } from 'drizzle-orm/pg-core';
 
@@ -108,7 +110,7 @@ export const twoFactor = pgTable(
     lockedUntil: timestamp('lockedUntil', { withTimezone: true }),
     pendingSince: timestamp('pending_since', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index('twoFactor_secret_idx').on(table.secret), index('twoFactor_userId_idx').on(table.userId)],
+  (table) => [index('twoFactor_secret_idx').on(table.secret), uniqueIndex('twoFactor_userId_unique').on(table.userId)],
 );
 
 export const passkey = pgTable(

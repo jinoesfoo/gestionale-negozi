@@ -92,6 +92,13 @@
       "when": 1796115834128,
       "tag": "0012_two_factor_passkey_security",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796254611749,
+      "tag": "0013_two_factor_user_unique",
+      "breakpoints": true
     }
   ]
 }

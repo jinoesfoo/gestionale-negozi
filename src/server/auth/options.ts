@@ -13,8 +13,11 @@
 //   il suo advanced.webAuthnChallengeCookie, predefinito better-auth-passkey).
 // - Plugin, in quest'ordine (ACC-T03): twoFactor senza blocco dell'account (ACC-004), senza OTP per email e senza
 //   attivazione senza verifica; passkey con rpID del dominio, origini fisse dei due host e verifica dell'utente
-//   obbligatoria (ACC-008); pwnedCheck (ACC-002); sessionPolicy per ultimo, perché i suoi hook dopo gli endpoint
-//   devono vedere ctx.context.newSession già sistemata da twoFactor (03 §Better Auth).
+//   obbligatoria (ACC-008); sessionPolicy dopo i due, perché i suoi hook dopo gli endpoint devono vedere
+//   ctx.context.newSession già sistemata da twoFactor (03 §Better Auth); pwnedCheck (ACC-002) per ultimo, perché anche
+//   gli hook prima degli endpoint girano nell'ordine dei plugin, e il suo su /reset-password deve leggere la riga del
+//   token solo dopo i controlli dell'host e dell'elenco consentito di sessionPolicy (03, riga di ACC-T03, nota (t)
+//   della sesta revisione).
 // - rateLimit su database (crea la tabella rateLimit; le regole arrivano con ACC-T04); telemetria spenta.
 // - Nessun dato nei log di Better Auth (00 §4.2; 03, riga di ACC-T03, nota (l) della quinta revisione): le tracce
 //   OpenTelemetry di Better Auth sono spente, perché registrano l'errore grezzo dell'adattatore, con i parametri della
@@ -100,8 +103,8 @@ export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
         authenticatorSelection: { userVerification: 'required' },
         advanced: { webAuthnChallengeCookie: PASSKEY_CHALLENGE_COOKIE },
       }),
-      pwnedCheck(),
       sessionPolicy({ publicBaseDomain: domain }),
+      pwnedCheck(),
     ],
   } satisfies BetterAuthOptions;
 }

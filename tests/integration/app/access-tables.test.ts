@@ -408,6 +408,17 @@ describe('tabelle twoFactor e passkey', () => {
     await expect(insertPasskeyRow(first.id, credentialID)).rejects.toMatchObject({ code: '23505' });
   });
 
+  // Nota (u) della sesta revisione di ACC-T03: /two-factor/enable cerca la riga dell'utente e la crea se manca, senza
+  // transazione; con l'indice unico due richieste simultanee non lasciano due righe.
+  it('ACC-008: twoFactor ha un indice unico su userId: una seconda riga per lo stesso utente è rifiutata con 23505 e il vincolo twoFactor_userId_unique', async () => {
+    const user = await newUser('due-righe-totp');
+    await insertTwoFactor(user.id);
+    await expect(insertTwoFactor(user.id)).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'twoFactor_userId_unique',
+    });
+  });
+
   it('ACC-T03: cancellare un utente cancella le sue righe di twoFactor e passkey (ON DELETE CASCADE)', async () => {
     const user = await newUser('cancellato-fattori');
     await insertTwoFactor(user.id);

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDb } from '@/server/db/client';
-import { stopAppBoss } from '@/server/jobs/app-boss';
+import { enqueueEmail } from '@/server/email/enqueue';
+import { getAppBoss, stopAppBoss } from '@/server/jobs/app-boss';
 import { ADMIN_HOST, createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
 import {
   call,
@@ -14,7 +15,9 @@ import {
   signIn,
   statusAndCode,
 } from '../../fixtures/auth-flows';
+import { withConsole } from '../../fixtures/console';
 import { closeRolePools, rolePool } from '../../fixtures/db';
+import { FAILURE_CODE, withQueryFailure } from '../../fixtures/db-failure';
 
 // Link di conferma per il primo fattore (03 ACC-008, §Plugin `sessionPolicy`, «Link di conferma per il primo fattore»;
 // ACC-T03). POST /api/auth/factor-enroll/request (solo su app, sessione password di un utente senza secondi fattori)
@@ -23,18 +26,38 @@ import { closeRolePools, rolePool } from '../../fixtures/db';
 // scadenza 15 minuti; una richiesta entro 1 minuto dalla precedente non accoda nulla. POST factor-enroll/confirm
 // { token }: sessione password dello stesso utente, consumo monouso (riga assente o scaduta → 410), factorEnrollUntil =
 // adesso + 10 minuti sulla sola sessione corrente, riga factor_enroll_confirmed. Le date si retrodatano con il
-// proprietario (00 §5).
+// proprietario (00 §5). Nota (o) della sesta revisione: se l'email non si accoda (send di pg-boss, o già il suo avvio
+// con getAppBoss) la richiesta risponde 500 FACTOR_ENROLL_EMAIL_NOT_QUEUED, cancella la riga appena scritta e scrive nel
+// log la causa senza l'indirizzo; i guasti si simulano una volta sola, con un errore che cita l'indirizzo dell'utente.
+
+vi.mock('@/server/email/enqueue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/server/email/enqueue')>();
+  return { ...actual, enqueueEmail: vi.fn(actual.enqueueEmail) };
+});
+vi.mock('@/server/jobs/app-boss', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/server/jobs/app-boss')>();
+  return { ...actual, getAppBoss: vi.fn(actual.getAppBoss) };
+});
 
 const owner = () => rolePool('owner');
 const createdUsers: TestUser[] = [];
 const LINK = /^http:\/\/app\.localhost:3000\/sicurezza\/conferma\/([A-Za-z0-9_-]{43})$/;
 const MINUTE_MS = 60_000;
+const CAUSE = 'coda dei lavori non raggiungibile';
 
 async function newUser(label: string): Promise<TestUser> {
   const user = await createTestUser(owner(), label);
   createdUsers.push(user);
   return user;
 }
+
+afterEach(() => {
+  // Anche dopo un test interrotto: nessun guasto armato resta al test successivo. vi.fn(impl) torna all'implementazione
+  // vera; restoreAllMocks ripristina gli spy di vi.spyOn (send dell'istanza pg-boss dell'app, console, pool).
+  vi.mocked(enqueueEmail).mockReset();
+  vi.mocked(getAppBoss).mockReset();
+  vi.restoreAllMocks();
+});
 
 afterAll(async () => {
   await deleteQueuedEmails(createdUsers.map((user) => user.email));
@@ -145,6 +168,79 @@ describe('factor-enroll/request', () => {
     for (const user of [withFactor, strong, onAdmin]) {
       expect(await queuedEmails(user.email, 'factor-enroll-confirm'), user.email).toEqual([]);
     }
+  });
+});
+
+describe('factor-enroll/request con l’email che non si accoda', () => {
+  const NOT_QUEUED = { status: 500, code: 'FACTOR_ENROLL_EMAIL_NOT_QUEUED' };
+
+  it.each([
+    {
+      failure: 'send dell’istanza pg-boss rifiutato',
+      arm: async (user: TestUser) => {
+        vi.spyOn(await getAppBoss(), 'send').mockRejectedValueOnce(new Error(`${CAUSE} (destinatario ${user.email})`));
+      },
+    },
+    {
+      failure: 'avvio di pg-boss rifiutato',
+      arm: async (user: TestUser) => {
+        vi.mocked(getAppBoss).mockRejectedValueOnce(
+          new Error(`${CAUSE}: pg-boss non parte (destinatario ${user.email})`),
+        );
+      },
+    },
+  ])(
+    'ACC-008 00§4.2: se l’email del link non si accoda ($failure) factor-enroll/request risponde 500 FACTOR_ENROLL_EMAIL_NOT_QUEUED, non lascia la riga factor-enroll: né l’email, scrive nel log la causa senza l’indirizzo, e una richiesta subito dopo manda il link',
+    async ({ arm }) => {
+      const user = await newUser('email-non-accodata');
+      const { cookie } = await signIn(user);
+      await arm(user);
+      const { response, logged } = await withConsole(() => request(cookie));
+      expect(await statusAndCode(response)).toEqual(NOT_QUEUED);
+      expect(await enrollRowsOf(user.id), 'nessuna riga factor-enroll:').toEqual([]);
+      expect(await queuedEmails(user.email, 'factor-enroll-confirm'), 'nessuna email accodata').toEqual([]);
+      const causes = logged.errors.filter((line) => line.includes(CAUSE));
+      expect(causes, 'una sola riga di console.error con la causa').toHaveLength(1);
+      expect(causes[0], 'l’indirizzo sostituito').toContain('<indirizzo>');
+      expect(logged.all.join('\n').toLowerCase(), 'nessuna riga con l’indirizzo').not.toContain(
+        user.email.toLowerCase(),
+      );
+
+      // La richiesta fallita non conta per il minuto: quella subito dopo accoda il link.
+      expect((await request(cookie)).status, 'la richiesta subito dopo').toBe(200);
+      expect(await queuedEmails(user.email, 'factor-enroll-confirm')).toHaveLength(1);
+      const token = await lastToken(user);
+      expect((await enrollRowsOf(user.id)).map((row) => row.identifier)).toEqual([`factor-enroll:${sha256(token)}`]);
+    },
+  );
+
+  it('ACC-008 00§4.2: se l’email non si accoda e non si cancella nemmeno la riga, factor-enroll/request risponde 500 FACTOR_ENROLL_EMAIL_NOT_QUEUED, la riga resta, e il log ha la causa e il DbError senza l’indirizzo né l’identificatore della riga', async () => {
+    const user = await newUser('email-e-riga');
+    const { cookie } = await signIn(user);
+    vi.mocked(enqueueEmail).mockRejectedValueOnce(new Error(`${CAUSE} (destinatario ${user.email})`));
+    // Il guasto colpisce la sola cancellazione della riga del link (identificatore factor-enroll: e utente fra i
+    // parametri): la scrittura della riga passa da una transazione con una connessione del pool, non da pool.query.
+    const { response, logged } = await withConsole(() =>
+      withQueryFailure(
+        (params) =>
+          params.includes(user.id) &&
+          params.some((value) => typeof value === 'string' && value.startsWith('factor-enroll:')),
+        () => request(cookie),
+      ),
+    );
+    expect(await statusAndCode(response)).toEqual(NOT_QUEUED);
+    const rows = await enrollRowsOf(user.id);
+    expect(rows, 'la riga resta').toHaveLength(1);
+    const causes = logged.errors.filter((line) => line.includes(CAUSE));
+    expect(causes, 'una sola riga di console.error con la causa').toHaveLength(1);
+    expect(causes[0], 'l’indirizzo sostituito').toContain('<indirizzo>');
+    expect(
+      logged.errors.some((line) => line.includes(FAILURE_CODE) && !line.includes(CAUSE)),
+      `una riga di console.error con il DbError (${FAILURE_CODE}), distinta da quella della causa`,
+    ).toBe(true);
+    const text = logged.all.join('\n');
+    expect(text.toLowerCase(), 'nessuna riga con l’indirizzo').not.toContain(user.email.toLowerCase());
+    expect(text, 'nessuna riga con l’identificatore della riga').not.toContain(rows[0]!.identifier);
   });
 });
 
