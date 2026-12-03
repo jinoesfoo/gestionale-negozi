@@ -4,11 +4,11 @@ Il progetto si sviluppa su due computer Ubuntu, ciascuno con il suo ruolo. Quest
 
 ## In breve
 
-- **joo fa l'applicazione e il database**: 25 compiti. È l'unica postazione che scrive migrazioni.
+- **joo fa l'applicazione e il database**: 26 compiti. È l'unica postazione che scrive migrazioni.
 - **yoo fa i server e tutto quello che li circonda**: 15 compiti, l'ultimo è il collaudo (COL-T01). Tre dei 15 sono compiti delle aree dell'applicazione (NEG, BIL, MOD), senza migrazioni: NEG-T04, BIL-T01, MOD-T03.
 - Ogni compito appartiene a una sola postazione. Gli hook lo fanno rispettare: `INIZIA` rifiuta un compito dell'altra postazione, e anche un compito i cui prerequisiti non sono ancora su `main`.
 - Le due postazioni si parlano solo attraverso GitHub: un compito è «fatto» quando la sua pull request è unita su `main` e la sua casella risulta spuntata lì. Fuori da git condividono due cose, il server di test e gli account esterni, con le regole delle sezioni «Il server di test condiviso» e «Stripe».
-- Stima: **27 turni invece di 40** (un turno è un compito; i compiti hanno durate diverse, il conto serve a vedere le attese).
+- Stima: **28 turni invece di 41** (un turno è un compito; i compiti hanno durate diverse, il conto serve a vedere le attese).
 
 ## I ruoli
 
@@ -48,21 +48,22 @@ L'ordine è quello di `.claude/hooks/corsie.txt`. Vale la copia su `main`, ugual
 | 9 | ACC-T01 | Better Auth, membership | NEG-T04 (il proxy applica il controllo di `Origin`, NEG-011) |
 | 10 | ACC-T03 | Secondo fattore, passkey, pagine di login | — |
 | 11 | ACC-T04 | Limiti dei tentativi, recupero password | FON-T08 (che porta `pnpm test:int` in CI: così i test del limitatore di ACC-T04, che hanno bisogno di `AUTH_RATE_LIMIT_TEST_ALLOW_IP` nel `.env.test` della CI, copiato da `.env.test.example`, girano in CI dalla sua prima pull request) |
-| 12 | ACC-T05 | `requireShopAccess`, pagina dei membri | — |
-| 13 | ACC-T06 | Inviti, condizioni | — |
-| 14 | ADM-T01 | Accesso al pannello (anticipato) | — |
-| 15 | ADM-T07 | Pagina Sistema, tabelle operative (anticipato) | — |
-| 16 | MOD-T01 | Moduli | — |
-| 17 | MOD-T02 | Moduli per negozio | — |
-| 18 | BIL-T02 | Abbonamenti, webhook Stripe | BIL-T01 (listino e libreria `stripe`) |
-| 19 | BIL-T05 | Stato di pagamento, sincronizzazione | — |
-| 20 | BIL-T06 | Checkout, portale, impostazioni | MOD-T03 (menu dei moduli) |
-| 21 | BIL-T07 | Promemoria, controllo orario | — |
-| 22 | BIL-T09 | Archivio file, cancellazione dei negozi, `isolation-check` | — |
-| 23 | BIL-T11 | Fattura elettronica | — |
-| 24 | ADM-T03 | Gestione dei negozi nel pannello | — |
-| 25 | OPS-T08 | Registro, esportazione dei dati | OPS-T04 (che aggiunge Sentry prima delle sue dipendenze) |
-
+| 12 | ACC-T04b | Pagina Sicurezza, endpoint dell'account, `recoveryPhone`, `admin:reset-2fa` | — |
+| 13 | ACC-T05 | `requireShopAccess`, pagina dei membri | — |
+| 14 | ACC-T06 | Inviti, condizioni | — |
+| 15 | ADM-T01 | Accesso al pannello (anticipato) | — |
+| 16 | ADM-T07 | Pagina Sistema, tabelle operative (anticipato) | — |
+| 17 | MOD-T01 | Moduli | — |
+| 18 | MOD-T02 | Moduli per negozio | — |
+| 19 | BIL-T02 | Abbonamenti, webhook Stripe | BIL-T01 (listino e libreria `stripe`) |
+| 20 | BIL-T05 | Stato di pagamento, sincronizzazione | — |
+| 21 | BIL-T06 | Checkout, portale, impostazioni | MOD-T03 (menu dei moduli) |
+| 22 | BIL-T07 | Promemoria, controllo orario | — |
+| 23 | BIL-T09 | Archivio file, cancellazione dei negozi, `isolation-check` | — |
+| 24 | BIL-T11 | Fattura elettronica | — |
+| 25 | ADM-T03 | Gestione dei negozi nel pannello | — |
+| 26 | OPS-T08 | Registro, esportazione dei dati | OPS-T04 (che aggiunge Sentry prima delle sue dipendenze) |
+	
 ### Corsia di yoo
 
 | # | Compito | Cosa | Aspetta da joo |
@@ -89,7 +90,7 @@ FON-T07a comincia subito, insieme a FON-T01. DOM-T01 e OPS-T03 lo seguono, mentr
 
 Simulato dal collaudo degli hook, con ogni compito lungo un turno:
 
-```text
+```
 turno   joo                          yoo
 0       FON-T01                      FON-T07a
 1       FON-T03                      DOM-T01
@@ -101,18 +102,17 @@ turno   joo                          yoo
 7       NEG-T09                      (attesa)
 8       ACC-T01                      FON-T08
 9-10    ACC-T03, ACC-T04             (attesa)
-11      ACC-T05                      BIL-T01
-12-16   ACC-T06 … MOD-T02            (attesa)
-17      BIL-T02                      MOD-T03
-18      BIL-T05                      OPS-T01b
-19-22   BIL-T06 … BIL-T11            (attesa)
-23      ADM-T03                      OPS-T04
-24      OPS-T08                      OPS-T09
-25      —                            OPS-T11
-26      —                            COL-T01
+11      ACC-T04b                     BIL-T01
+12-17   ACC-T05 … MOD-T02            (attesa)
+18      BIL-T02                      MOD-T03
+19      BIL-T05                      OPS-T01b
+20-23   BIL-T06 … BIL-T11            (attesa)
+24      ADM-T03                      OPS-T04
+25      OPS-T08                      OPS-T09
+26      —                            OPS-T11
+27      —                            COL-T01
 ```
-
-joo non aspetta mai yoo, **se yoo consegna in tempo i sei compiti che joo attende**: DOM-T01, NEG-T04, FON-T08, BIL-T01, MOD-T03, OPS-T04. Aspetta te una volta sola: la chiusura di BIL-T02 resta aperta finché non hai fatto il rilascio `v*` e registrato i webhook delle sandbox dei server («Stripe»), e prima di `CHIUSO` joo non inizia BIL-T05. L'ordine della corsia di yoo è fisso, e `INIZIA` lo impone: yoo li consegna in tempo se tra un compito e l'altro non lascia pause. yoo invece ha circa 12 turni di attesa: si riempiono con il lavoro della sezione «Quando aspetti».
+joo non aspetta mai yoo, **se yoo consegna in tempo i sei compiti che joo attende**: DOM-T01, NEG-T04, FON-T08, BIL-T01, MOD-T03, OPS-T04. Aspetta te una volta sola: la chiusura di BIL-T02 resta aperta finché non hai fatto il rilascio `v*` e registrato i webhook delle sandbox dei server («Stripe»), e prima di `CHIUSO` joo non inizia BIL-T05. L'ordine della corsia di yoo è fisso, e `INIZIA` lo impone: yoo li consegna in tempo se tra un compito e l'altro non lascia pause. yoo invece ha circa 13 turni di attesa: si riempiono con il lavoro della sezione «Quando aspetti».
 
 ## Perché le postazioni non si sovrappongono
 
@@ -151,7 +151,7 @@ Su `pnpm-lock.yaml` un conflitto si risolve rigenerandolo con `pnpm install`.
 
 - **NEG-T04** (yoo) crea le cartelle `src/app/x-*` e, in `src/app/x-site/`, la pagina segnaposto del sito del negozio che mostra il suo nome (02 §Instradamento; la usano le prove C10 e C18 del collaudo); dopo l'unione sono di joo. Tocca anche la configurazione di Playwright, crea i suoi negozi di prova con un aiuto proprio in `tests/e2e/`, idempotente e con pulizia finale (non riusa `src/server/db/isolation/fixtures.ts`, che joo sta scrivendo), e usa `resolveHost()`, che NEG-T02 crea in `src/server/db/`. Intanto joo può essere su NEG-T05 o NEG-T09, che non toccano questi file; ACC-T01 aspetta NEG-T04.
 - **Gli esempi delle variabili** (`.env.*.example`, `infra/env.example/`) sembrano condivisi, ma sono di joo e yoo li legge soltanto. FON-T01 li crea con tutte le variabili della tabella di 01 §Variabili d'ambiente, tranne tre che nascono più tardi in compiti di joo: `EMAIL_PROVIDER` (FON-T10, che la aggiunge allo schema del worker e ai tre esempi, con `brevo` in `infra/env.example/worker.env`; FON-T07b lo aspetta, perché da quell'esempio l'utente scrive i `worker.env` dei server), `AUTH_RATE_LIMIT_TEST_ALLOW_IP` (ACC-T04, in `.env.test.example` e nello schema dell'app) e le variabili SDI dell'app (BIL-T11, molto dopo). `STRIPE_LIVE_SECRET_KEY` invece non c'è in nessun esempio, perché non sta mai in un file di ambiente (01 FON-T01). FON-T07b (yoo) usa gli esempi di `infra/env.example/` come modello dei file dei server, che scrive l'utente, e ne controlla i nomi senza stampare valori (01 FON-T07b); FON-T08 (yoo) li fa copiare dalla CI (`.env.test` da `.env.test.example`, 01 §CI/CD) e porta `pnpm test:int` in CI: ACC-T04 viene dopo di lui perché i suoi test del limitatore hanno bisogno di `AUTH_RATE_LIMIT_TEST_ALLOW_IP` nel `.env.test` della CI, così girano in CI dalla sua prima pull request. Anche il segno `# facoltativa` sulle variabili facoltative dei server lo scrive joo (FON-T01, «Regole di struttura»), e il controllo di `deploy.sh` di FON-T08 lo legge soltanto («Il server di test condiviso», punto 4). Nessuna riga degli esempi la scrivono entrambe le postazioni.
-- **I compiti di joo con una procedura manuale** la scrivono nella propria sezione di `infra/README.md`, preparata da FON-T07a, senza righe in comune con yoo. Sono ACC-T04 (`admin:reset-2fa`), NEG-T09 (rotazione di `SHOP_SECRETS_KEY`), BIL-T02 e BIL-T11 (impostazioni del Dashboard Stripe).
+- **I compiti di joo con una procedura manuale** la scrivono nella propria sezione di `infra/README.md`, preparata da FON-T07a, senza righe in comune con yoo. Sono ACC-T04b (admin:reset-2fa), ADM-T01 (nomina degli amministratori con admin:grant), NEG-T09 (rotazione di SHOP_SECRETS_KEY), BIL-T02 e BIL-T11 (impostazioni del Dashboard Stripe).
 - **BIL-T01** (yoo):
   - aggiunge la dipendenza `stripe` e crea il client Stripe con la versione API fissata (`src/server/billing/stripe-client.ts`);
   - espone `seedStripe(stripe, plans)`, che BIL-T05 riusa nei suoi test senza toccare il comando;
@@ -180,7 +180,7 @@ Fanno parte dei compiti indicati (`specs/README.md`, «Esecuzione su due postazi
   - la configurazione dei controlli (tsconfig, Vitest, Playwright, ESLint, `ci.yml`, script dei controlli in `package.json`) si scrive nella fase test, perché dopo resta ferma come i test (`CLAUDE.md`, sezione 1);
   - FON-T01 non crea `infra/README.md`, che nasce in FON-T07a, e non fa il commit iniziale: il repository parte già dal commit «Specifiche e metodo».
 - **FON-T07a (yoo):** la prova del `docker pull` di un'immagine privata del repository si fa con un'immagine di prova che Claude pubblica a mano su GHCR (per esempio `gestionale-negozi-prova`, `AVVIO.md` §1): a quel punto non esiste ancora nessuna immagine del progetto. Dopo la prova la cancella l'utente, dalla pagina del pacchetto su GitHub («Package settings» → «Delete this package»): Claude glielo chiede e non lo può fare da sé, perché l'hook non gli lascia scrivere con l'API di GitHub e il pacchetto nasce con l'accesso dell'utente.
-- **FON-T06 (joo): un file per comando del CLI.** `src/cli.ts` elenca da subito tutti i comandi previsti dalle specifiche. Ognuno punta al proprio file `src/cli/commands/<nome>.ts`, creato come segnaposto che chiama una funzione comune, che termina con il codice 64 («non ancora disponibile»). Il test del codice 64 prova quella funzione (per esempio con un comando finto, registrato solo nel test), non un comando dell'elenco: così resta verde quando i comandi vengono scritti, anche da yoo, che non tocca i test di joo. Dopo, ogni compito modifica solo il file del proprio comando, mai l'elenco. La regola ESLint sul client del proprietario ammette anche `src/cli/commands/**`. I comandi li scrivono otto compiti delle due postazioni: ACC-T04, ADM-T01, ADM-T03, BIL-T01, BIL-T07, BIL-T09, OPS-T01b, OPS-T04.
+- **FON-T06 (joo): un file per comando del CLI.** `src/cli.ts` elenca da subito tutti i comandi previsti dalle specifiche. Ognuno punta al proprio file `src/cli/commands/<nome>.ts`, creato come segnaposto che chiama una funzione comune, che termina con il codice 64 («non ancora disponibile»). Il test del codice 64 prova quella funzione (per esempio con un comando finto, registrato solo nel test), non un comando dell'elenco: così resta verde quando i comandi vengono scritti, anche da yoo, che non tocca i test di joo. Dopo, ogni compito modifica solo il file del proprio comando, mai l'elenco. La regola ESLint sul client del proprietario ammette anche `src/cli/commands/**`. I comandi li scrivono otto compiti delle due postazioni: ACC-T04b, ADM-T01, ADM-T03, BIL-T01, BIL-T07, BIL-T09, OPS-T01b, OPS-T04.
 - **I pannelli dei fornitori.** Ciò che si fa solo nel pannello di un fornitore, con l'account dell'utente, lo fa l'utente. Ciò che serve prima di un compito lo prepara prima, come dice `AVVIO.md` («Fuori da GitHub»): per esempio le zone su Cloudflare, i domini e i mittenti di Brevo, gli account dell'archivio, le sandbox di Stripe con le impostazioni di `AVVIO.md` §7. Ciò che dipende dal lavoro del compito lo fa durante il compito, dall'elenco che Claude prepara nella sezione del compito in `infra/README.md`: i token di Cloudflare per zona, i record DNS e l'Email Routing di DOM-T01; il firewall di Hostinger di FON-T07a; progetti, bucket, chiavi, versioning, ciclo di vita e policy delle unità di archivio di OPS-T03 (con Hetzner versioning, ciclo di vita, policy e la conservazione di Object Lock non si fanno dalla console ma con un client S3, dal terminale dell'utente, con i comandi che Claude scrive e le chiavi solo nell'ambiente della shell, mai salvate nella configurazione del client); le impostazioni del Dashboard di Stripe che un compito indica (per esempio i webhook di BIL-T02); e ogni altro passo di un compito che si fa in un pannello, come quelli di Sentry e del servizio di controllo esterno in OPS-T04. Claude non ha un browser, dalla sandbox quei siti non si raggiungono, e i token e le chiavi dei pannelli sono segreti. Poi Claude ne controlla l'effetto come dice il test del compito; dove una prova non lo può mostrare (le regole del firewall di Hostinger, che la prova delle porte non distingue da ufw) l'utente gli detta ciò che vede nel pannello. Claude annota l'esito.
 - **Gli script che chiamano Docker al loro interno** (anche attraverso `/srv/app/dc`) Claude non li può eseguire in locale: nella sandbox e nella gabbia Docker non si raggiunge, e fuori dalla sandbox girano solo i singoli comandi Docker, non uno script. Quando un compito li deve provare in locale li esegue l'utente nel suo terminale, dopo averli letti, e Claude ne scrive l'esito in `docs/verifiche/<id>-esito.md`. Succede in FON-T03 e FON-T06 (joo: `check-fresh-clone.sh`, `check-roles-no-createdb.sh` e `infra/check-ports.sh`, che da FON-T08 esegue la CI) e in OPS-T01a (yoo: le prove di `backup.sh` in locale contro l'emulatore; in locale `backup.sh` usa il `dc` indicato dalla variabile `DC`, che vale `/srv/app/dc` se manca, e la procedura per l'utente la scrive OPS-T01a). Sui server, invece, Claude li lancia con `ssh test`.
 - **FON-T07a (yoo): `infra/README.md` a sezioni.** Il file nasce con una sezione per ogni procedura citata nelle specifiche e, dove contribuiscono più compiti, una sottosezione per compito, con il suo ID nel titolo. Esempi: impostazioni del Dashboard Stripe per BIL-T01, BIL-T02 e BIL-T11; rotazione dei segreti per NEG-T09 e OPS-T11; i file di ambiente dei server, che scrive l'utente. Ogni compito scrive solo nella sua.
@@ -306,7 +306,7 @@ Gli endpoint dei webhook delle due sandbox dei server arrivano con BIL-T02 (joo)
 
 Nessuno di questi lavori modifica codice o tocca i server: i file nuovi stanno in `docs/` (nei file di questa postazione, tabella «Proprietà dei file») e partono con il commit del compito successivo della stessa postazione.
 
-**yoo** (circa 12 turni di attesa previsti):
+**yoo** (circa 13 turni di attesa previsti):
 
 - **Revisione incrociata** della pull request aperta da joo: in sola lettura (`gh pr diff <numero>`), con l'esito riferito all'utente in chat prima dell'unione. Su GitHub non si scrive nulla senza il suo ok.
 - **Anticipo dei punti [VERIFICA] dei propri prossimi compiti**, per esempio la CSP con nonce (OPS-T09) o `docker compose run -e` (OPS-T01b). L'esito va in `docs/verifiche-anticipate/<ID>.md`, e il piano del compito lo riporta nella specifica.
