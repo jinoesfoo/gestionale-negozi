@@ -3358,6 +3358,8 @@ Altrimenti codice 1, con una riga sullo standard error:
 
 Lo script si può rilanciare quando si vuole: dopo un cambio di `src/config/plans.ts` crea i prezzi nuovi, sposta su di loro le `lookup_key` e archivia i vecchi; gli abbonamenti già fatti restano sui prezzi vecchi.
 
+Un giro interrotto (rete, chiave revocata, errore di Stripe) dopo un cambio di importo può lasciare il prezzo vecchio attivo e senza `lookup_key`: la chiave è già passata al prezzo nuovo, e il giro dopo non lo vede più (05 BIL-T01, nota della revisione su «Prezzi»). Checkout e l'app scelgono il prezzo dalla chiave, quindi non lo usa nessuno; resta solo da archiviarlo, a mano. Nel Dashboard di quella sandbox: Product catalog → il prodotto del listino (`Bottega`, `Professionale`, `WhatsApp` o `Sito`) → nella tabella dei prezzi, la riga attiva con l'importo vecchio, che non ha la chiave `plan_<codice>_monthly` o `module_<codice>_monthly` → menu «…» → «Archive price». Se era il prezzo «Default» del prodotto, prima si mette «Default» sul prezzo nuovo (menu «…» della sua riga → «Set as default price»). Poi Claude rilancia il comando: nessun prezzo creato né archiviato.
+
 #### 4. `stripe:seed --live`, al passaggio alle chiavi reali (utente)
 
 Una volta, in produzione, quando si passa alle chiavi reali (09). La chiave `sk_live_` non sta in nessun file di ambiente: si passa per la sola esecuzione (01 §Variabili d'ambiente). Come `deploy` (`ssh -t prod-admin sudo -iu deploy`: una variabile letta prima di `sudo -i` non passerebbe), un comando alla volta:

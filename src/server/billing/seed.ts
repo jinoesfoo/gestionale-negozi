@@ -147,9 +147,13 @@ async function pricesByLookupKey(stripe: SeedStripeClient, items: readonly Item[
     items.map((item) => item.lookupKey),
     LOOKUP_KEYS_PER_REQUEST,
   )) {
-    // Senza il filtro `active`: anche un prezzo archiviato con la chiave conta. Ogni chiave sta su un solo prezzo.
-    const page = await stripe.prices.list({ lookup_keys: group, limit: 100 });
-    for (const price of page.data) if (price.lookup_key !== null) found.set(price.lookup_key, price);
+    // Senza `active`, prices.list restituisce solo i prezzi attivi (stripe 23.2.0, Prices.d.ts): una richiesta per gli
+    // attivi e una per gli archiviati, perché conta anche un prezzo archiviato con la chiave. Ogni chiave sta su un
+    // solo prezzo, attivo o archiviato.
+    for (const active of [true, false]) {
+      const page = await stripe.prices.list({ lookup_keys: group, active, limit: 100 });
+      for (const price of page.data) if (price.lookup_key !== null) found.set(price.lookup_key, price);
+    }
   }
   return found;
 }
