@@ -67,6 +67,10 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
   account: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
   verification: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
   rateLimit: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
+  // Migrazione 0012 (03 §Tabelle, ACC-T03): le tabelle dei plugin twoFactor e passkey per intero ad app_user; nessun
+  // permesso ad app_worker.
+  twoFactor: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
+  passkey: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
   // Migrazione 0010: le membership a entrambi i ruoli, con RLS (02 §Tabelle).
   memberships: {
     app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },

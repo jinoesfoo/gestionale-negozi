@@ -39,9 +39,17 @@ export async function createTestUser(owner: Pool, label: string): Promise<TestUs
   return user;
 }
 
-/** Cancella gli utenti dati con le loro sessioni e i loro account. */
+/**
+ * Cancella gli utenti dati con le loro sessioni e i loro account; da ACC-T03 anche le loro membership, le righe di
+ * verification con il loro id nel valore (sessioni provvisorie del TOTP, link factor-enroll:) e le righe del registro
+ * di piattaforma che li hanno come autore. Le righe di twoFactor e passkey seguono la cancellazione dell'utente (chiave
+ * esterna ON DELETE CASCADE, provata in tests/integration/app/access-tables.test.ts).
+ */
 export async function deleteTestUsers(owner: Pool, ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return;
+  await owner.query('DELETE FROM public.memberships WHERE user_id = ANY($1::text[])', [ids]);
+  await owner.query('DELETE FROM public."verification" WHERE "value" = ANY($1::text[])', [ids]);
+  await owner.query('DELETE FROM public.audit_log WHERE shop_id IS NULL AND actor_user_id = ANY($1::text[])', [ids]);
   await owner.query('DELETE FROM public."session" WHERE "userId" = ANY($1::text[])', [ids]);
   await owner.query('DELETE FROM public."account" WHERE "userId" = ANY($1::text[])', [ids]);
   await owner.query('DELETE FROM public."user" WHERE "id" = ANY($1::text[])', [ids]);

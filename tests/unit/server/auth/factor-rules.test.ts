@@ -1,0 +1,384 @@
+import { describe, expect, it } from 'vitest';
+import { checkFactorChange, type FactorRuleInput } from '@/server/auth/factor-rules';
+
+// Regole di ACC-008 sull'aggiunta e sulla rimozione dei secondi fattori (03 ACC-008 e §Plugin `sessionPolicy`, hook
+// prima di ogni endpoint; ACC-T03, nota (8) del piano: funzione pura in src/server/auth/factor-rules.ts, con `now`
+// passato dal test). Codici dei rifiuti (tutti 403 nell'hook):
+// - FACTOR_ENROLL_CONFIRMATION_REQUIRED: sessione `password` di un utente senza fattori che non viene da
+//   invites/accept di meno di 5 minuti e non è confermata dal link (factorEnrollUntil nel futuro);
+// - LAST_FACTOR: la rimozione lascerebbe l'utente senza fattori;
+// - RECENT_STRONG_AUTH_REQUIRED: ogni altro caso (sessione non abbastanza forte o non recente; lo stesso codice di
+//   POST /api/account/recovery-phone, 03 §Endpoint dell'account).
+// Per gli amministratori della piattaforma vale la variante di ACC-008 per la parte di ACC-T03: solo sessioni
+// `passkey` (più la sessione `enrollment` per la registrazione della passkey); il controllo della data della passkey
+// rispetto alla nomina lo aggiunge ADM-T01.
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const NOW = new Date('2026-11-30T12:00:00.000Z');
+const ago = (ms: number) => new Date(NOW.getTime() - ms);
+const ahead = (ms: number) => new Date(NOW.getTime() + ms);
+
+type Change = FactorRuleInput['change'];
+type Session = FactorRuleInput['session'];
+type Factors = FactorRuleInput['factors'];
+
+const NO_FACTORS: Factors = { passkeys: 0, totpEnabled: false };
+const ONE_PASSKEY: Factors = { passkeys: 1, totpEnabled: false };
+const TWO_PASSKEYS: Factors = { passkeys: 2, totpEnabled: false };
+const TOTP_ONLY: Factors = { passkeys: 0, totpEnabled: true };
+const PASSKEY_AND_TOTP: Factors = { passkeys: 1, totpEnabled: true };
+
+function session(kind: string, authenticatedAgoMs: number, extra: Partial<Session> = {}): Session {
+  return { kind, authenticatedAt: ago(authenticatedAgoMs), fromInvite: null, factorEnrollUntil: null, ...extra };
+}
+
+interface RuleCase {
+  label: string;
+  change: Change;
+  session: Session;
+  factors: Factors;
+  admin?: boolean;
+  expected: 'ok' | 'RECENT_STRONG_AUTH_REQUIRED' | 'FACTOR_ENROLL_CONFIRMATION_REQUIRED' | 'LAST_FACTOR';
+}
+
+const FRESH = 4 * MINUTE + 59 * SECOND;
+const STALE = 5 * MINUTE + SECOND;
+
+const CASES: RuleCase[] = [
+  // --- Primo fattore (utente senza fattori, sessione password) ---
+  {
+    label: 'passkey, nessun fattore, sessione password da invites/accept di 4 minuti e 59 secondi',
+    change: 'add-passkey',
+    session: session('password', FRESH, { fromInvite: true }),
+    factors: NO_FACTORS,
+    expected: 'ok',
+  },
+  {
+    label: 'TOTP, nessun fattore, sessione password da invites/accept di 4 minuti e 59 secondi',
+    change: 'add-totp',
+    session: session('password', FRESH, { fromInvite: true }),
+    factors: NO_FACTORS,
+    expected: 'ok',
+  },
+  {
+    label: 'passkey, nessun fattore, sessione password da invites/accept di 5 minuti e 1 secondo',
+    change: 'add-passkey',
+    session: session('password', STALE, { fromInvite: true }),
+    factors: NO_FACTORS,
+    expected: 'FACTOR_ENROLL_CONFIRMATION_REQUIRED',
+  },
+  {
+    label: 'passkey, nessun fattore, sessione password da invites/accept di esattamente 5 minuti',
+    change: 'add-passkey',
+    session: session('password', 5 * MINUTE, { fromInvite: true }),
+    factors: NO_FACTORS,
+    expected: 'FACTOR_ENROLL_CONFIRMATION_REQUIRED',
+  },
+  {
+    label: 'passkey, nessun fattore, sessione password di login di 10 secondi (né invito né link)',
+    change: 'add-passkey',
+    session: session('password', 10 * SECOND),
+    factors: NO_FACTORS,
+    expected: 'FACTOR_ENROLL_CONFIRMATION_REQUIRED',
+  },
+  {
+    label: 'TOTP, nessun fattore, sessione password di login di 10 secondi (né invito né link)',
+    change: 'add-totp',
+    session: session('password', 10 * SECOND),
+    factors: NO_FACTORS,
+    expected: 'FACTOR_ENROLL_CONFIRMATION_REQUIRED',
+  },
+  {
+    label: 'passkey, nessun fattore, sessione password di 2 ore confermata dal link (factorEnrollUntil fra 1 minuto)',
+    change: 'add-passkey',
+    session: session('password', 2 * HOUR, { factorEnrollUntil: ahead(MINUTE) }),
+    factors: NO_FACTORS,
+    expected: 'ok',
+  },
+  {
+    label: 'TOTP, nessun fattore, sessione password confermata dal link (factorEnrollUntil fra 1 minuto)',
+    change: 'add-totp',
+    session: session('password', 2 * HOUR, { factorEnrollUntil: ahead(MINUTE) }),
+    factors: NO_FACTORS,
+    expected: 'ok',
+  },
+  {
+    label: 'passkey, nessun fattore, conferma del link scaduta da 1 secondo',
+    change: 'add-passkey',
+    session: session('password', 2 * HOUR, { factorEnrollUntil: ago(SECOND) }),
+    factors: NO_FACTORS,
+    expected: 'FACTOR_ENROLL_CONFIRMATION_REQUIRED',
+  },
+  {
+    label: 'passkey, nessun fattore, conferma del link che scade adesso (factorEnrollUntil = now)',
+    change: 'add-passkey',
+    session: session('password', 2 * HOUR, { factorEnrollUntil: NOW }),
+    factors: NO_FACTORS,
+    expected: 'FACTOR_ENROLL_CONFIRMATION_REQUIRED',
+  },
+  {
+    label: 'passkey, nessun fattore, fromInvite falso e recente',
+    change: 'add-passkey',
+    session: session('password', 10 * SECOND, { fromInvite: false }),
+    factors: NO_FACTORS,
+    expected: 'FACTOR_ENROLL_CONFIRMATION_REQUIRED',
+  },
+  // --- Con almeno un fattore una sessione password non aggiunge mai ---
+  {
+    label: 'passkey, utente con una passkey, sessione password da invites/accept recente',
+    change: 'add-passkey',
+    session: session('password', 10 * SECOND, { fromInvite: true }),
+    factors: ONE_PASSKEY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'TOTP, utente con una passkey, sessione password confermata dal link',
+    change: 'add-totp',
+    session: session('password', 10 * SECOND, { factorEnrollUntil: ahead(5 * MINUTE) }),
+    factors: ONE_PASSKEY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'passkey, utente con il solo TOTP, sessione password di 10 secondi',
+    change: 'add-passkey',
+    session: session('password', 10 * SECOND),
+    factors: TOTP_ONLY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Sessioni forti ---
+  {
+    label: 'passkey, utente con una passkey, sessione passkey di 4 minuti e 59 secondi',
+    change: 'add-passkey',
+    session: session('passkey', FRESH),
+    factors: ONE_PASSKEY,
+    expected: 'ok',
+  },
+  {
+    label: 'TOTP, utente con una passkey, sessione passkey di 4 minuti e 59 secondi',
+    change: 'add-totp',
+    session: session('passkey', FRESH),
+    factors: ONE_PASSKEY,
+    expected: 'ok',
+  },
+  {
+    label: 'passkey, utente con il TOTP, sessione password_totp di 4 minuti',
+    change: 'add-passkey',
+    session: session('password_totp', 4 * MINUTE),
+    factors: TOTP_ONLY,
+    expected: 'ok',
+  },
+  {
+    label: 'passkey, utente con una passkey, sessione passkey di 5 minuti e 1 secondo',
+    change: 'add-passkey',
+    session: session('passkey', STALE),
+    factors: ONE_PASSKEY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'TOTP, utente con una passkey, sessione passkey di 5 minuti e 1 secondo',
+    change: 'add-totp',
+    session: session('passkey', STALE),
+    factors: ONE_PASSKEY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'passkey, kind sconosciuto e recente',
+    change: 'add-passkey',
+    session: session('magic', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Sessione enrollment: solo la registrazione della passkey, entro la sua durata ---
+  {
+    label: 'passkey, sessione enrollment di 20 minuti (il limite dei 5 minuti non vale)',
+    change: 'add-passkey',
+    session: session('enrollment', 20 * MINUTE),
+    factors: NO_FACTORS,
+    admin: true,
+    expected: 'ok',
+  },
+  {
+    label: 'TOTP, sessione enrollment recente',
+    change: 'add-totp',
+    session: session('enrollment', 10 * SECOND),
+    factors: NO_FACTORS,
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'rimozione di una passkey, sessione enrollment recente, due passkey',
+    change: 'remove-passkey',
+    session: session('enrollment', 10 * SECOND),
+    factors: TWO_PASSKEYS,
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'codici di recupero, sessione enrollment recente',
+    change: 'regenerate-backup-codes',
+    session: session('enrollment', 10 * SECOND),
+    factors: PASSKEY_AND_TOTP,
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Amministratori: solo passkey ---
+  {
+    label: 'amministratore, passkey, sessione password_totp recente',
+    change: 'add-passkey',
+    session: session('password_totp', 10 * SECOND),
+    factors: PASSKEY_AND_TOTP,
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, TOTP, sessione password_totp recente',
+    change: 'add-totp',
+    session: session('password_totp', 10 * SECOND),
+    factors: TOTP_ONLY,
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, TOTP, sessione passkey recente',
+    change: 'add-totp',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    expected: 'ok',
+  },
+  {
+    label: 'amministratore, rimozione di una passkey, sessione password_totp recente, due passkey',
+    change: 'remove-passkey',
+    session: session('password_totp', 10 * SECOND),
+    factors: { passkeys: 2, totpEnabled: true },
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, codici di recupero, sessione password_totp recente',
+    change: 'regenerate-backup-codes',
+    session: session('password_totp', 10 * SECOND),
+    factors: PASSKEY_AND_TOTP,
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, codici di recupero, sessione passkey recente',
+    change: 'regenerate-backup-codes',
+    session: session('passkey', 10 * SECOND),
+    factors: PASSKEY_AND_TOTP,
+    admin: true,
+    expected: 'ok',
+  },
+  // --- Rimozione di una passkey ---
+  {
+    label: 'rimozione di una passkey, sessione passkey recente, due passkey',
+    change: 'remove-passkey',
+    session: session('passkey', FRESH),
+    factors: TWO_PASSKEYS,
+    expected: 'ok',
+  },
+  {
+    label: 'rimozione di una passkey, sessione passkey recente, una passkey e niente TOTP',
+    change: 'remove-passkey',
+    session: session('passkey', FRESH),
+    factors: ONE_PASSKEY,
+    expected: 'LAST_FACTOR',
+  },
+  {
+    label: 'rimozione di una passkey, sessione password_totp recente, una passkey e il TOTP',
+    change: 'remove-passkey',
+    session: session('password_totp', FRESH),
+    factors: PASSKEY_AND_TOTP,
+    expected: 'ok',
+  },
+  {
+    label: 'rimozione di una passkey, sessione password recente, una passkey',
+    change: 'remove-passkey',
+    session: session('password', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'rimozione di una passkey, sessione password da invites/accept recente, due passkey',
+    change: 'remove-passkey',
+    session: session('password', 10 * SECOND, { fromInvite: true, factorEnrollUntil: ahead(MINUTE) }),
+    factors: TWO_PASSKEYS,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'rimozione di una passkey, sessione passkey di 5 minuti e 1 secondo, due passkey',
+    change: 'remove-passkey',
+    session: session('passkey', STALE),
+    factors: TWO_PASSKEYS,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Disattivazione del TOTP ---
+  {
+    label: 'disattivazione del TOTP, sessione passkey recente, una passkey e il TOTP',
+    change: 'remove-totp',
+    session: session('passkey', FRESH),
+    factors: PASSKEY_AND_TOTP,
+    expected: 'ok',
+  },
+  {
+    label: 'disattivazione del TOTP, sessione password_totp recente, il solo TOTP',
+    change: 'remove-totp',
+    session: session('password_totp', FRESH),
+    factors: TOTP_ONLY,
+    expected: 'LAST_FACTOR',
+  },
+  {
+    label: 'disattivazione del TOTP, sessione password recente, passkey e TOTP',
+    change: 'remove-totp',
+    session: session('password', 10 * SECOND),
+    factors: PASSKEY_AND_TOTP,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'disattivazione del TOTP, sessione passkey di 5 minuti e 1 secondo, passkey e TOTP',
+    change: 'remove-totp',
+    session: session('passkey', STALE),
+    factors: PASSKEY_AND_TOTP,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Rigenerazione dei codici di recupero: la regola della rimozione senza LAST_FACTOR ---
+  {
+    label: 'codici di recupero, sessione password_totp recente, il solo TOTP',
+    change: 'regenerate-backup-codes',
+    session: session('password_totp', FRESH),
+    factors: TOTP_ONLY,
+    expected: 'ok',
+  },
+  {
+    label: 'codici di recupero, sessione password_totp di 5 minuti e 1 secondo',
+    change: 'regenerate-backup-codes',
+    session: session('password_totp', STALE),
+    factors: TOTP_ONLY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'codici di recupero, sessione password recente',
+    change: 'regenerate-backup-codes',
+    session: session('password', 10 * SECOND),
+    factors: TOTP_ONLY,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+];
+
+describe('checkFactorChange', () => {
+  it.each(CASES)('ACC-008: $label → $expected', ({ change, session: value, factors, admin, expected }) => {
+    const decision = checkFactorChange({ change, session: value, factors, isPlatformAdmin: admin ?? false, now: NOW });
+    expect(decision).toEqual(expected === 'ok' ? { allowed: true } : { allowed: false, code: expected });
+  });
+
+  it('ACC-008: la funzione è pura: non cambia la sessione né i fattori ricevuti', () => {
+    const value = session('password', 10 * SECOND, { fromInvite: true });
+    const factors = { ...NO_FACTORS };
+    const copy = structuredClone({ value, factors });
+    checkFactorChange({ change: 'add-passkey', session: value, factors, isPlatformAdmin: false, now: NOW });
+    expect({ value, factors }).toEqual(copy);
+  });
+});

@@ -63,6 +63,20 @@ export const platform = {
     windowHours: 24,
   },
 
+  /** Secondi fattori (03 ACC-008). */
+  factors: {
+    /** Un fattore si aggiunge o si toglie con un accesso completato da meno di questi minuti. */
+    recentAuthMinutes: 5,
+    /** Validità del link di conferma del primo fattore (factor-enroll). */
+    enrollLinkMinutes: 15,
+    /** Durata del permesso dato alla sessione dal link confermato (factorEnrollUntil). */
+    enrollWindowMinutes: 10,
+    /** Intervallo minimo fra due richieste del link di conferma dello stesso utente. */
+    enrollRequestIntervalSeconds: 60,
+  },
+  /** Timeout del controllo delle password trapelate (03 ACC-002): oltre, la password si accetta. */
+  pwnedCheckTimeoutMs: 3000,
+
   // --- Pannello (07 ADM-009) ---
   /** URL del progetto nel pannello Sentry (non il DSN); se assente la pagina Sistema non mostra il link. */
   sentryProjectUrl: undefined as string | undefined,

@@ -1,5 +1,5 @@
-// Opzioni di Better Auth (03 §Better Auth; ACC-T01), senza segreto e senza adattatore: li aggiunge auth.ts, così questa
-// funzione pura si prova senza database (tests/unit/server/auth/options.test.ts).
+// Opzioni di Better Auth (03 §Better Auth; ACC-T01 e ACC-T03), senza segreto e senza adattatore: li aggiunge auth.ts,
+// così questa funzione pura si prova senza database (tests/unit/server/auth/options.test.ts).
 // - baseURL dinamico sui soli host di login app e admin, risolto a ogni richiesta dall'header Host (trustedProxyHeaders
 //   resta spento: Caddy inoltra Host invariato). Con PUBLIC_BASE_DOMAIN=localhost, cioè in sviluppo, nei test locali e
 //   in CI qualunque sia APP_ENV, le varianti http con la porta 3000; altrimenti https.
@@ -8,9 +8,29 @@
 // - Registrazione libera chiusa (ACC-001), password di almeno 10 caratteri (ACC-002), sessioni di 30 giorni senza
 //   controllo di sessione recente (freshAge 0); le durate di ACC-007 le applica sessionPolicy.
 // - Cookie con il prefisso __Host-: useSecureCookies spento (altrimenti __Secure- si sommerebbe al nome) e ogni nome
-//   scritto per intero, con secure; better-call impone Path=/ e toglie Domain ai nomi __Host-.
+//   scritto per intero, con secure; better-call impone Path=/ e toglie Domain ai nomi __Host-. Valgono anche per i
+//   cookie dei plugin: two_factor e trust_device di twoFactor, e quello della sfida WebAuthn della passkey (la chiave è
+//   il suo advanced.webAuthnChallengeCookie, predefinito better-auth-passkey).
+// - Plugin, in quest'ordine (ACC-T03): twoFactor senza blocco dell'account (ACC-004), senza OTP per email e senza
+//   attivazione senza verifica; passkey con rpID del dominio, origini fisse dei due host e verifica dell'utente
+//   obbligatoria (ACC-008); sessionPolicy dopo i due, perché i suoi hook dopo gli endpoint devono vedere
+//   ctx.context.newSession già sistemata da twoFactor (03 §Better Auth); pwnedCheck (ACC-002) per ultimo, perché anche
+//   gli hook prima degli endpoint girano nell'ordine dei plugin, e il suo su /reset-password deve leggere la riga del
+//   token solo dopo i controlli dell'host e dell'elenco consentito di sessionPolicy (03, riga di ACC-T03, nota (t)
+//   della sesta revisione).
 // - rateLimit su database (crea la tabella rateLimit; le regole arrivano con ACC-T04); telemetria spenta.
+// - Nessun dato nei log di Better Auth (00 §4.2; 03, riga di ACC-T03, nota (l) della quinta revisione): le tracce
+//   OpenTelemetry di Better Auth sono spente, perché registrano l'errore grezzo dell'adattatore, con i parametri della
+//   query, prima dell'involucro di auth-adapter.ts (con un raccoglitore registrato, come quello di Sentry di OPS-T04,
+//   porterebbero il token fuori dal server); il logger scrive di ogni log il messaggio e, degli argomenti, solo gli
+//   Error, perché il join di ripiego della factory degli adattatori scrive il `where` della query, cioè l'id di un
+//   utente.
+import { passkey } from '@better-auth/passkey';
 import type { BetterAuthOptions } from 'better-auth';
+import { twoFactor } from 'better-auth/plugins';
+import { platform } from '@/config/platform';
+import { loginHosts } from './host-endpoints';
+import { pwnedCheck } from './pwned-check';
 import { SESSION_EXPIRES_IN_SECONDS, sessionPolicy } from './session-policy';
 
 export interface AuthOptionsInput {
@@ -18,27 +38,47 @@ export interface AuthOptionsInput {
   publicBaseDomain: string;
 }
 
-/** I cookie di Better Auth usati in ACC-T01 (quelli dei plugin arrivano con i plugin, ACC-T03). */
-const COOKIES = ['session_token', 'session_data', 'account_data', 'dont_remember'] as const;
+/** Il nome del cookie della sfida WebAuthn del plugin passkey (advanced.webAuthnChallengeCookie). */
+const PASSKEY_CHALLENGE_COOKIE = 'better-auth-passkey';
 
-/** La porta del server di sviluppo e di quello degli e2e. */
-const LOCAL_PORT = 3000;
+/** I cookie di Better Auth e dei plugin, tutti con il prefisso __Host-. */
+const COOKIES = [
+  'session_token',
+  'session_data',
+  'account_data',
+  'dont_remember',
+  'two_factor',
+  'trust_device',
+  PASSKEY_CHALLENGE_COOKIE,
+] as const;
 
 function cookieOptions() {
   return Object.fromEntries(COOKIES.map((name) => [name, { name: `__Host-ba.${name}`, attributes: { secure: true } }]));
 }
 
+/**
+ * Il logger.log di Better Auth (il filtro del livello lo applica Better Auth prima di chiamarlo): il messaggio così
+ * com'è, perché può essere un Error (/list-sessions scrive così l'errore del database) e la console deve mostrarne le
+ * proprietà, come il codice SQLSTATE; degli argomenti solo gli Error, perché gli altri possono portare dati (il
+ * `where` del join di ripiego, con l'id di un utente). Un messaggio di testo passa da '%s', così un % che contiene non
+ * diventa un segnaposto della console.
+ */
+function logWithoutData(level: 'debug' | 'info' | 'warn' | 'error', message: unknown, ...args: unknown[]): void {
+  const errors = args.filter((arg) => arg instanceof Error);
+  const write = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
+  if (typeof message === 'string') write('%s', message, ...errors);
+  else write(message, ...errors);
+}
+
 /** Le opzioni di Better Auth per il dominio dato. */
 export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
   const domain = publicBaseDomain.toLowerCase();
-  const local = domain === 'localhost';
-  const protocol: 'http' | 'https' = local ? 'http' : 'https';
-  const hosts = local
-    ? [`app.localhost:${LOCAL_PORT}`, `admin.localhost:${LOCAL_PORT}`]
-    : [`app.${domain}`, `admin.${domain}`];
+  const { app, admin, protocol } = loginHosts(domain);
+  const hosts = [app, admin];
+  const origins = hosts.map((host) => `${protocol}://${host}`);
   return {
     baseURL: { allowedHosts: hosts, protocol },
-    trustedOrigins: hosts.map((host) => `${protocol}://${host}`),
+    trustedOrigins: origins,
     emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 10 },
     session: { expiresIn: SESSION_EXPIRES_IN_SECONDS, freshAge: 0 },
     rateLimit: { storage: 'database' },
@@ -50,6 +90,21 @@ export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
       cookies: cookieOptions(),
     },
     telemetry: { enabled: false },
-    plugins: [sessionPolicy()],
+    experimental: { instrumentation: { enabled: false } },
+    logger: { log: logWithoutData },
+    plugins: [
+      twoFactor({ issuer: platform.productName, accountLockout: { enabled: false } }),
+      passkey({
+        // Con localhost Chromium rifiuta rpID 'localhost' su app.localhost (non è un dominio registrabile): in
+        // sviluppo e nei test vale l'host di app, l'unico su cui ACC-T03 registra passkey (03, nota della fase codice).
+        rpID: domain === 'localhost' ? app.replace(/:\d+$/, '') : domain,
+        rpName: platform.productName,
+        origin: origins,
+        authenticatorSelection: { userVerification: 'required' },
+        advanced: { webAuthnChallengeCookie: PASSKEY_CHALLENGE_COOKIE },
+      }),
+      sessionPolicy({ publicBaseDomain: domain }),
+      pwnedCheck(),
+    ],
   } satisfies BetterAuthOptions;
 }

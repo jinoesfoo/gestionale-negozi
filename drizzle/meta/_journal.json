@@ -78,6 +78,27 @@
       "when": 1796030148497,
       "tag": "0010_auth_security",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796115825181,
+      "tag": "0011_two_factor_passkey",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796115834128,
+      "tag": "0012_two_factor_passkey_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796254611749,
+      "tag": "0013_two_factor_user_unique",
+      "breakpoints": true
     }
   ]
 }
