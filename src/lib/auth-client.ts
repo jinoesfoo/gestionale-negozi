@@ -39,6 +39,12 @@ const MESSAGES: Readonly<Record<string, string>> = {
   AUTHENTICATION_FAILED: 'Accesso con la passkey non riuscito: il dispositivo deve chiedere impronta, volto o PIN.',
   PASSKEY_NOT_FOUND: 'Passkey non riconosciuta: entra con email e password.',
   CHALLENGE_NOT_FOUND: 'Il tempo per completare la passkey è scaduto: riprova.',
+  // Il recupero della password (ACC-013; riga di ACC-T04, nota (8)(e) del piano): il link già usato o scaduto, e le
+  // regole di ACC-002 sulla lunghezza, che valgono per ogni password nuova (minPasswordLength 10 di emailAndPassword;
+  // 128 è il massimo predefinito di Better Auth, maxPasswordLength).
+  INVALID_TOKEN: 'Il link non è più valido: è già stato usato oppure è scaduto. Chiedine uno nuovo.',
+  PASSWORD_TOO_SHORT: 'La password è troppo corta: deve avere almeno 10 caratteri.',
+  PASSWORD_TOO_LONG: 'La password è troppo lunga: deve avere al massimo 128 caratteri.',
   // Il 500 della sessione che il server non riesce a leggere (nota (k)): con il messaggio inglese di Better Auth o con
   // quello del progetto, il testo è questo.
   FAILED_TO_GET_SESSION: 'Non è stato possibile leggere la sessione: riprova tra poco.',
@@ -56,8 +62,10 @@ const TOO_MANY_ATTEMPTS = 'Troppi tentativi: riprova fra qualche minuto.';
 const SERVER_ERROR_CODES: ReadonlySet<string> = new Set(['FAILED_TO_GET_SESSION', 'UNKNOWN_ERROR']);
 
 /**
- * I codici degli errori del progetto (session-policy.ts, factor-enroll.ts, pwned-check.ts): il loro messaggio è già in
- * italiano e dice cosa fare, quindi si mostra così com'è.
+ * I codici degli errori del progetto (session-policy.ts, factor-enroll.ts, pwned-check.ts, two-factor-failures.ts): il
+ * loro messaggio è già in italiano e dice cosa fare, quindi si mostra così com'è. I 429 del contatore per utente del
+ * secondo fattore (ACC-004; riga di ACC-T04, nota (6) del piano e nota (c) della fase test) dicono quanto aspettare:
+ * «Troppi tentativi…» resta per i 429 senza un codice noto, come quelli del limitatore di Better Auth.
  */
 const PROJECT_CODES = new Set([
   'FOREIGN_HOST_SESSION',
@@ -74,6 +82,8 @@ const PROJECT_CODES = new Set([
   'FACTOR_ENROLL_LINK_INVALID',
   'FACTOR_ENROLL_OTHER_USER',
   'PASSWORD_COMPROMISED',
+  'TWO_FACTOR_SLOW_DOWN',
+  'TWO_FACTOR_LOCKED',
 ]);
 
 /** Il testo di un codice noto: un codice di Better Auth, dei plugin o del browser, o un codice del progetto. */

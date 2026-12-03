@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { createTestUser, deleteTestUsers, type TestUser } from '../fixtures/auth';
+import { closeJobsPool, deleteQueuedEmails } from './support/jobs-pool';
 import { closeOwnerPool, ownerPool } from './support/owner-pool';
 import { expectProxyForbidden, type RawReply, rawRequest } from './support/raw-request';
 
@@ -7,7 +8,8 @@ import { expectProxyForbidden, type RawReply, rawRequest } from './support/raw-r
 // tests/e2e/origin-check.spec.ts, di NEG-T04, usa un cookie di sessione simulato; ACC-T01 la ripete con una sessione
 // vera. Login con password su app.localhost (utente scritto dal proprietario, tests/fixtures/auth.ts), poi una POST con
 // l'Origin di negozio-b e il cookie __Host-ba.session_token riceve il 403 del proxy, e la sessione resta; con l'Origin
-// di app la stessa richiesta arriva a Better Auth e chiude la sessione.
+// di app la stessa richiesta arriva a Better Auth e chiude la sessione. Da ACC-T04 il login, da un browser nuovo,
+// accoda l'email di ACC-005 (03): la fine del file la cancella con l'utente.
 
 const APP = 'app.localhost:3000';
 const SIGN_IN = '/api/auth/sign-in/email';
@@ -28,7 +30,11 @@ test.describe('NEG-011 con una sessione vera (ACC-T01)', () => {
   });
 
   test.afterAll(async () => {
-    if (user !== undefined) await deleteTestUsers(ownerPool(), [user.id]);
+    if (user !== undefined) {
+      await deleteQueuedEmails([user.email]);
+      await deleteTestUsers(ownerPool(), [user.id]);
+    }
+    await closeJobsPool();
     await closeOwnerPool();
   });
 

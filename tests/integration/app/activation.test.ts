@@ -1,8 +1,16 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { activationState } from '@/server/auth/activation';
 import { closeDb } from '@/server/db/client';
+import { stopAppBoss } from '@/server/jobs/app-boss';
 import { ADMIN_HOST, APP_HOST, createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
-import { activateTotp, changeSession, insertPasskey, makePlatformAdmin, signIn } from '../../fixtures/auth-flows';
+import {
+  activateTotp,
+  changeSession,
+  deleteQueuedEmails,
+  insertPasskey,
+  makePlatformAdmin,
+  signIn,
+} from '../../fixtures/auth-flows';
 import { closeRolePools, rolePool } from '../../fixtures/db';
 
 // Lo stato della pagina di attivazione del secondo fattore (03 ACC-003 e ACC-008; ACC-T03, note (5) del piano e (b)
@@ -14,6 +22,8 @@ import { closeRolePools, rolePool } from '../../fixtures/db';
 // - sign-out-needed: sessione password di un utente che ha già un fattore;
 // - admin-enrollment: sessione password di un amministratore della piattaforma senza fattori, anche se ammessa al
 //   primo fattore: il suo primo fattore passa dal link di admin:grant.
+// I login e le attivazioni del TOTP accodano email (il fattore aggiunto di ACC-008 e, da un browser nuovo, quella di
+// ACC-005) con l'istanza pg-boss dell'app: alla fine il file cancella le email dei suoi utenti e ferma pg-boss.
 
 const owner = () => rolePool('owner');
 const createdUsers: TestUser[] = [];
@@ -25,10 +35,12 @@ async function newUser(label: string): Promise<TestUser> {
 }
 
 afterAll(async () => {
+  await deleteQueuedEmails(createdUsers.map((user) => user.email));
   await deleteTestUsers(
     owner(),
     createdUsers.map((user) => user.id),
   );
+  await stopAppBoss();
   await closeDb();
   await closeRolePools();
 });

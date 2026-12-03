@@ -793,3 +793,81 @@ describe('valori da sostituire (CAMBIA)', () => {
     expect(() => parseCliEnv({ ...cliEnv(), PUBLIC_BASE_DOMAIN: domain })).not.toThrow();
   });
 });
+
+// AUTH_RATE_LIMIT_TEST_ALLOW_IP (03 ACC-004 e riga di ACC-T04, nota (3) del piano; 01 §Variabili d'ambiente): l'IP che
+// il limitatore di Better Auth non conta, per i test e per il collaudo (isTestAllowedIp la legge da process.env e la
+// confronta dopo normalizeIP). Nello schema dell'app è facoltativa, e vuota vale come assente; se c'è, è un indirizzo IP
+// (isIP di node:net, che accetta anche la forma normalizzata di un /64 IPv6 restituita da normalizeIP), e in prod vale
+// solo finché STRIPE_SECRET_KEY inizia con sk_test_ o è un segnaposto, cioè durante il collaudo: con le chiavi reali
+// sk_live_ l'app non parte. Gli errori nominano la variabile, mai i valori.
+describe('AUTH_RATE_LIMIT_TEST_ALLOW_IP', () => {
+  const NAME = 'AUTH_RATE_LIMIT_TEST_ALLOW_IP';
+  /** normalizeIP('::1') di Better Auth (prefisso /64): l'alternativa per un runner IPv6, in .env.test.example. */
+  const LOOPBACK_V6_NORMALIZED = '0000:0000:0000:0000:0000:0000:0000:0000';
+  const LIVE_KEY = 'sk_live_VALORE-PROVA';
+
+  /** La variabile come la restituisce lo schema dell'app (che rifiuta l'ambiente con un EnvError). */
+  const allowIpOf = (env: Env): unknown => {
+    const parsed: Record<string, unknown> = parseAppEnv(env);
+    return parsed[NAME];
+  };
+
+  /** L'ambiente dell'app in prod, come sul server, con la chiave Stripe data. */
+  const prodEnv = (stripeSecretKey: string): Env => ({
+    ...appEnv(),
+    NODE_ENV: 'production',
+    APP_ENV: 'prod',
+    APP_VERSION: 'a'.repeat(40),
+    STRIPE_SECRET_KEY: stripeSecretKey,
+  });
+
+  it('ACC-004: è facoltativa (assente o vuota l’app parte senza la variabile) e in dev e in test accetta 127.0.0.1, ::1 e la forma normalizzata di ::1, e lo schema la restituisce', () => {
+    expect(allowIpOf(appEnv()), 'assente').toBeUndefined();
+    expect(allowIpOf({ ...appEnv(), [NAME]: '' }), 'vuota').toBeUndefined();
+    const environments: [string, string][] = [
+      ['development', 'dev'],
+      ['test', 'test'],
+    ];
+    for (const [NODE_ENV, APP_ENV] of environments) {
+      for (const value of ['127.0.0.1', '::1', LOOPBACK_V6_NORMALIZED]) {
+        expect(allowIpOf({ ...appEnv(), NODE_ENV, APP_ENV, [NAME]: value }), `${APP_ENV}: ${value}`).toBe(value);
+      }
+    }
+  });
+
+  it('ACC-004: un valore che non è un indirizzo IP è rifiutato con il nome della variabile, senza stampare il valore', () => {
+    for (const value of [
+      'localhost',
+      '127.0.0.1/32',
+      '127.0.0.1:3000',
+      '127.0.0.1,::1',
+      '999.0.0.1',
+      'non-un-ip-di-prova',
+    ]) {
+      const env = { ...appEnv(), [NAME]: value };
+      const error = envError(parseAppEnv, env);
+      expect(error.variables, value).toEqual([NAME]);
+      expect(error.details[NAME], value).toBe('non valida');
+      expect(error.message, value).toContain(NAME);
+      expectNoValues(error.message, env);
+    }
+  });
+
+  it('ACC-004: in prod è accettata, e restituita, finché STRIPE_SECRET_KEY inizia con sk_test_ o è un segnaposto (il collaudo)', () => {
+    for (const stripeSecretKey of ['sk_test_VALORE-PROVA', 'placeholder-stripe-secret']) {
+      expect(allowIpOf({ ...prodEnv(stripeSecretKey), [NAME]: '203.0.113.7' }), stripeSecretKey).toBe('203.0.113.7');
+    }
+  });
+
+  it('ACC-004: in prod con STRIPE_SECRET_KEY sk_live_ è rifiutata, con il nome della variabile e senza valori; assente o vuota, l’app parte', () => {
+    const env = { ...prodEnv(LIVE_KEY), [NAME]: '203.0.113.7' };
+    const error = envError(parseAppEnv, env);
+    expect(error.variables).toEqual([NAME]);
+    expect(['non valida', 'vietata']).toContain(error.details[NAME]);
+    expect(error.message).toContain(NAME);
+    expectNoValues(error.message, env);
+    // Controllo: lo stesso ambiente senza la variabile, o con la variabile vuota (NOME="" nei file dei server), parte.
+    expect(allowIpOf(prodEnv(LIVE_KEY)), 'assente').toBeUndefined();
+    expect(allowIpOf({ ...prodEnv(LIVE_KEY), [NAME]: '' }), 'vuota').toBeUndefined();
+  });
+});

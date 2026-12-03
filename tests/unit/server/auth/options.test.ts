@@ -1,6 +1,7 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { BetterAuthOptions } from 'better-auth';
 import { createCookieGetter, getCookies } from 'better-auth/cookies';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { platform } from '@/config/platform';
 import { authOptions } from '@/server/auth/options';
 import { DbError } from '@/server/db/errors';
@@ -258,6 +259,153 @@ describe('tracce e log di Better Auth', () => {
       });
       expect(logged.errors).toHaveLength(2);
       for (const line of logged.errors) expect(line).toContain('42501');
+    }
+  });
+});
+
+// ACC-T04: limitatore per IP, recupero della password e scrittura delle righe di verification (03 ACC-004 e ACC-013,
+// §Better Auth, righe `emailAndPassword`, `verification` e `rateLimit`; note (3) e (8) del piano di ACC-T04 e (a) della
+// fase test). Le regole del limitatore si provano da sole in rate-limit.test.ts e la forma salvata dei link in
+// password-reset.test.ts; qui si prova che authOptions le passa a Better Auth, con un dominio vero e con localhost,
+// leggendo le opzioni con il tipo di Better Auth. Le rotte di auth.api non sono registrate (le registra auth.ts, che qui
+// non si importa): le regole trattano ogni percorso come una rotta, e i percorsi provati sono rotte vere.
+
+const RATE_LIMIT_KEYS = [
+  '/sign-in/email',
+  '/two-factor/*',
+  '/request-password-reset',
+  '/reset-password/*',
+  '/__rl-window',
+  '/**',
+];
+/** L'IP esente in queste prove: un indirizzo di documentazione, diverso dal 127.0.0.1 di ripiego di Better Auth. */
+const EXEMPT_IP = '198.51.100.23';
+const CLIENT_IP = '203.0.113.9';
+/** La regola che Better Auth passa come secondo argomento: valori di prova, diversi da ogni regola vera. */
+const BETTER_AUTH_RULE = { window: 37, max: 41 };
+
+interface RateRule {
+  window: number;
+  max: number;
+}
+
+/** La regola personalizzata `key` di authOptions per una richiesta da `ip` (un solo indirizzo in x-forwarded-for). */
+async function ruleFor(options: BetterAuthOptions, key: string, ip: string, path: string): Promise<RateRule | false> {
+  const rule = options.rateLimit?.customRules?.[key];
+  if (typeof rule !== 'function') throw new Error(`La regola ${key} non è una funzione.`);
+  const request = new Request(`http://app.localhost:3000/api/auth${path}`, { headers: { 'x-forwarded-for': ip } });
+  return rule(request, BETTER_AUTH_RULE);
+}
+
+describe('limitatore per IP', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('ACC-004: il limitatore di Better Auth è acceso in ogni ambiente, su database, con le regole personalizzate nell’ordine /sign-in/email, /two-factor/*, /request-password-reset, /reset-password/*, /__rl-window, /**', () => {
+    for (const options of BOTH) {
+      expect(options.rateLimit).toMatchObject({ enabled: true, storage: 'database' });
+      const rules = options.rateLimit?.customRules ?? {};
+      expect(Object.keys(rules)).toEqual(RATE_LIMIT_KEYS);
+      expect(rules['/reset-password/*']).toBe(false);
+      expect(rules['/__rl-window']).toEqual({ window: 900, max: 1 });
+    }
+  });
+
+  it('ACC-004: l’IP del client si legge dal solo header x-forwarded-for, che Caddy sovrascrive, e il tracciamento dell’IP resta acceso', () => {
+    for (const options of BOTH) {
+      expect(options.advanced?.ipAddress?.ipAddressHeaders).toEqual(['x-forwarded-for']);
+      expect(options.advanced?.ipAddress?.disableIpTracking).not.toBe(true);
+    }
+  });
+
+  it('ACC-004: le regole di authOptions esentano l’IP di AUTH_RATE_LIMIT_TEST_ALLOW_IP letto da x-forwarded-for; per gli altri IP valgono 10 richieste ogni 900 secondi su /sign-in/email e /two-factor/*, 5 su /request-password-reset e la regola di Better Auth sugli altri percorsi', async () => {
+    vi.stubEnv('AUTH_RATE_LIMIT_TEST_ALLOW_IP', EXEMPT_IP);
+    const cases: [key: string, path: string, rule: RateRule][] = [
+      ['/sign-in/email', '/sign-in/email', { window: 900, max: 10 }],
+      ['/two-factor/*', '/two-factor/verify-totp', { window: 900, max: 10 }],
+      ['/request-password-reset', '/request-password-reset', { window: 900, max: 5 }],
+      ['/**', '/get-session', BETTER_AUTH_RULE],
+    ];
+    for (const options of BOTH) {
+      for (const [key, path, rule] of cases) {
+        expect(await ruleFor(options, key, EXEMPT_IP, path), `${key} dall’IP esente`).toBe(false);
+        expect(await ruleFor(options, key, CLIENT_IP, path), `${key} da un altro IP`).toEqual(rule);
+      }
+    }
+  });
+});
+
+type VerificationCreateBefore = NonNullable<
+  NonNullable<NonNullable<NonNullable<BetterAuthOptions['databaseHooks']>['verification']>['create']>['before']
+>;
+
+/** Una riga di verification come la passa Better Auth all'hook, con l'identificatore già nella forma salvata. */
+const verificationRow = (identifier: string) => ({
+  id: randomUUID(),
+  identifier,
+  value: 'prova-id-utente',
+  expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+  createdAt: new Date(),
+  updatedAt: new Date(),
+});
+
+/** Il contesto dell'endpoint che scrive la riga, ridotto al percorso (null: scrittura dal server, fuori da un endpoint). */
+const endpointContext = (path: string | null) =>
+  (path === null ? null : { path }) as unknown as Parameters<VerificationCreateBefore>[1];
+
+describe('recupero della password', () => {
+  it('ACC-013: il link di recupero vale 30 minuti (resetPasswordTokenExpiresIn 1800), il reset revoca tutte le sessioni dell’utente (revokeSessionsOnPasswordReset) e sendResetPassword e onPasswordReset sono funzioni del progetto', () => {
+    for (const options of BOTH) {
+      const settings = options.emailAndPassword;
+      expect(settings).toMatchObject({
+        enabled: true,
+        disableSignUp: true,
+        minPasswordLength: 10,
+        resetPasswordTokenExpiresIn: 1800,
+        revokeSessionsOnPasswordReset: true,
+      });
+      expect(settings?.sendResetPassword).toBeTypeOf('function');
+      expect(settings?.onPasswordReset).toBeTypeOf('function');
+    }
+  });
+
+  it('ACC-013 00§4.3: verification.storeIdentifier salva come hash i soli identificatori reset-password: (predefinito plain), con una funzione hash che dà reset-password-sha256: seguito dallo SHA-256 in base64url dell’identificatore intero', async () => {
+    for (const options of BOTH) {
+      const store = options.verification?.storeIdentifier;
+      expect(store).toEqual({ default: 'plain', overrides: { 'reset-password:': { hash: expect.any(Function) } } });
+      const overrides = (store as { overrides: Record<string, { hash: (identifier: string) => Promise<string> }> })
+        .overrides;
+      const identifier = `reset-password:${randomBytes(18).toString('base64url')}`;
+      expect(await overrides['reset-password:']!.hash(identifier)).toBe(
+        `reset-password-sha256:${createHash('sha256').update(identifier).digest('base64url')}`,
+      );
+    }
+  });
+
+  it('ACC-013: advanced.database.defaultFindManyLimit è 1000, così la revoca delle sessioni dopo un reset passa dagli hook anche oltre le 100 sessioni del limite predefinito', () => {
+    for (const options of BOTH) expect(options.advanced?.database?.defaultFindManyLimit).toBe(1000);
+  });
+
+  // Nota (8)(b) del piano di ACC-T04: l'hook decide solo sulle righe con il prefisso salvato reset-password-sha256:
+  // scritte dentro /request-password-reset; le altre (sessioni provvisorie del TOTP, link factor-enroll:, e i link
+  // scritti dal server con createVerificationValue, fuori da un endpoint) passano senza controlli né letture. L'hook
+  // restituisce solo false o niente, e non cambia mai identifier né value.
+  it('ACC-013: chi riceve un link lo decide databaseHooks.verification.create.before, che sulle righe che non sono link di recupero scritti da /request-password-reset non restituisce niente', async () => {
+    for (const options of BOTH) {
+      const before = options.databaseHooks?.verification?.create?.before;
+      expect(before).toBeTypeOf('function');
+      const untouched: [identifier: string, path: string | null][] = [
+        [`2fa-${randomUUID()}`, '/sign-in/email'],
+        [`2fa-attempts-${randomUUID()}`, '/two-factor/verify-totp'],
+        [`factor-enroll:${createHash('sha256').update(randomUUID()).digest('hex')}`, '/factor-enroll/request'],
+        [`reset-password-sha256:${createHash('sha256').update(randomUUID()).digest('base64url')}`, null],
+      ];
+      for (const [identifier, path] of untouched) {
+        expect(await before!(verificationRow(identifier), endpointContext(path)), `${identifier} da ${path}`).toBe(
+          undefined,
+        );
+      }
     }
   });
 });

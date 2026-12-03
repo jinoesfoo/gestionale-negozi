@@ -4,11 +4,15 @@
 // dell'app (DATABASE_URL, app_user); gli errori escono come DbError, senza i dati della riga (00 §4.2).
 // In ACC-T03: i fattori dell'utente (ACC-008), le righe di twoFactor non verificate, la passkey di un login, le righe
 // del link di conferma del primo fattore (factor-enroll:, compresa la cancellazione della riga di una richiesta la cui
-// email non si accoda) e is_platform_admin. ACC-T04 vi aggiunge i contatori,
-// known_logins e la cancellazione delle righe 2fa-*.
+// email non si accoda) e is_platform_admin. ACC-T04 vi aggiunge i contatori (login_failures e two_factor_failures,
+// ACC-004), known_logins con la riga new_device_login (ACC-005), la riserva dell'invio del link di recupero e la
+// cancellazione delle righe 2fa-* e degli altri link (ACC-013). Ogni istruzione dei contatori e di known_logins passa
+// dalla funzione `query`, cioè da pool.query, una per richiesta e senza transazione (03, note della fase test di
+// ACC-T04, (j)); la riserva del link è l'unica in una transazione, perché le serve il blocco consultivo.
 import type { PoolClient, QueryResultRow } from 'pg';
 import { getPool } from './client';
 import { toDbError } from './errors';
+import { validIp } from './platform-audit';
 
 async function query<T extends QueryResultRow>(text: string, values: unknown[]): Promise<T[]> {
   try {
@@ -74,12 +78,10 @@ export interface FactorEnrollRequest {
 }
 
 /**
- * La richiesta del link di conferma, atomica: in una transazione con un blocco consultivo di transazione sull'utente
- * (pg_advisory_xact_lock, che si libera da sé alla fine), se l'ultima richiesta è più recente dell'intervallo non fa
- * nulla e restituisce false; altrimenti cancella le righe factor-enroll: dell'utente, scrive quella nuova e restituisce
- * true (l'email va accodata). I tempi li dà l'orologio del database, come per gli altri confronti con now() (00 §5).
+ * Esegue `run` in una transazione su una connessione presa dal pool e ne restituisce il risultato: COMMIT alla fine,
+ * ROLLBACK se `run` lancia. Gli errori escono come DbError.
  */
-export async function startFactorEnrollRequest(request: FactorEnrollRequest): Promise<boolean> {
+async function inTransaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
   let client: PoolClient;
   try {
     client = await getPool().connect();
@@ -94,29 +96,9 @@ export async function startFactorEnrollRequest(request: FactorEnrollRequest): Pr
   client.on('error', onError);
   try {
     await client.query('BEGIN');
-    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${FACTOR_ENROLL_PREFIX}${request.userId}`]);
-    const recent = await client.query(
-      `SELECT 1 FROM public."verification"
-        WHERE "value" = $1 AND "identifier" LIKE '${FACTOR_ENROLL_PREFIX}%'
-          AND "createdAt" > now() - make_interval(secs => $2::double precision)
-        LIMIT 1`,
-      [request.userId, request.intervalSeconds],
-    );
-    if ((recent.rowCount ?? 0) > 0) {
-      await client.query('COMMIT');
-      return false;
-    }
-    await client.query(
-      `DELETE FROM public."verification" WHERE "value" = $1 AND "identifier" LIKE '${FACTOR_ENROLL_PREFIX}%'`,
-      [request.userId],
-    );
-    await client.query(
-      `INSERT INTO public."verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
-       VALUES (gen_random_uuid()::text, $1, $2, now() + make_interval(mins => $3::int), now(), now())`,
-      [request.identifier, request.userId, request.linkMinutes],
-    );
+    const result = await run(client);
     await client.query('COMMIT');
-    return true;
+    return result;
   } catch (error) {
     // Un ROLLBACK fallito lascia la connessione in uno stato sconosciuto: si distrugge.
     await client.query('ROLLBACK').catch(() => {
@@ -127,6 +109,36 @@ export async function startFactorEnrollRequest(request: FactorEnrollRequest): Pr
     client.off('error', onError);
     client.release(broken ? new Error('Connessione scartata dopo un errore.') : undefined);
   }
+}
+
+/**
+ * La richiesta del link di conferma, atomica: in una transazione con un blocco consultivo di transazione sull'utente
+ * (pg_advisory_xact_lock, che si libera da sé alla fine), se l'ultima richiesta è più recente dell'intervallo non fa
+ * nulla e restituisce false; altrimenti cancella le righe factor-enroll: dell'utente, scrive quella nuova e restituisce
+ * true (l'email va accodata). I tempi li dà l'orologio del database, come per gli altri confronti con now() (00 §5).
+ */
+export async function startFactorEnrollRequest(request: FactorEnrollRequest): Promise<boolean> {
+  return inTransaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${FACTOR_ENROLL_PREFIX}${request.userId}`]);
+    const recent = await client.query(
+      `SELECT 1 FROM public."verification"
+        WHERE "value" = $1 AND "identifier" LIKE '${FACTOR_ENROLL_PREFIX}%'
+          AND "createdAt" > now() - make_interval(secs => $2::double precision)
+        LIMIT 1`,
+      [request.userId, request.intervalSeconds],
+    );
+    if ((recent.rowCount ?? 0) > 0) return false;
+    await client.query(
+      `DELETE FROM public."verification" WHERE "value" = $1 AND "identifier" LIKE '${FACTOR_ENROLL_PREFIX}%'`,
+      [request.userId],
+    );
+    await client.query(
+      `INSERT INTO public."verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
+       VALUES (gen_random_uuid()::text, $1, $2, now() + make_interval(mins => $3::int), now(), now())`,
+      [request.identifier, request.userId, request.linkMinutes],
+    );
+    return true;
+  });
 }
 
 /**
@@ -160,4 +172,194 @@ export async function consumeFactorEnrollRow(identifier: string, userId: string)
 export async function isPlatformAdmin(userId: string): Promise<boolean> {
   const [row] = await query<{ admin: boolean }>('SELECT public.is_platform_admin($1) AS admin', [userId]);
   return row?.admin === true;
+}
+
+// --- Ritardo per email dei login con password (03 ACC-004, login_failures; ACC-T04) ---
+// Tre istruzioni distinte, una per richiesta: il conteggio dell'hook prima, l'inserimento e la cancellazione
+// dell'hook dopo. email_hash è un HMAC (src/server/auth/login-failures.ts): la tabella non contiene indirizzi.
+
+/** Le righe di login_failures dell'email degli ultimi `windowMinutes` minuti. */
+export async function countLoginFailures(emailHash: string, windowMinutes: number): Promise<number> {
+  const [row] = await query<{ failures: number }>(
+    `SELECT count(*)::int AS failures FROM public.login_failures
+      WHERE email_hash = $1 AND failed_at > now() - make_interval(mins => $2::int)`,
+    [emailHash, windowMinutes],
+  );
+  return row?.failures ?? 0;
+}
+
+/** Una riga di login_failures per l'email, con l'ora del database. */
+export async function insertLoginFailure(emailHash: string): Promise<void> {
+  await query('INSERT INTO public.login_failures (email_hash) VALUES ($1)', [emailHash]);
+}
+
+/** Cancella tutte le righe di login_failures dell'email, anche quelle fuori dalla finestra. */
+export async function deleteLoginFailures(emailHash: string): Promise<void> {
+  await query('DELETE FROM public.login_failures WHERE email_hash = $1', [emailHash]);
+}
+
+// --- Contatore per utente del secondo fattore (03 ACC-004, §Plugin `sessionPolicy`, two_factor_failures) ---
+
+/** Le soglie del contatore (platform.twoFactorFailures), passate come parametri all'istruzione di riserva. */
+export interface TwoFactorFailureLimits {
+  windowHours: number;
+  slowdownAfter: number;
+  maxDelaySeconds: number;
+  lockAfter: number;
+}
+
+/**
+ * Riserva un tentativo del secondo fattore dell'utente con un'unica istruzione atomica (03 §`sessionPolicy`): il blocco
+ * della riga preso da ON CONFLICT … DO UPDATE serializza le richieste simultanee, e ciascuna vede il count lasciato
+ * dalla precedente. A finestra finita il tentativo la fa ripartire (count 1, window_start adesso, alerted_at nullo).
+ * Restituisce il count dopo la riserva, oppure null se il tentativo va rifiutato (oltre lockAfter, o prima dell'attesa
+ * di min(2^(count − slowdownAfter), maxDelaySeconds) secondi dall'ultimo tentativo): allora la riga non cambia.
+ */
+export async function reserveTwoFactorAttempt(userId: string, limits: TwoFactorFailureLimits): Promise<number | null> {
+  const [row] = await query<{ count: number }>(
+    `INSERT INTO public.two_factor_failures AS f (user_id, count, window_start, last_failure_at)
+     VALUES ($1, 1, now(), now())
+     ON CONFLICT (user_id) DO UPDATE SET
+       count = CASE WHEN f.window_start <= now() - make_interval(hours => $2::int) THEN 1 ELSE f.count + 1 END,
+       window_start = CASE WHEN f.window_start <= now() - make_interval(hours => $2::int) THEN now()
+                           ELSE f.window_start END,
+       alerted_at = CASE WHEN f.window_start <= now() - make_interval(hours => $2::int) THEN NULL
+                         ELSE f.alerted_at END,
+       last_failure_at = now()
+     WHERE f.window_start <= now() - make_interval(hours => $2::int)
+        OR (f.count < $5::int
+            AND (f.count < $3::int
+                 OR now() >= f.last_failure_at
+                             + make_interval(secs => least(power(2, f.count - $3::int), $4::int)::double precision)))
+     RETURNING count`,
+    [userId, limits.windowHours, limits.slowdownAfter, limits.maxDelaySeconds, limits.lockAfter],
+  );
+  return row?.count ?? null;
+}
+
+/** La riga del contatore dell'utente, riletta dopo una riserva rifiutata; null se nel frattempo è sparita. */
+export async function readTwoFactorFailures(
+  userId: string,
+): Promise<{ count: number; windowStart: Date; lastFailureAt: Date } | null> {
+  const [row] = await query<{ count: number; windowStart: Date; lastFailureAt: Date }>(
+    `SELECT count, window_start AS "windowStart", last_failure_at AS "lastFailureAt"
+       FROM public.two_factor_failures WHERE user_id = $1`,
+    [userId],
+  );
+  return row ?? null;
+}
+
+/**
+ * Prenota l'avviso «tentativi falliti» della finestra: vero solo per la richiesta che scrive alerted_at, quando la
+ * riga ha almeno `alertAt` tentativi e nessun avviso prenotato.
+ */
+export async function bookTwoFactorAlert(userId: string, alertAt: number): Promise<boolean> {
+  const rows = await query(
+    `UPDATE public.two_factor_failures SET alerted_at = now()
+      WHERE user_id = $1 AND alerted_at IS NULL AND count >= $2::int
+      RETURNING user_id`,
+    [userId, alertAt],
+  );
+  return rows.length === 1;
+}
+
+/** Libera l'avviso prenotato che non è partito: riparte al tentativo successivo della stessa finestra. */
+export async function releaseTwoFactorAlert(userId: string): Promise<void> {
+  await query('UPDATE public.two_factor_failures SET alerted_at = NULL WHERE user_id = $1', [userId]);
+}
+
+/** Cancella la riga del contatore dell'utente, dopo una verifica riuscita. */
+export async function clearTwoFactorFailures(userId: string): Promise<void> {
+  await query('DELETE FROM public.two_factor_failures WHERE user_id = $1', [userId]);
+}
+
+// --- Browser già noti (03 ACC-005, known_logins) ---
+
+export interface KnownLogin {
+  userId: string;
+  /** SHA-256 esadecimale dell'identificativo del cookie __Host-known (src/server/auth/new-device.ts). */
+  deviceHash: string;
+  ip: string | null;
+  userAgent: string | null;
+}
+
+/**
+ * Registra la coppia (utente, browser) e, solo se è nuova, la riga new_device_login del registro di piattaforma, in
+ * un'unica istruzione (atomica di per sé). Restituisce vero se la coppia è nuova: allora parte l'email. L'IP non valido
+ * diventa NULL (validIp), mai un errore dell'istruzione.
+ */
+export async function recordKnownLogin(login: KnownLogin): Promise<boolean> {
+  const rows = await query(
+    `WITH ins AS (
+       INSERT INTO public.known_logins (user_id, device_hash) VALUES ($1, $2)
+       ON CONFLICT (user_id, device_hash) DO NOTHING
+       RETURNING user_id
+     )
+     SELECT public.audit_platform('user', ins.user_id, 'new_device_login', 'user', ins.user_id, NULL::jsonb, NULL::jsonb,
+                                  $3::inet, $4) FROM ins`,
+    [login.userId, login.deviceHash, validIp(login.ip), login.userAgent],
+  );
+  return rows.length > 0;
+}
+
+// --- Recupero della password (03 ACC-013) ---
+
+/** Il prefisso della riserva dell'invio del link di recupero: `password-reset-sent:<id dell'utente>`. */
+export const PASSWORD_RESET_SENT_PREFIX = 'password-reset-sent:';
+
+/**
+ * Riserva l'invio di un link di recupero all'utente, al più uno ogni `intervalSeconds`: in una transazione con un
+ * blocco consultivo sull'utente, se c'è una riserva non scaduta restituisce false; altrimenti cancella le riserve
+ * scadute, ne scrive una nuova (valore = l'id dell'utente, come le righe factor-enroll:) che scade dopo l'intervallo,
+ * con l'orologio del database (00 §5), e restituisce true.
+ */
+export async function reservePasswordResetEmail(userId: string, intervalSeconds: number): Promise<boolean> {
+  const identifier = `${PASSWORD_RESET_SENT_PREFIX}${userId}`;
+  return inTransaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [identifier]);
+    const pending = await client.query(
+      'SELECT 1 FROM public."verification" WHERE "identifier" = $1 AND "expiresAt" > now() LIMIT 1',
+      [identifier],
+    );
+    if ((pending.rowCount ?? 0) > 0) return false;
+    await client.query('DELETE FROM public."verification" WHERE "identifier" = $1', [identifier]);
+    await client.query(
+      `INSERT INTO public."verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
+       VALUES (gen_random_uuid()::text, $1, $2, now() + make_interval(secs => $3::double precision), now(), now())`,
+      [identifier, userId, intervalSeconds],
+    );
+    return true;
+  });
+}
+
+/** Cancella la riserva dell'invio dell'utente (l'email del link non si è accodata): un altro link si chiede subito. */
+export async function releasePasswordResetEmail(userId: string): Promise<void> {
+  await query('DELETE FROM public."verification" WHERE "identifier" = $1 AND "value" = $2', [
+    `${PASSWORD_RESET_SENT_PREFIX}${userId}`,
+    userId,
+  ]);
+}
+
+/** Il prefisso salvato dei link di recupero (verification.storeIdentifier, 03 ACC-013; 00 §4.3). */
+const RESET_LINK_PATTERN = 'reset-password-sha256:%';
+/** Le sessioni provvisorie del TOTP: righe `2fa-<id>` con valore l'id dell'utente. */
+const PENDING_TOTP_PATTERN = '2fa-%';
+
+/**
+ * Cancella le sessioni provvisorie del TOTP dell'utente (righe 2fa-*) e, con `resetLinks`, i suoi link di recupero
+ * ancora validi: dopo un reset (onPasswordReset) tutte e due, dopo /change-password solo le prime (03 ACC-013, nota
+ * (8)(c) del piano di ACC-T04). I prefissi sono parametri, così chi legge i guasti le riconosce.
+ */
+export async function deletePendingVerifications(userId: string, options: { resetLinks: boolean }): Promise<void> {
+  if (options.resetLinks) {
+    await query(
+      'DELETE FROM public."verification" WHERE "value" = $1 AND ("identifier" LIKE $2 OR "identifier" LIKE $3)',
+      [userId, PENDING_TOTP_PATTERN, RESET_LINK_PATTERN],
+    );
+    return;
+  }
+  await query('DELETE FROM public."verification" WHERE "value" = $1 AND "identifier" LIKE $2', [
+    userId,
+    PENDING_TOTP_PATTERN,
+  ]);
 }

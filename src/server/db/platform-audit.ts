@@ -23,8 +23,9 @@ export interface UserAuditEntry {
 /**
  * L'indirizzo, se è un IPv4 o un IPv6 valido; altrimenti null. La colonna è inet: un valore non valido farebbe fallire
  * la scrittura della riga, e con essa la richiesta (per esempio un X-Forwarded-For arrivato senza passare da Caddy).
+ * Lo usa anche l'istruzione dei browser nuovi di auth-counters.ts (03 ACC-005).
  */
-function validIp(ip: string | null | undefined): string | null {
+export function validIp(ip: string | null | undefined): string | null {
   const value = ip?.trim();
   if (value === undefined || value === '') return null;
   return isIP(value) !== 0 ? value : null;

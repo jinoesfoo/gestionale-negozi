@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeIP } from '@better-auth/core/utils/ip';
 import { describe, expect, it } from 'vitest';
 import { EnvError, parseAppEnv, parseCliEnv, parseWorkerEnv } from '@/config/env';
 
@@ -393,5 +394,31 @@ describe('STRIPE_LIVE_SECRET_KEY', () => {
       const text = readFileSync(join(root, file), 'utf8');
       expect(text.includes('STRIPE_LIVE_SECRET_KEY'), file).toBe(false);
     }
+  });
+});
+
+// AUTH_RATE_LIMIT_TEST_ALLOW_IP la aggiunge ACC-T04 a .env.test.example (03 ACC-004 e riga di ACC-T04, nota (3) del
+// piano; 01 §Variabili d'ambiente): l'IP da cui entrano i test, 127.0.0.1 dove localhost si risolve solo in IPv4, e in
+// un commento, come alternativa per un runner IPv6, il valore normalizzato di ::1 (normalizeIP di Better Auth, che
+// riduce gli IPv6 al prefisso /64). Negli esempi dei server non c'è mai (NEVER_ON_SERVERS, qui sopra).
+describe('AUTH_RATE_LIMIT_TEST_ALLOW_IP negli esempi', () => {
+  it('ACC-004: .env.test.example ha AUTH_RATE_LIMIT_TEST_ALLOW_IP=127.0.0.1, che lo schema dell’app accetta e restituisce', () => {
+    const entries = readExample('.env.test.example');
+    expect(entries.get('AUTH_RATE_LIMIT_TEST_ALLOW_IP')?.value).toBe('127.0.0.1');
+    const env = toEnv(entries);
+    const parsed: Record<string, unknown> = parseAppEnv({ ...env, DATABASE_URL: env.TEST_DATABASE_APP_URL });
+    expect(parsed.AUTH_RATE_LIMIT_TEST_ALLOW_IP).toBe('127.0.0.1');
+  });
+
+  it('ACC-004: .env.test.example riporta in un commento, come alternativa per un runner IPv6, il valore di normalizeIP(::1)', () => {
+    const alternative = normalizeIP('::1');
+    expect(alternative).toBe('0000:0000:0000:0000:0000:0000:0000:0000');
+    const comments = readFileSync(join(root, '.env.test.example'), 'utf8')
+      .split('\n')
+      .filter((line) => line.trimStart().startsWith('#'));
+    expect(
+      comments.some((line) => line.includes(alternative)),
+      'un commento con il valore normalizzato di ::1',
+    ).toBe(true);
   });
 });

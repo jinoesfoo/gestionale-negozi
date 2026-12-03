@@ -2,6 +2,8 @@
 // Il modulo di login (03 ACC-003, ACC-007; ACC-T03). «Ricordami» vale per ogni metodo: per la password lo legge Better
 // Auth dal corpo di /sign-in/email; per la passkey la pagina lo manda come `?rememberMe=1` nella query di
 // /passkey/verify-authentication, dove lo legge l'hook di sessionPolicy. Il dispositivo fidato del TOTP non si usa.
+// «Password dimenticata?» porta a /recupera-password (ACC-013; ACC-T04, nota (8)(e) del piano e nota (l) della fase
+// test).
 import { type FormEvent, useState } from 'react';
 import { authClient, errorMessage } from '@/lib/auth-client';
 
@@ -95,6 +97,9 @@ export function LoginForm({ next }: { next: string }) {
         Password
         <input name="password" type="password" autoComplete="current-password" required />
       </label>
+      <p>
+        <a href="/recupera-password">Password dimenticata?</a>
+      </p>
       <label>
         <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} />
         Ricordami

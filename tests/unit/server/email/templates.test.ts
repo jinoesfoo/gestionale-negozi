@@ -7,7 +7,7 @@ import { TEMPLATE_NAMES, renderEmail } from '@/server/email/templates';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008: esistono i modelli email-suppressed e prova, e quelli dei secondi fattori di ACC-T03', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03 e quelli di ACC-T04', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
@@ -15,7 +15,11 @@ describe('modelli delle email', () => {
         'factor-added',
         'factor-enroll-confirm',
         'factor-removed',
+        'new-device-login',
+        'password-reset',
+        'password-reset-done',
         'prova',
+        'two-factor-failures',
       ].sort(),
     );
   });
@@ -98,6 +102,106 @@ describe('modelli delle email', () => {
     expect(email.text).toContain('30/11/2026');
     expect(email.text).toContain(SECURITY_URL);
     expect(email.text).not.toMatch(/<[a-z/][^>]*>/i);
+  });
+
+  // ACC-T04 (03 ACC-004, ACC-005, ACC-013; note della fase test (b)): l'email del browser nuovo, quella dei tentativi
+  // falliti sul secondo fattore, il link di recupero della password (un segreto: arriva in `secrets`) e la conferma del
+  // recupero. `at` è la data ISO, scritta nel fuso di Roma come in factor-changes.ts («il 30/11/2026 alle 13:00»: la CI
+  // gira in UTC); i link sono quelli di app (/sicurezza, /recupera-password).
+  const RECOVERY_URL = 'https://app.esempio.it/recupera-password';
+  const ROME_AT = 'il 30/11/2026 alle 13:00';
+
+  it('ACC-005: l’email del browser nuovo dice il dispositivo, data e ora di Roma, e di chiudere le sessioni dalla pagina Sicurezza, con il link, se non è stato l’utente', () => {
+    const email = renderEmail('new-device-login', {
+      data: { at: AT, device: 'Chrome su Windows', securityUrl: SECURITY_URL },
+    });
+    expect(email.subject.length).toBeGreaterThan(0);
+    expect(email.text).toContain('Chrome su Windows');
+    expect(email.text).toContain(ROME_AT);
+    expect(email.text).toContain('Sicurezza');
+    expect(email.text).toMatch(/chiud/i);
+    expect(email.text).toMatch(/sessioni/i);
+    expect(email.text).toContain(SECURITY_URL);
+    expect(email.html).toContain('Chrome su Windows');
+    expect(email.html).toContain(SECURITY_URL);
+  });
+
+  it('ACC-005: nell’email del browser nuovo data e ora sono quelle di Roma anche con l’ora legale, al cambio di giorno', () => {
+    const email = renderEmail('new-device-login', {
+      data: { at: '2026-07-15T22:30:00.000Z', device: 'Firefox su Linux', securityUrl: SECURITY_URL },
+    });
+    expect(email.text).toContain('il 16/07/2026 alle 00:30');
+  });
+
+  it('ACC-005: nell’HTML dell’email del browser nuovo il dispositivo ha i caratteri speciali sostituiti', () => {
+    const device = 'Browser <script>alert("x")</script> & co';
+    const email = renderEmail('new-device-login', { data: { at: AT, device, securityUrl: SECURITY_URL } });
+    expect(email.text).toContain(device);
+    expect(email.html).not.toContain(device);
+    expect(email.html).not.toContain('<script>');
+    expect(email.html).toContain('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; co');
+  });
+
+  it('ACC-004: l’email dei tentativi falliti sul secondo fattore dice data e ora di Roma, il numero di tentativi, di cambiare la password con il link del recupero e il link a Sicurezza', () => {
+    const email = renderEmail('two-factor-failures', {
+      data: { at: AT, attempts: 17, recoveryUrl: RECOVERY_URL, securityUrl: SECURITY_URL },
+    });
+    expect(email.subject).toMatch(/tentativi falliti/i);
+    expect(email.text).toContain(ROME_AT);
+    expect(email.text).toMatch(/\b17\b/);
+    expect(email.text).toMatch(/tentativ/i);
+    expect(email.text).toMatch(/password/i);
+    expect(email.text).toContain(RECOVERY_URL);
+    expect(email.text).toContain(SECURITY_URL);
+    expect(email.html).toContain(RECOVERY_URL);
+    expect(email.html).toContain(SECURITY_URL);
+  });
+
+  it('ACC-013: l’email del link di recupero ha il link nel testo, dice che vale 30 minuti, e nell’HTML ha i caratteri speciali sostituiti', () => {
+    const link = 'https://app.esempio.it/recupera-password/abc_DEF-123?x=1&y="2"<3>';
+    const email = renderEmail('password-reset', { data: {}, secrets: { link } });
+    expect(email.subject.length).toBeGreaterThan(0);
+    expect(email.text).toContain(link);
+    expect(email.text).toContain('30 minuti');
+    expect(email.html).toContain('30 minuti');
+    expect(email.html).not.toContain(link);
+    expect(email.html).toContain('&amp;');
+    expect(email.html).toContain('&quot;');
+    expect(email.html).toContain('&lt;3&gt;');
+    expect(email.html).not.toContain('<3>');
+  });
+
+  it('ACC-013: l’email di conferma del recupero dice data e ora di Roma e, come rimedio, il link per un nuovo recupero e l’assistenza', () => {
+    const email = renderEmail('password-reset-done', { data: { at: AT, recoveryUrl: RECOVERY_URL } });
+    expect(email.subject.length).toBeGreaterThan(0);
+    expect(email.text).toContain(ROME_AT);
+    expect(email.text).toContain(RECOVERY_URL);
+    expect(email.text).toMatch(/assistenza/i);
+    expect(email.html).toContain(RECOVERY_URL);
+  });
+
+  it('ACC-004 ACC-005 ACC-013: i modelli di ACC-T04 non scrivono undefined, null né NaN, e il loro testo semplice non ha marcatori HTML', () => {
+    const emails = {
+      'new-device-login': renderEmail('new-device-login', {
+        data: { at: AT, device: 'Chrome su Windows', securityUrl: SECURITY_URL },
+      }),
+      'two-factor-failures': renderEmail('two-factor-failures', {
+        data: { at: AT, attempts: 10, recoveryUrl: RECOVERY_URL, securityUrl: SECURITY_URL },
+      }),
+      'password-reset': renderEmail('password-reset', {
+        data: {},
+        secrets: { link: 'https://app.esempio.it/recupera-password/abc_DEF-123' },
+      }),
+      'password-reset-done': renderEmail('password-reset-done', { data: { at: AT, recoveryUrl: RECOVERY_URL } }),
+    };
+    for (const [template, email] of Object.entries(emails)) {
+      for (const [part, value] of Object.entries(email)) {
+        // Con i confini di parola: «nulla» o «annullare» non sono valori vuoti.
+        expect(value, `${template}, ${part}`).not.toMatch(/\b(undefined|null|NaN)\b/);
+      }
+      expect(email.text, `${template}: testo semplice`).not.toMatch(/<[a-z/][^>]*>/i);
+      expect(email.html, `${template}: HTML`).toMatch(/<[a-z][^>]*>/i);
+    }
   });
 
   it('FON-011: un modello sconosciuto è un errore', () => {

@@ -33,13 +33,13 @@ Si procede nell'ordine della tabella (con una sola postazione; con due vale la s
 
 ## Compiti della fase 0
 
-40 compiti in tutto (39 più COL-T01, il collaudo, che dall'8/11/2026 ha un ID come gli altri). Gli ID sono stabili: dopo la revisione del 6/11/2026 alcuni compiti sono stati accorpati o rinviati, quindi la numerazione ha dei **vuoti** (es. non esistono FON-T02, NEG-T03, ACC-T02, BIL-T08, OPS-T02); non vanno riusati.
+41 compiti in tutto (40 più COL-T01, il collaudo, che dall'8/11/2026 ha un ID come gli altri; ACC-T04b nasce il 3/12/2026 dalla divisione di ACC-T04). Gli ID sono stabili: dopo la revisione del 6/11/2026 alcuni compiti sono stati accorpati o rinviati, quindi la numerazione ha dei **vuoti** (es. non esistono FON-T02, NEG-T03, ACC-T02, BIL-T08, OPS-T02); non vanno riusati.
 
 | Area | Compiti | Numero |
 |---|---|---|
 | FON | T01, T03, T06, T07a, T07b, T08, T10 | 7 |
 | NEG | T01, T02, T04, T05, T09 | 5 |
-| ACC | T01, T03, T04, T05, T06 | 5 |
+| ACC | T01, T03, T04, T04b, T05, T06 | 6 |
 | MOD | T01, T02, T03 | 3 |
 | BIL | T01, T02, T05, T06, T07, T09, T11 | 7 |
 | DOM | T01, T02 | 2 |

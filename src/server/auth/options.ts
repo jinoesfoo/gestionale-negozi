@@ -18,7 +18,12 @@
 //   gli hook prima degli endpoint girano nell'ordine dei plugin, e il suo su /reset-password deve leggere la riga del
 //   token solo dopo i controlli dell'host e dell'elenco consentito di sessionPolicy (03, riga di ACC-T03, nota (t)
 //   della sesta revisione).
-// - rateLimit su database (crea la tabella rateLimit; le regole arrivano con ACC-T04); telemetria spenta.
+// - Limitatore per IP acceso in ogni ambiente, su database, con le regole di rate-limit.ts (ACC-004, ACC-T04); l'IP del
+//   client si legge dal solo x-forwarded-for, che Caddy sovrascrive. Telemetria spenta.
+// - Recupero della password (ACC-013, ACC-T04): link di 30 minuti, salvato come hash (verification.storeIdentifier),
+//   solo a chi ha una password e al più uno ogni 2 minuti per account (databaseHooks.verification.create.before), revoca
+//   di tutte le sessioni al reset e onPasswordReset (password-reset.ts). findMany carica fino a 1000 righe, così la
+//   revoca delle sessioni passa dagli hook anche oltre le 100 del limite predefinito.
 // - Nessun dato nei log di Better Auth (00 §4.2; 03, riga di ACC-T03, nota (l) della quinta revisione): le tracce
 //   OpenTelemetry di Better Auth sono spente, perché registrano l'errore grezzo dell'adattatore, con i parametri della
 //   query, prima dell'involucro di auth-adapter.ts (con un raccoglitore registrato, come quello di Sentry di OPS-T04,
@@ -30,8 +35,16 @@ import type { BetterAuthOptions } from 'better-auth';
 import { twoFactor } from 'better-auth/plugins';
 import { platform } from '@/config/platform';
 import { loginHosts } from './host-endpoints';
+import { beforeResetLinkCreate, passwordResetCallbacks, RESET_STORE_IDENTIFIER } from './password-reset';
 import { pwnedCheck } from './pwned-check';
+import { authRateLimit } from './rate-limit';
 import { SESSION_EXPIRES_IN_SECONDS, sessionPolicy } from './session-policy';
+
+/** L'IP del client: il solo x-forwarded-for, che Caddy sovrascrive con l'indirizzo del client (03 §Better Auth). */
+const IP_ADDRESS = { ipAddressHeaders: ['x-forwarded-for'] };
+
+/** La durata del link di recupero della password, in secondi: 30 minuti (ACC-013). */
+const RESET_PASSWORD_TOKEN_EXPIRES_IN_SECONDS = platform.passwordResetLinkMinutes * 60;
 
 export interface AuthOptionsInput {
   /** PUBLIC_BASE_DOMAIN: il dominio della piattaforma, oppure localhost. */
@@ -76,18 +89,31 @@ export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
   const { app, admin, protocol } = loginHosts(domain);
   const hosts = [app, admin];
   const origins = hosts.map((host) => `${protocol}://${host}`);
+  const { sendResetPassword, onPasswordReset } = passwordResetCallbacks(domain);
   return {
     baseURL: { allowedHosts: hosts, protocol },
     trustedOrigins: origins,
-    emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 10 },
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: true,
+      minPasswordLength: 10,
+      sendResetPassword,
+      resetPasswordTokenExpiresIn: RESET_PASSWORD_TOKEN_EXPIRES_IN_SECONDS,
+      revokeSessionsOnPasswordReset: true,
+      onPasswordReset,
+    },
     session: { expiresIn: SESSION_EXPIRES_IN_SECONDS, freshAge: 0 },
-    rateLimit: { storage: 'database' },
+    verification: { storeIdentifier: RESET_STORE_IDENTIFIER },
+    databaseHooks: { verification: { create: { before: beforeResetLinkCreate } } },
+    rateLimit: authRateLimit({ advanced: { ipAddress: IP_ADDRESS } }),
     advanced: {
       useSecureCookies: false,
       disableOriginCheck: false,
       disableCSRFCheck: false,
       trustedProxyHeaders: false,
+      ipAddress: IP_ADDRESS,
       cookies: cookieOptions(),
+      database: { defaultFindManyLimit: 1000 },
     },
     telemetry: { enabled: false },
     experimental: { instrumentation: { enabled: false } },

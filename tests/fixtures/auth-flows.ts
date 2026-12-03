@@ -1,9 +1,15 @@
-// Percorsi di accesso per i test d'integrazione di ACC-T03 (progetto int-app: usa l'istanza di Better Auth dell'app).
-// Le richieste passano da auth.handler come dietro il proxy (tests/fixtures/auth.ts); il proprietario legge e
+// Percorsi di accesso per i test d'integrazione di ACC-T03 e ACC-T04 (progetto int-app: usa l'istanza di Better Auth
+// dell'app). Le richieste passano da auth.handler come dietro il proxy (tests/fixtures/auth.ts); il proprietario legge e
 // retrodata le righe (00 §5), scrive le passkey senza cerimonia WebAuthn (la cerimonia vera è negli e2e) e legge il
 // registro di piattaforma; app_jobs legge le email accodate in pgboss.job. Tabelle e colonne di Better Auth hanno i
 // nomi fisici singolari e in camelCase, tra virgolette (00 §6).
-import { randomBytes, randomUUID } from 'node:crypto';
+// Da ACC-T04 (03, nota (10) del suo piano) i login degli aiuti entrano di norma da un browser già noto all'utente: la
+// coppia (utente, hash) è scritta dal proprietario in known_logins e il cookie __Host-known va con la richiesta, così i
+// login dei test non accodano l'email del browser nuovo di ACC-005 (i test di ACC-005 chiedono `knownDevice: false`).
+// Gli hash di known_logins e login_failures si calcolano qui con le formule della specifica (oracolo indipendente dal
+// codice: 03, note (5) e (9) del piano di ACC-T04, e note della fase test).
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { normalizeIP } from '@better-auth/core/utils/ip';
 import type { Pool } from 'pg';
 import { expect } from 'vitest';
 import { getAuth } from '@/server/auth/auth';
@@ -17,6 +23,8 @@ export const COOKIE = {
   sessionData: '__Host-ba.session_data',
   dontRemember: '__Host-ba.dont_remember',
   twoFactor: '__Host-ba.two_factor',
+  /** Il browser riconosciuto di ACC-005 (03, ACC-T04): non firmato, per host. */
+  known: '__Host-known',
 } as const;
 
 /** La risposta di Better Auth. */
@@ -56,14 +64,242 @@ export interface SignIn {
   cookie: string;
 }
 
+export interface LoginOptions {
+  rememberMe?: boolean;
+  host?: string;
+  /** Altri cookie da mandare con il login (coppie `nome=valore` separate da `; `). */
+  cookie?: string;
+  /**
+   * Il browser è già noto all'utente (predefinito, true): il login manda il cookie __Host-known di una coppia scritta in
+   * known_logins e non accoda l'email di ACC-005. Con false il login viene da un browser nuovo, salvo un __Host-known
+   * passato in `cookie`.
+   */
+  knownDevice?: boolean;
+  /** L'IP del client (x-forwarded-for, un solo indirizzo); senza, 127.0.0.1, l'IP esente dei test. */
+  ip?: string;
+  /** Lo user-agent del browser. */
+  userAgent?: string;
+}
+
+// --- Browser già noti, hash e contatori (03 ACC-004 e ACC-005; ACC-T04) ---
+
+/**
+ * Un identificativo di browser come quello del cookie __Host-known: 32 byte casuali in base64url senza padding, 43
+ * caratteri (03, nota (9) del piano di ACC-T04).
+ */
+export function newDeviceId(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+/** device_hash di known_logins: lo SHA-256 esadecimale della stringa dell'identificativo (00 §1, token casuale). */
+export function deviceHashOf(id: string): string {
+  return createHash('sha256').update(id).digest('hex');
+}
+
+/**
+ * email_hash di login_failures: l'HMAC-SHA-256 esadecimale dell'email in minuscolo con una chiave derivata dal segreto
+ * di Better Auth, cioè il digest binario (32 byte) dell'HMAC-SHA-256 dell'etichetta `login-failures` con il segreto
+ * (03, nota (5) del piano di ACC-T04; 00 §1). Il segreto è BETTER_AUTH_SECRET di .env.test.
+ */
+export function emailHashOf(email: string): string {
+  const secret = process.env.BETTER_AUTH_SECRET;
+  if (secret === undefined || secret === '') {
+    throw new Error('Manca BETTER_AUTH_SECRET: il setup dei test di integrazione carica .env.test.');
+  }
+  const key = createHmac('sha256', secret).update('login-failures').digest();
+  return createHmac('sha256', key).update(email.toLowerCase()).digest('hex');
+}
+
+/** L'identificativo del browser già noto di ciascun utente, scritto una volta sola per file di test. */
+const knownDevices = new Map<string, string>();
+
+/** La coppia `__Host-known=<id>` di un browser già noto all'utente: la riga di known_logins la scrive il proprietario. */
+export async function knownDeviceCookie(userId: string): Promise<string> {
+  let id = knownDevices.get(userId);
+  if (id === undefined) {
+    id = newDeviceId();
+    await rolePool('owner').query(
+      'INSERT INTO public.known_logins (user_id, device_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [userId, deviceHashOf(id)],
+    );
+    knownDevices.set(userId, id);
+  }
+  return `${COOKIE.known}=${id}`;
+}
+
+/** I cookie da mandare con un login: quelli dati e, salvo `knownDevice: false`, quello del browser già noto. */
+async function loginCookie(user: TestUser, options: LoginOptions): Promise<string | undefined> {
+  const known = options.knownDevice === false ? undefined : await knownDeviceCookie(user.id);
+  const parts = [options.cookie, known].filter((part): part is string => part !== undefined && part !== '');
+  return parts.length === 0 ? undefined : parts.join('; ');
+}
+
+/** Gli hash di known_logins dell'utente. */
+export async function knownLoginsOf(userId: string): Promise<string[]> {
+  const result = await rolePool('owner').query<{ device_hash: string }>(
+    'SELECT device_hash FROM public.known_logins WHERE user_id = $1 ORDER BY first_seen_at, device_hash',
+    [userId],
+  );
+  return result.rows.map((row) => row.device_hash);
+}
+
+/**
+ * Un IP che il limitatore non esenta, diverso a ogni chiamata: un /64 casuale del prefisso di documentazione IPv6
+ * 2001:db8::/32 (Better Auth conta gli IPv6 per /64), così i file di test che girano insieme non condividono i
+ * contatori, e una riga rimasta da un'esecuzione di prima (le righe di rateLimit restano fino a 15 minuti) non pesa.
+ */
+export function testIp(): string {
+  const group = () => randomBytes(2).toString('hex');
+  return `2001:db8:${group()}:${group()}::1`;
+}
+
+/** L'IP come compare nella chiave di rateLimit (`<ip>|<percorso>`): normalizzato come fa Better Auth. */
+export function rateLimitIp(ip: string): string {
+  return normalizeIP(ip);
+}
+
+export interface RateLimitRow {
+  key: string;
+  count: number;
+  /** Millisecondi dall'epoca. */
+  lastRequest: number;
+}
+
+/** Le righe di rateLimit dell'IP, per chiave. */
+export async function rateLimitRowsOf(ip: string): Promise<RateLimitRow[]> {
+  const result = await rolePool('owner').query<{ key: string; count: number; lastRequest: string }>(
+    'SELECT "key", "count", "lastRequest" FROM public."rateLimit" WHERE "key" LIKE $1 ORDER BY "key"',
+    [`${rateLimitIp(ip)}|%`],
+  );
+  return result.rows.map((row) => ({ key: row.key, count: row.count, lastRequest: Number(row.lastRequest) }));
+}
+
+/** Cancella le righe di rateLimit dell'IP. */
+export async function deleteRateLimitRows(ip: string): Promise<void> {
+  await rolePool('owner').query('DELETE FROM public."rateLimit" WHERE "key" LIKE $1', [`${rateLimitIp(ip)}|%`]);
+}
+
+/** Cambia la riga di rateLimit `<ip>|<percorso>`: lastRequest retrodatato di quei secondi, e/o count (00 §5). */
+export async function changeRateLimitRow(
+  ip: string,
+  path: string,
+  change: { lastRequestSecondsAgo?: number; count?: number },
+): Promise<void> {
+  const result = await rolePool('owner').query(
+    `UPDATE public."rateLimit"
+        SET "lastRequest" = COALESCE($2::bigint, "lastRequest"), "count" = COALESCE($3::integer, "count")
+      WHERE "key" = $1`,
+    [
+      `${rateLimitIp(ip)}|${path}`,
+      change.lastRequestSecondsAgo === undefined ? null : Date.now() - change.lastRequestSecondsAgo * 1000,
+      change.count ?? null,
+    ],
+  );
+  expect(result.rowCount, `riga di rateLimit ${path}`).toBe(1);
+}
+
+/** Le date delle righe di login_failures dell'email (03 ACC-004), dalla più vecchia. */
+export async function loginFailuresOf(email: string): Promise<Date[]> {
+  const result = await rolePool('owner').query<{ failed_at: Date }>(
+    'SELECT failed_at FROM public.login_failures WHERE email_hash = $1 ORDER BY failed_at',
+    [emailHashOf(email)],
+  );
+  return result.rows.map((row) => row.failed_at);
+}
+
+/** Scrive righe di login_failures per l'email, retrodatate dei secondi dati (00 §5). */
+export async function insertLoginFailures(email: string, secondsAgo: readonly number[]): Promise<void> {
+  for (const seconds of secondsAgo) {
+    await rolePool('owner').query(
+      `INSERT INTO public.login_failures (email_hash, failed_at)
+       VALUES ($1, now() - make_interval(secs => $2::double precision))`,
+      [emailHashOf(email), seconds],
+    );
+  }
+}
+
+/** Cancella le righe di login_failures delle email date. */
+export async function deleteLoginFailures(emails: readonly string[]): Promise<void> {
+  if (emails.length === 0) return;
+  await rolePool('owner').query('DELETE FROM public.login_failures WHERE email_hash = ANY($1::text[])', [
+    emails.map(emailHashOf),
+  ]);
+}
+
+export interface TwoFactorFailureRow {
+  count: number;
+  windowStart: Date;
+  lastFailureAt: Date;
+  alertedAt: Date | null;
+}
+
+/** La riga di two_factor_failures dell'utente (03 ACC-004, §Tabelle), o undefined. */
+export async function twoFactorFailuresOf(userId: string): Promise<TwoFactorFailureRow | undefined> {
+  const result = await rolePool('owner').query<TwoFactorFailureRow>(
+    `SELECT count, window_start AS "windowStart", last_failure_at AS "lastFailureAt", alerted_at AS "alertedAt"
+       FROM public.two_factor_failures WHERE user_id = $1`,
+    [userId],
+  );
+  return result.rows[0];
+}
+
+/**
+ * Scrive (o riscrive) la riga di two_factor_failures dell'utente con il proprietario (00 §5): count, e window_start e
+ * last_failure_at retrodatati dei secondi dati (0 se mancano); alerted_at adesso con `alerted: true`, altrimenti NULL.
+ */
+export async function setTwoFactorFailures(
+  userId: string,
+  row: { count: number; windowStartSecondsAgo?: number; lastFailureSecondsAgo?: number; alerted?: boolean },
+): Promise<void> {
+  await rolePool('owner').query(
+    `INSERT INTO public.two_factor_failures AS f (user_id, count, window_start, last_failure_at, alerted_at)
+     VALUES ($1, $2, now() - make_interval(secs => $3::double precision),
+             now() - make_interval(secs => $4::double precision), CASE WHEN $5::boolean THEN now() END)
+     ON CONFLICT (user_id) DO UPDATE SET count = EXCLUDED.count, window_start = EXCLUDED.window_start,
+       last_failure_at = EXCLUDED.last_failure_at, alerted_at = EXCLUDED.alerted_at`,
+    [userId, row.count, row.windowStartSecondsAgo ?? 0, row.lastFailureSecondsAgo ?? 0, row.alerted ?? false],
+  );
+}
+
+/** Retrodata le date della riga di two_factor_failures dell'utente dei secondi dati (00 §5). */
+export async function backdateTwoFactorFailures(
+  userId: string,
+  change: { lastFailureSecondsAgo?: number; windowStartSecondsAgo?: number },
+): Promise<void> {
+  const result = await rolePool('owner').query(
+    `UPDATE public.two_factor_failures
+        SET last_failure_at = CASE WHEN $2::double precision IS NULL THEN last_failure_at
+                                   ELSE now() - make_interval(secs => $2::double precision) END,
+            window_start = CASE WHEN $3::double precision IS NULL THEN window_start
+                                ELSE now() - make_interval(secs => $3::double precision) END
+      WHERE user_id = $1`,
+    [userId, change.lastFailureSecondsAgo ?? null, change.windowStartSecondsAgo ?? null],
+  );
+  expect(result.rowCount, 'riga di two_factor_failures da retrodatare').toBe(1);
+}
+
+export interface VerificationRow {
+  identifier: string;
+  value: string;
+  expiresAt: Date;
+}
+
+/** Le righe di verification con il valore dato (di norma l'id dell'utente), per identificatore. */
+export async function verificationRowsOf(value: string): Promise<VerificationRow[]> {
+  const result = await rolePool('owner').query<VerificationRow>(
+    `SELECT "identifier", "value", "expiresAt" FROM public."verification" WHERE "value" = $1 ORDER BY "identifier"`,
+    [value],
+  );
+  return result.rows;
+}
+
 /** Login con email e password di un utente senza TOTP; il test fallisce se non riesce. */
-export async function signIn(
-  user: TestUser,
-  options: { rememberMe?: boolean; host?: string; cookie?: string } = {},
-): Promise<SignIn> {
+export async function signIn(user: TestUser, options: LoginOptions = {}): Promise<SignIn> {
   const response = await call('/sign-in/email', {
     host: options.host,
-    cookie: options.cookie,
+    cookie: await loginCookie(user, options),
+    ip: options.ip,
+    userAgent: options.userAgent,
     body: { email: user.email, password: user.password, rememberMe: options.rememberMe ?? true },
   });
   expect(response.status, 'login').toBe(200);
@@ -244,32 +480,38 @@ export async function activateTotp(owner: Pool, user: TestUser): Promise<ActiveT
   return { ...enrollment, cookie: rotated! };
 }
 
-/** Il primo passo del login di un utente con TOTP: la coppia del cookie two_factor. */
+/**
+ * Il primo passo del login di un utente con TOTP: la coppia del cookie two_factor (e quella di dont_remember, se c'è),
+ * più i cookie mandati con il login, compreso, salvo `knownDevice: false`, quello del browser già noto, così la
+ * verifica del codice che segue viene dallo stesso browser.
+ */
 export async function startTotpSignIn(
   user: TestUser,
-  options: { rememberMe?: boolean; host?: string } = {},
+  options: LoginOptions = {},
 ): Promise<{ response: Response; cookie: string }> {
+  const sent = await loginCookie(user, options);
   const response = await call('/sign-in/email', {
     host: options.host,
+    cookie: sent,
+    ip: options.ip,
+    userAgent: options.userAgent,
     body: { email: user.email, password: user.password, rememberMe: options.rememberMe ?? true },
   });
   expect(response.status, 'login con password prima del TOTP').toBe(200);
   const twoFactor = cookiePair(response, COOKIE.twoFactor);
   expect(twoFactor, `cookie ${COOKIE.twoFactor}`).toBeDefined();
   const dontRemember = cookiePair(response, COOKIE.dontRemember);
-  return { response, cookie: [twoFactor!, dontRemember].filter(Boolean).join('; ') };
+  return { response, cookie: [twoFactor!, dontRemember, sent].filter(Boolean).join('; ') };
 }
 
 /** Login completo con password e TOTP; il test fallisce se non riesce. */
-export async function signInWithTotp(
-  user: TestUser,
-  secret: string,
-  options: { rememberMe?: boolean; host?: string } = {},
-): Promise<SignIn> {
+export async function signInWithTotp(user: TestUser, secret: string, options: LoginOptions = {}): Promise<SignIn> {
   const { cookie } = await startTotpSignIn(user, options);
   const response = await call('/two-factor/verify-totp', {
     host: options.host,
     cookie,
+    ip: options.ip,
+    userAgent: options.userAgent,
     body: { code: totpCode(secret) },
   });
   expect(response.status, 'verify-totp di login').toBe(200);

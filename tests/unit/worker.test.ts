@@ -9,7 +9,9 @@ import { recognizableValues, validWorkerEnv, without } from '../fixtures/env';
 // (DATABASE_JOBS_URL), crea e controlla le code con ensureQueues() e registra i gestori dei lavori; se una coda
 // esistente ha un'altra politica non parte. I gestori di SIGTERM e SIGINT ci sono già mentre pg-boss si avvia (nota
 // (20) di FON-T06: nel container Node è il processo 1 e ignora i segnali senza gestore), e l'arresto è ordinato
-// (`stop` con graceful), entro i 10 secondi di `docker stop`.
+// (`stop` con graceful), entro i 10 secondi di `docker stop`. Da ACC-T04 il registro aggiunge il lavoro periodico
+// auth.cleanupLoginFailures con la sua pianificazione (03 ACC-004 e ACC-008, 05 §Lavori periodici): ogni giorno alle
+// 4:30 di Roma, registrata dopo le code (pg-boss pianifica solo su una coda che esiste) e mai durante un arresto.
 
 type StoredQueue = { name: string; policy: string; retryLimit: number; retryBackoff: boolean };
 
@@ -136,7 +138,7 @@ describe('avvio del worker (src/worker.ts)', () => {
     expect(createWorkerBoss).not.toHaveBeenCalled();
   });
 
-  it('FON-003: con un ambiente valido si collega come app_jobs, crea le code, registra email.send e non termina', async () => {
+  it('FON-003 ACC-004: con un ambiente valido si collega come app_jobs, crea le code, registra email.send e auth.cleanupLoginFailures, pianifica la pulizia alle 4:30 di Roma e non termina', async () => {
     const env = validWorkerEnv();
     const { worker, exit } = await start(env);
     expect(exit).toBeUndefined();
@@ -149,10 +151,14 @@ describe('avvio del worker (src/worker.ts)', () => {
     expect(created).toEqual(QUEUES.map((queue) => queue.name).sort());
     expect(boss.start.mock.invocationCallOrder[0]).toBeLessThan(boss.createQueue.mock.invocationCallOrder[0]!);
 
-    // I gestori dei lavori dopo le code; nessuna pianificazione.
-    expect(boss.work.mock.calls.map(([name]) => name)).toEqual(['email.send']);
+    // I gestori dei lavori dopo le code; l'unica pianificazione è quella della pulizia degli accessi (ACC-T04), anche
+    // lei dopo le code.
+    expect(boss.work.mock.calls.map(([name]) => name)).toEqual(['email.send', 'auth.cleanupLoginFailures']);
     expect(boss.createQueue.mock.invocationCallOrder.at(-1)!).toBeLessThan(boss.work.mock.invocationCallOrder[0]!);
-    expect(boss.schedule).not.toHaveBeenCalled();
+    expect(boss.schedule).toHaveBeenCalledExactlyOnceWith('auth.cleanupLoginFailures', '30 4 * * *', null, {
+      tz: 'Europe/Rome',
+    });
+    expect(boss.createQueue.mock.invocationCallOrder.at(-1)!).toBeLessThan(boss.schedule.mock.invocationCallOrder[0]!);
 
     // Un errore di pg-boss non fa cadere il processo: c'è un ascoltatore, che scrive senza valori.
     const listener = boss.on.mock.calls.find(([event]) => event === 'error')?.[1] as
@@ -175,6 +181,7 @@ describe('avvio del worker (src/worker.ts)', () => {
     expect(text).toContain('billing.sync');
     expect(text).toContain('singleton');
     expect(boss.work).not.toHaveBeenCalled();
+    expect(boss.schedule).not.toHaveBeenCalled();
     // pg-boss si ferma prima dell'uscita.
     expect(boss.stop).toHaveBeenCalled();
   });
@@ -212,8 +219,9 @@ describe('processo del worker (main)', () => {
 
     await vi.waitFor(() => expect(exits).toEqual([0]));
     expect(boss.stop).toHaveBeenCalledWith({ graceful: true, timeout: WORKER_STOP_TIMEOUT_MS });
-    // Fermato prima di registrare i gestori dei lavori: nessun lavoro preso durante l'arresto.
+    // Fermato prima di registrare i gestori dei lavori: nessun lavoro preso durante l'arresto e nessuna pianificazione.
     expect(boss.work).not.toHaveBeenCalled();
+    expect(boss.schedule).not.toHaveBeenCalled();
   });
 
   it('FON-003: un SIGTERM a worker avviato ferma pg-boss ed esce con 0; un secondo segnale non lo ripete', async () => {

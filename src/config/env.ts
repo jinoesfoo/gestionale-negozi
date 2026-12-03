@@ -1,6 +1,7 @@
 // Schemi delle variabili d'ambiente, uno per processo (specs/01-fondamenta.md, §Variabili d'ambiente).
 // Ogni processo valida il proprio ambiente all'avvio: app in src/instrumentation.ts, worker, migrate
 // e CLI come prima istruzione. Gli errori riportano solo i nomi delle variabili, mai i valori.
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 /** Errore di validazione dell'ambiente: elenca le variabili mancanti o non valide, senza valori. */
@@ -129,6 +130,12 @@ const sentryDsn = orPlaceholder(httpUrl((parsed) => parsed.username !== '' && /\
 
 const flag = z.enum(['true', 'false']).transform((value) => value === 'true');
 
+/**
+ * Un indirizzo IP, v4 o v6, scritto per intero: niente nomi, porte, prefissi CIDR né elenchi. Vale anche la forma
+ * normalizzata di un /64 IPv6 restituita da normalizeIP di Better Auth (03 ACC-004, riga di ACC-T04, nota (3)).
+ */
+const ipAddress = z.string().refine((value) => isIP(value) !== 0);
+
 // --- Gruppi di variabili ----------------------------------------------------------------------
 
 const common = {
@@ -161,6 +168,9 @@ const appShape = {
   SENTRY_DSN: sentryDsn,
   HEALTH_TOKEN: text,
   ADMIN_ALERT_EMAIL: email,
+  // L'IP che il limitatore di Better Auth non conta, per i test e per il collaudo (03 ACC-004): in prod solo con
+  // STRIPE_SECRET_KEY di prova o segnaposto (testAllowIpOnlyWhileTesting).
+  AUTH_RATE_LIMIT_TEST_ALLOW_IP: ipAddress.optional(),
 };
 
 const workerShape = {
@@ -296,6 +306,17 @@ function distinctKeys(env: Env, problems: Problems) {
   }
 }
 
+/**
+ * AUTH_RATE_LIMIT_TEST_ALLOW_IP in prod vale solo finché STRIPE_SECRET_KEY inizia con `sk_test_` o è un segnaposto, cioè
+ * durante il collaudo: con le chiavi reali `sk_live_` l'app non parte (03 ACC-004; 01 §Variabili d'ambiente).
+ */
+function testAllowIpOnlyWhileTesting(env: Env, problems: Problems) {
+  if (read(env, 'APP_ENV') !== 'prod' || read(env, 'AUTH_RATE_LIMIT_TEST_ALLOW_IP') === undefined) return;
+  const stripeKey = read(env, 'STRIPE_SECRET_KEY');
+  if (stripeKey !== undefined && (stripeKey.startsWith('sk_test_') || isPlaceholder(stripeKey))) return;
+  problems.add('AUTH_RATE_LIMIT_TEST_ALLOW_IP', 'vietata');
+}
+
 export type AppEnv = WithVersion<Parsed<typeof appShape>>;
 export type WorkerEnv = WithVersion<Parsed<typeof workerShape>>;
 export type CliEnv = WithVersion<Parsed<typeof cliShape>>;
@@ -308,6 +329,7 @@ export function parseAppEnv(env: Env): AppEnv {
   const parsed = parseShape(env, appShape, problems);
   const APP_VERSION = resolveVersion(env, problems);
   distinctKeys(env, problems);
+  testAllowIpOnlyWhileTesting(env, problems);
   problems.throwIfAny();
   return { ...parsed, APP_VERSION };
 }

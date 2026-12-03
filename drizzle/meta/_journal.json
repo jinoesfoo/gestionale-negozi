@@ -99,6 +99,20 @@
       "when": 1796254611749,
       "tag": "0013_two_factor_user_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796323300776,
+      "tag": "0014_two_factor_failures",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796323310526,
+      "tag": "0015_two_factor_failures_security",
+      "breakpoints": true
     }
   ]
 }

@@ -189,7 +189,11 @@ describe('attivazione del TOTP', () => {
     }
   });
 
-  it('ACC-008: pending_since nasce con l’enable e un nuovo enable sulla riga non verificata lo riporta ad adesso', async () => {
+  // La riga resta non verificata fra i due enable: si retrodata di 10 minuti, sotto i 15 della pulizia notturna
+  // auth.cleanupLoginFailures, che un altro file può lanciare in mezzo (03, nota (7) del piano di ACC-T04). enable
+  // aggiorna per id la riga non verificata: lo stesso id dice che la riga è quella di prima, non una nuova creata dopo
+  // una pulizia.
+  it('ACC-008: pending_since nasce con l’enable e un nuovo enable sulla stessa riga non verificata (stesso id) lo riporta ad adesso', async () => {
     const user = await newUser('pending-since');
     const { cookie } = await signIn(user);
     await changeSession(owner(), cookie, { fromInvite: true, authenticatedSecondsAgo: 0 });
@@ -198,14 +202,16 @@ describe('attivazione del TOTP', () => {
     const [created] = await twoFactorRowsOf(owner(), user.id);
     expect(within(created!.pendingSince, first, Date.now() + 1000), 'pending_since alla creazione').toBe(true);
 
-    await owner().query(
-      `UPDATE public."twoFactor" SET "pending_since" = now() - interval '20 minutes' WHERE "userId" = $1`,
+    const backdated = await owner().query(
+      `UPDATE public."twoFactor" SET "pending_since" = now() - interval '10 minutes' WHERE "userId" = $1`,
       [user.id],
     );
+    expect(backdated.rowCount, 'riga retrodatata').toBe(1);
     const second = Date.now() - 1000;
     await enableTotp(user, cookie);
     const rows = await twoFactorRowsOf(owner(), user.id);
     expect(rows).toHaveLength(1);
+    expect(rows[0]!.id, 'la stessa riga, aggiornata dal secondo enable').toBe(created!.id);
     expect(within(rows[0]!.pendingSince, second, Date.now() + 1000), 'pending_since riportato ad adesso').toBe(true);
   });
 });

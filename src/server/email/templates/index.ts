@@ -1,7 +1,9 @@
 // Modelli delle email, in italiano (01 FON-T10): ogni modello dà oggetto, testo semplice e HTML. Le aree aggiungono i
 // loro modelli qui, con il tipo dei dati che ricevono; i segreti (link con token) arrivano a parte, già aperti dal
 // lavoro `email.send` (00 §4.3). ACC-T03 aggiunge il link di conferma del primo fattore e gli avvisi delle modifiche ai
-// metodi di accesso (03 ACC-008).
+// metodi di accesso (03 ACC-008). ACC-T04 aggiunge l'email del login da un browser nuovo (03 ACC-005), quella dei
+// tentativi falliti sul secondo fattore (ACC-004), il link di recupero della password e la conferma del recupero
+// (ACC-013).
 import { emailSuppressed, type EmailSuppressedInput } from './email-suppressed';
 import {
   backupCodesRegenerated,
@@ -11,7 +13,11 @@ import {
   factorRemoved,
 } from './factor-changes';
 import { factorEnrollConfirm, type FactorEnrollConfirmInput } from './factor-enroll-confirm';
+import { newDeviceLogin, type NewDeviceLoginInput } from './new-device-login';
+import { passwordReset, type PasswordResetInput } from './password-reset';
+import { passwordResetDone, type PasswordResetDoneInput } from './password-reset-done';
 import { prova, type ProvaInput } from './prova';
+import { twoFactorFailures, type TwoFactorFailuresInput } from './two-factor-failures';
 
 export interface RenderedEmail {
   subject: string;
@@ -26,7 +32,11 @@ export interface TemplateInputs {
   'factor-added': FactorChangeInput;
   'factor-enroll-confirm': FactorEnrollConfirmInput;
   'factor-removed': FactorChangeInput;
+  'new-device-login': NewDeviceLoginInput;
+  'password-reset': PasswordResetInput;
+  'password-reset-done': PasswordResetDoneInput;
   prova: ProvaInput;
+  'two-factor-failures': TwoFactorFailuresInput;
 }
 
 export type TemplateName = keyof TemplateInputs;
@@ -37,7 +47,11 @@ const TEMPLATES: { [K in TemplateName]: (input: TemplateInputs[K]) => RenderedEm
   'factor-added': factorAdded,
   'factor-enroll-confirm': factorEnrollConfirm,
   'factor-removed': factorRemoved,
+  'new-device-login': newDeviceLogin,
+  'password-reset': passwordReset,
+  'password-reset-done': passwordResetDone,
   prova,
+  'two-factor-failures': twoFactorFailures,
 };
 
 export const TEMPLATE_NAMES: readonly TemplateName[] = Object.keys(TEMPLATES) as TemplateName[];
