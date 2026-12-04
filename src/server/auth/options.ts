@@ -30,14 +30,24 @@
 //   porterebbero il token fuori dal server); il logger scrive di ogni log il messaggio e, degli argomenti, solo gli
 //   Error, perché il join di ripiego della factory degli adattatori scrive il `where` della query, cioè l'id di un
 //   utente.
+// - Numero di telefono di recupero (ACC-T04b): il campo aggiuntivo recoveryPhone di user, con la colonna scritta a mano
+//   in src/server/db/schema/auth.ts (il controllo dello schema di Better Auth vuole entrambi).
+// - Registrazione della passkey (ACC-T04b, note (6) e (8) del piano): registration.afterVerification, subito prima che
+//   la passkey si scriva, rilegge il blocco di admin:reset-2fa dell'utente (409 ACCOUNT_RESET_IN_PROGRESS; una lettura
+//   non riuscita ferma la registrazione, che Better Auth chiude con 500) e poi dà alla passkey il nome del dispositivo
+//   dallo user-agent della richiesta («<browser> su <sistema>» di describeDevice), che Better Auth usa solo se il
+//   client non ne manda uno.
 import { passkey } from '@better-auth/passkey';
 import type { BetterAuthOptions } from 'better-auth';
 import { twoFactor } from 'better-auth/plugins';
 import { platform } from '@/config/platform';
 import { loginHosts } from './host-endpoints';
+import { describeDevice } from './new-device';
 import { beforeResetLinkCreate, passwordResetCallbacks, RESET_STORE_IDENTIFIER } from './password-reset';
 import { pwnedCheck } from './pwned-check';
 import { authRateLimit } from './rate-limit';
+import { requestHeader } from './request-meta';
+import { assertNoAccountResetLock } from './reset-lock';
 import { SESSION_EXPIRES_IN_SECONDS, sessionPolicy } from './session-policy';
 
 /** L'IP del client: il solo x-forwarded-for, che Caddy sovrascrive con l'indirizzo del client (03 §Better Auth). */
@@ -103,6 +113,9 @@ export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
       onPasswordReset,
     },
     session: { expiresIn: SESSION_EXPIRES_IN_SECONDS, freshAge: 0 },
+    // Il numero di telefono di recupero (03 r. 105, ACC-T04b): mai dai corpi degli endpoint (input: false), mai nelle
+    // risposte né in session.user (returned: false); si scrive con internalAdapter.updateUser e si legge con findUserById.
+    user: { additionalFields: { recoveryPhone: { type: 'string', required: false, input: false, returned: false } } },
     verification: { storeIdentifier: RESET_STORE_IDENTIFIER },
     databaseHooks: { verification: { create: { before: beforeResetLinkCreate } } },
     rateLimit: authRateLimit({ advanced: { ipAddress: IP_ADDRESS } }),
@@ -127,6 +140,13 @@ export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
         rpName: platform.productName,
         origin: origins,
         authenticatorSelection: { userVerification: 'required' },
+        registration: {
+          // Prima il blocco di admin:reset-2fa dell'utente, poi il nome del dispositivo dallo user-agent.
+          afterVerification: async ({ ctx, user }) => {
+            await assertNoAccountResetLock(ctx.context.internalAdapter, user.id);
+            return { name: describeDevice(requestHeader(ctx, 'user-agent')) };
+          },
+        },
         advanced: { webAuthnChallengeCookie: PASSKEY_CHALLENGE_COOKIE },
       }),
       sessionPolicy({ publicBaseDomain: domain }),

@@ -3,14 +3,18 @@
 //   obbligatori e senza `defaultValue` (Better Auth riapplicherebbe il predefinito a ogni creazione, rotazioni comprese);
 //   `lastActivityAt` con il predefinito dell'ora attuale; `passkeyId`, `fromInvite` e `factorEnrollUntil` facoltativi.
 // - Hook del database: session.create.before (beforeSessionCreate: `kind` e gli altri campi dal percorso, rotazioni
-//   riconosciute solo dal percorso), session.create.after e session.delete.after (righe session_created e
-//   session_revoked, OPS-020: il registro rispecchia ogni creazione e cancellazione di sessione, compresa la sessione
-//   provvisoria del TOTP; le altre scritture senza riga sono in src/config/audit-exempt.ts).
+//   riconosciute solo dal percorso; da ACC-T04b, poi, il blocco di admin:reset-2fa, letto una volta per sessione con
+//   reset-lock.ts: nessuna sessione nuova, di login o di rotazione, di un utente bloccato, 409
+//   ACCOUNT_RESET_IN_PROGRESS), session.create.after e session.delete.after (righe session_created e session_revoked,
+//   OPS-020: il registro rispecchia ogni creazione e cancellazione di sessione, compresa la sessione provvisoria del
+//   TOTP; le altre scritture senza riga sono in src/config/audit-exempt.ts).
 // - Hook prima di ogni endpoint, che legge la sessione senza scambiare un errore per «nessuna sessione» (un errore
 //   della lettura ferma la richiesta con 500), poi nell'ordine: originHost (401 FOREIGN_HOST_SESSION con i cookie fatti
 //   scadere), elenco consentito per host (404), checkSessionPolicy (sessione scaduta revocata: sugli endpoint di login
 //   si prosegue come anonimi, sugli altri 401 SESSION_EXPIRED), la sessione enrollment ammessa solo alla registrazione
-//   della passkey, i campi trustDevice, disableSession e createSession rifiutati, le regole di ACC-008
+//   della passkey, i campi trustDevice, disableSession e createSession rifiutati, il blocco di admin:reset-2fa per una
+//   sessione dell'utente sui cambi di fattore, su /change-password e su /factor-enroll/* (ACC-T04b, 409
+//   ACCOUNT_RESET_IN_PROGRESS; una lettura non riuscita ferma la richiesta con 500), le regole di ACC-008
 //   (factor-rules.ts), e le annotazioni su ctx.context per gli hook dopo (rememberMe dalla query del login con
 //   passkey, riga twoFactor non verificata).
 //   Gli ultimi passi prima dell'endpoint sono i contatori di ACC-004 (ACC-T04): l'attesa del ritardo per email su
@@ -24,10 +28,12 @@
 //   la riga si scrive anche se la cancellazione non riesce, poi l'errore risale), i contatori di ACC-004 (riga di
 //   login_failures per una password sbagliata, cancellazione delle righe dell'email e della riga del secondo fattore a
 //   login riuscito) e, ultimo su ogni percorso di login, il browser nuovo di ACC-005 (new-device.ts): così un suo errore
-//   non salta la pulizia dei contatori.
+//   non salta la pulizia dei contatori. Su /list-sessions (ACC-006, ACC-T04b) la risposta, solo se è un elenco, diventa
+//   publicSessionList(sessioni, adesso): niente campo token, niente sessioni scadute per ACC-007, nessuna scrittura.
 // - Gli endpoint factor-enroll/* (factor-enroll.ts).
 // - checkSessionPolicy(session, now), funzione pura delle durate di ACC-007, ed enforceSessionPolicy(session), che ne
 //   applica la decisione con l'adattatore interno di Better Auth: revoca la sessione scaduta o aggiorna lastActivityAt.
+// - publicSessionList(sessions, now), funzione pura del filtro di /list-sessions.
 // Va registrato in plugins[] dopo twoFactor e passkey (03 §Better Auth): i suoi hook dopo vedono ctx.context.newSession
 // già sistemata da quelli dei due plugin. pwnedCheck viene dopo di lui, così il suo hook prima di /reset-password gira
 // dopo i controlli dell'host e dell'elenco consentito (03, riga di ACC-T03, nota (t) della sesta revisione).
@@ -55,6 +61,7 @@ import { authHostKind, isEndpointAllowed, loginHosts } from './host-endpoints';
 import { delayPasswordLogin, recordPasswordLogin } from './login-failures';
 import { recordLoginDevice } from './new-device';
 import { requestHeader, requestMeta } from './request-meta';
+import { assertNoAccountResetLock } from './reset-lock';
 import { clearTwoFactorLoginFailures, pendingTwoFactorUser, reserveTwoFactorLoginAttempt } from './two-factor-failures';
 
 /** I metodi di accesso di una sessione (ACC-003). */
@@ -128,6 +135,26 @@ export function checkSessionPolicy(session: PolicySession, now: Date): SessionPo
   else expired = sinceLogin > LIMITS.withoutRememberMeMs;
   if (expired) return { outcome: 'expired', touchActivity: false };
   return { outcome: 'ok', touchActivity: sinceActivity >= LIMITS.activityTouchMs };
+}
+
+/** Una sessione dell'elenco di /list-sessions: i campi di ACC-007 e, fra gli altri, il token. */
+type ListedSession = PolicySession & { token?: unknown };
+
+/**
+ * Il filtro della risposta di /list-sessions (ACC-006, r. 116; nota (3) del piano di ACC-T04b), funzione pura: le
+ * stesse sessioni, nello stesso ordine, ciascuna senza il campo `token` (la credenziale del cookie, che il JavaScript
+ * della pagina non deve vedere) e con gli altri campi così come sono, meno quelle che checkSessionPolicy dà per scadute
+ * a `now` (ACC-007), che Better Auth elencherebbe ancora perché guarda solo il suo expiresAt. Le sessioni nate su admin
+ * restano. L'elenco ricevuto e le sue sessioni non cambiano.
+ */
+export function publicSessionList<T extends ListedSession>(sessions: readonly T[], now: Date): Omit<T, 'token'>[] {
+  return sessions
+    .filter((session) => checkSessionPolicy(session, now).outcome === 'ok')
+    .map((session) => {
+      const copy: Partial<T> = { ...session };
+      delete copy.token;
+      return copy as Omit<T, 'token'>;
+    });
 }
 
 /** La sessione che Better Auth sta per scrivere. */
@@ -210,7 +237,11 @@ function previousSessionOf(ctx: GenericEndpointContext, userId: string): PolicyS
  * dalla query del login; passkeyId nullo. Su una rotazione con una sessione precedente dello stesso utente copia `kind`,
  * `authenticatedAt` e `rememberMe` (verify-totp da `password` promuove a password_totp con authenticatedAt adesso) e,
  * su /change-password, che crea la sessione senza la vecchia, anche passkeyId. fromInvite e factorEnrollUntil tornano
- * sempre nulli. Ogni altro percorso, e una rotazione senza sessione precedente dello stesso utente, è rifiutato.
+ * sempre nulli. Ogni altro percorso, e una rotazione senza sessione precedente dello stesso utente, è rifiutato. Poi,
+ * su ogni sessione che nasce, il blocco di admin:reset-2fa (ACC-014, r. 111; nota (8) del piano di ACC-T04b): letto una
+ * volta, dopo il rifiuto dei percorsi che non creano sessioni, con l'utente della sessione in creazione; con il blocco
+ * valido 409 ACCOUNT_RESET_IN_PROGRESS, e senza l'adattatore interno o con una lettura non riuscita l'errore risale
+ * e la sessione non nasce (il controllo fallisce chiuso, mai il 409).
  */
 export async function beforeSessionCreate(
   session: PendingSession,
@@ -223,19 +254,27 @@ export async function beforeSessionCreate(
   if (host === undefined || host === null || host === '') {
     throw new Error('sessionPolicy: manca l’header Host della richiesta che crea la sessione.');
   }
+  const data = sessionData(session, ctx, host);
+  await assertNoAccountResetLock(ctx.context.internalAdapter, session.userId);
+  return { data };
+}
+
+/**
+ * I campi della sessione in creazione (beforeSessionCreate): la rotazione riconosciuta dal percorso, con una sessione
+ * precedente dello stesso utente, oppure il login del percorso; ogni altro percorso è rifiutato con il 403.
+ */
+function sessionData(session: PendingSession, ctx: GenericEndpointContext, host: string): PendingSession {
   const now = new Date();
   const base = { ...session, originHost: host, fromInvite: null, factorEnrollUntil: null };
   const previous = previousSessionOf(ctx, session.userId);
   if (ROTATION_PATHS.has(ctx.path) && previous !== null) {
     const promote = ctx.path === '/two-factor/verify-totp' && previous.kind === 'password';
     return {
-      data: {
-        ...base,
-        kind: promote ? 'password_totp' : previous.kind,
-        authenticatedAt: promote ? now : previous.authenticatedAt,
-        rememberMe: previous.rememberMe,
-        ...(ctx.path === '/change-password' ? { passkeyId: previous.passkeyId ?? null } : {}),
-      },
+      ...base,
+      kind: promote ? 'password_totp' : previous.kind,
+      authenticatedAt: promote ? now : previous.authenticatedAt,
+      rememberMe: previous.rememberMe,
+      ...(ctx.path === '/change-password' ? { passkeyId: previous.passkeyId ?? null } : {}),
     };
   }
   const kind = LOGIN_KINDS.get(ctx.path);
@@ -247,7 +286,7 @@ export async function beforeSessionCreate(
     ctx.path === '/passkey/verify-authentication'
       ? (ctx.context as PolicyState).rememberMeFromQuery === true
       : remaining > (SESSION_EXPIRES_IN_SECONDS * SECOND_MS) / 2;
-  return { data: { ...base, kind, rememberMe, authenticatedAt: now, passkeyId: null } };
+  return { ...base, kind, rememberMe, authenticatedAt: now, passkeyId: null };
 }
 
 /** databaseHooks.session.create.after: la riga session_created (OPS-020). */
@@ -332,6 +371,12 @@ function factorChangeOf(path: string, hasSession: boolean): FactorChange | null 
   if (path === '/two-factor/generate-backup-codes') return 'regenerate-backup-codes';
   return null;
 }
+
+/**
+ * I percorsi che il blocco di admin:reset-2fa ferma per una sessione dell'utente oltre ai cambi di fattore (ACC-014,
+ * r. 113 e r. 114): il cambio della password e i due endpoint del link di conferma del primo fattore.
+ */
+const lockedDuringReset = (path: string) => path === '/change-password' || path.startsWith('/factor-enroll/');
 
 /**
  * Il 404 di un endpoint non consentito su quell'host: lo stesso stato di una route inesistente, con il corpo JSON degli
@@ -544,7 +589,15 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
       });
     }
 
-    // 6. Regole di ACC-008. Un cambio di fattori senza sessione si ferma qui, con il 401 che l'endpoint darebbe
+    // 6. Blocco di admin:reset-2fa (ACC-014, r. 113 e r. 183; nota (8) del piano di ACC-T04b), prima delle regole di
+    // ACC-008: per una sessione dell'utente bloccato i cambi di fattore, /change-password e /factor-enroll/* rispondono
+    // 409 ACCOUNT_RESET_IN_PROGRESS. Si legge solo su questi percorsi, non a ogni richiesta; una lettura non riuscita,
+    // o l'adattatore che manca, fermano la richiesta con 500 (l'errore non è un APIError e Better Auth lo rilancia).
+    if (session !== undefined && loaded !== null && (factorChange !== null || lockedDuringReset(path))) {
+      await assertNoAccountResetLock(ctx.context.internalAdapter, loaded.user.id);
+    }
+
+    // 7. Regole di ACC-008. Un cambio di fattori senza sessione si ferma qui, con il 401 che l'endpoint darebbe
     // comunque: le regole non si saltano se la lettura della sessione nell'hook non è riuscita.
     if (factorChange !== null && (session === undefined || loaded === null)) {
       throw new APIError('UNAUTHORIZED', { code: 'UNAUTHORIZED', message: 'Serve una sessione: entra di nuovo.' });
@@ -569,7 +622,7 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
       }
     }
 
-    // 7. Annotazioni per gli hook successivi.
+    // 8. Annotazioni per gli hook successivi.
     if (path === '/passkey/verify-authentication') {
       const fromUrl = ctx.request === undefined ? null : new URL(ctx.request.url).searchParams.get('rememberMe');
       const fromQuery = (ctx.query as { rememberMe?: unknown } | undefined)?.rememberMe;
@@ -580,7 +633,7 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
       state.twoFactorWasUnverified = await hasUnverifiedTwoFactor(loaded.user.id);
     }
 
-    // 8. Contatori di ACC-004, gli ultimi passi prima dell'endpoint. Il ritardo per email dei login con password:
+    // 9. Contatori di ACC-004, gli ultimi passi prima dell'endpoint. Il ritardo per email dei login con password:
     // l'email si legge solo se è una stringa, e un conteggio non riuscito ferma la richiesta con 500.
     if (path === '/sign-in/email') {
       const email = bodyEmail(ctx.body);
@@ -731,6 +784,18 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
   });
 
   /**
+   * Dopo /list-sessions (ACC-006, r. 116; nota (3) del piano di ACC-T04b): solo se la risposta è un elenco, la
+   * sostituisce con publicSessionList adesso, anche per auth.api.listSessions; nessuna scrittura, perché le sessioni
+   * scadute per ACC-007 le revoca l'hook prima degli endpoint quando qualcuno le usa. Le altre risposte (il 401 senza
+   * sessione, il 500 dell'endpoint) passano invariate.
+   */
+  const afterListSessions = createAuthMiddleware(async (ctx) => {
+    const returned: unknown = ctx.context.returned;
+    if (!Array.isArray(returned)) return;
+    return ctx.json(publicSessionList(returned as ListedSession[], new Date()));
+  });
+
+  /**
    * Dopo /sign-in/email (ACC-004, ritardo per email): una riga di login_failures solo per il 401
    * INVALID_EMAIL_OR_PASSWORD; un login con la password giusta, anche con la risposta { twoFactorRedirect }, cancella
    * le righe dell'email. Gli altri errori non sono password sbagliate. Le scritture non cambiano la risposta.
@@ -804,6 +869,7 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
           handler: afterFactorChange,
         },
         { matcher: (ctx) => ctx.path === '/change-password', handler: afterPasswordChange },
+        { matcher: (ctx) => ctx.path === '/list-sessions', handler: afterListSessions },
         // I contatori di ACC-004 prima del browser nuovo di ACC-005, l'ultimo: un suo errore non salta la pulizia.
         { matcher: (ctx) => ctx.path === '/sign-in/email', handler: afterPasswordLogin },
         { matcher: (ctx) => TWO_FACTOR_LOGIN_PATHS.has(ctx.path ?? ''), handler: afterTwoFactorLogin },

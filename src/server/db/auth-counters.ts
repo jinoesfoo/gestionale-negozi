@@ -6,9 +6,11 @@
 // del link di conferma del primo fattore (factor-enroll:, compresa la cancellazione della riga di una richiesta la cui
 // email non si accoda) e is_platform_admin. ACC-T04 vi aggiunge i contatori (login_failures e two_factor_failures,
 // ACC-004), known_logins con la riga new_device_login (ACC-005), la riserva dell'invio del link di recupero e la
-// cancellazione delle righe 2fa-* e degli altri link (ACC-013). Ogni istruzione dei contatori e di known_logins passa
-// dalla funzione `query`, cioè da pool.query, una per richiesta e senza transazione (03, note della fase test di
-// ACC-T04, (j)); la riserva del link è l'unica in una transazione, perché le serve il blocco consultivo.
+// cancellazione delle righe 2fa-* e degli altri link (ACC-013). ACC-T04b vi aggiunge la riserva del cambio del numero
+// di telefono di recupero (ACC-006, r. 122), con lo stesso aiuto della riserva del link. Ogni istruzione dei contatori
+// e di known_logins passa dalla funzione `query`, cioè da pool.query, una per richiesta e senza transazione (03, note
+// della fase test di ACC-T04, (j)); le due riserve sono le uniche in una transazione, perché serve loro il blocco
+// consultivo.
 import type { PoolClient, QueryResultRow } from 'pg';
 import { getPool } from './client';
 import { toDbError } from './errors';
@@ -302,34 +304,56 @@ export async function recordKnownLogin(login: KnownLogin): Promise<boolean> {
   return rows.length > 0;
 }
 
-// --- Recupero della password (03 ACC-013) ---
+// --- Riserve di un'azione dell'utente, al più una per intervallo (03 ACC-013; ACC-006, r. 122) ---
 
-/** Il prefisso della riserva dell'invio del link di recupero: `password-reset-sent:<id dell'utente>`. */
-export const PASSWORD_RESET_SENT_PREFIX = 'password-reset-sent:';
+/** L'esito di una riserva: presa, oppure no, con i secondi che mancano alla scadenza della riserva in corso. */
+export type IntervalReservation = { reserved: true } | { reserved: false; retryAfterSeconds: number };
 
 /**
- * Riserva l'invio di un link di recupero all'utente, al più uno ogni `intervalSeconds`: in una transazione con un
- * blocco consultivo sull'utente, se c'è una riserva non scaduta restituisce false; altrimenti cancella le riserve
- * scadute, ne scrive una nuova (valore = l'id dell'utente, come le righe factor-enroll:) che scade dopo l'intervallo,
- * con l'orologio del database (00 §5), e restituisce true.
+ * Riserva la riga `identifier` di verification dell'utente per `intervalSeconds`: in una transazione con un blocco
+ * consultivo di transazione sull'identificatore (pg_advisory_xact_lock, che serializza le richieste simultanee e si
+ * libera da sé alla fine), se c'è una riserva non scaduta non scrive nulla e restituisce i secondi che le mancano,
+ * calcolati in SQL, arrotondati per eccesso e almeno 1; altrimenti cancella le riserve scadute, ne scrive una nuova
+ * (valore = l'id dell'utente, come le righe factor-enroll:) che scade dopo l'intervallo e la dà per presa. I tempi li
+ * dà l'orologio del database (00 §5).
  */
-export async function reservePasswordResetEmail(userId: string, intervalSeconds: number): Promise<boolean> {
-  const identifier = `${PASSWORD_RESET_SENT_PREFIX}${userId}`;
+async function reserveInterval(
+  identifier: string,
+  userId: string,
+  intervalSeconds: number,
+): Promise<IntervalReservation> {
   return inTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [identifier]);
-    const pending = await client.query(
-      'SELECT 1 FROM public."verification" WHERE "identifier" = $1 AND "expiresAt" > now() LIMIT 1',
+    const pending = await client.query<{ retryAfterSeconds: number }>(
+      `SELECT greatest(ceil(extract(epoch FROM ("expiresAt" - now()))), 1)::int AS "retryAfterSeconds"
+         FROM public."verification" WHERE "identifier" = $1 AND "expiresAt" > now()
+        ORDER BY "expiresAt" DESC LIMIT 1`,
       [identifier],
     );
-    if ((pending.rowCount ?? 0) > 0) return false;
+    const [current] = pending.rows;
+    if (current !== undefined) return { reserved: false, retryAfterSeconds: current.retryAfterSeconds };
     await client.query('DELETE FROM public."verification" WHERE "identifier" = $1', [identifier]);
     await client.query(
       `INSERT INTO public."verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
        VALUES (gen_random_uuid()::text, $1, $2, now() + make_interval(secs => $3::double precision), now(), now())`,
       [identifier, userId, intervalSeconds],
     );
-    return true;
+    return { reserved: true };
   });
+}
+
+// --- Recupero della password (03 ACC-013) ---
+
+/** Il prefisso della riserva dell'invio del link di recupero: `password-reset-sent:<id dell'utente>`. */
+export const PASSWORD_RESET_SENT_PREFIX = 'password-reset-sent:';
+
+/**
+ * Riserva l'invio di un link di recupero all'utente, al più uno ogni `intervalSeconds` (reserveInterval, con la riga
+ * password-reset-sent:<id>): true se la riserva è presa, false se ce n'è già una non scaduta.
+ */
+export async function reservePasswordResetEmail(userId: string, intervalSeconds: number): Promise<boolean> {
+  const reservation = await reserveInterval(`${PASSWORD_RESET_SENT_PREFIX}${userId}`, userId, intervalSeconds);
+  return reservation.reserved;
 }
 
 /** Cancella la riserva dell'invio dell'utente (l'email del link non si è accodata): un altro link si chiede subito. */
@@ -361,5 +385,34 @@ export async function deletePendingVerifications(userId: string, options: { rese
   await query('DELETE FROM public."verification" WHERE "value" = $1 AND "identifier" LIKE $2', [
     userId,
     PENDING_TOTP_PATTERN,
+  ]);
+}
+
+// --- Numero di telefono di recupero (03 ACC-006, r. 122; ACC-T04b, nota (7) del piano) ---
+
+/** Il prefisso della riserva del cambio del numero di recupero: `recovery-phone-changed:<id dell'utente>`. */
+export const RECOVERY_PHONE_CHANGED_PREFIX = 'recovery-phone-changed:';
+
+/**
+ * Riserva il cambio del numero di recupero dell'utente, al più uno ogni `intervalSeconds`
+ * (platform.recoveryPhone.minIntervalSeconds), con la riga recovery-phone-changed:<id> (reserveInterval). Non presa,
+ * restituisce i secondi che mancano alla scadenza della riserva in corso: il Retry-After del 429
+ * RECOVERY_PHONE_TOO_SOON.
+ */
+export async function reserveRecoveryPhoneChange(
+  userId: string,
+  intervalSeconds: number,
+): Promise<IntervalReservation> {
+  return reserveInterval(`${RECOVERY_PHONE_CHANGED_PREFIX}${userId}`, userId, intervalSeconds);
+}
+
+/**
+ * Cancella la riserva del cambio del numero dell'utente, per identificatore e valore, quando la scrittura del numero
+ * non è riuscita: un errore del server non blocca l'utente per un minuto.
+ */
+export async function releaseRecoveryPhoneChange(userId: string): Promise<void> {
+  await query('DELETE FROM public."verification" WHERE "identifier" = $1 AND "value" = $2', [
+    `${RECOVERY_PHONE_CHANGED_PREFIX}${userId}`,
+    userId,
   ]);
 }

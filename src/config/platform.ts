@@ -88,6 +88,10 @@ export const platform = {
   },
   /** Timeout del controllo delle password trapelate (03 ACC-002): oltre, la password si accetta. */
   pwnedCheckTimeoutMs: 3000,
+  /** Numero di telefono di recupero (03 ACC-006 e r. 122): al più un cambio ogni minIntervalSeconds per utente. */
+  recoveryPhone: { minIntervalSeconds: 60 },
+  /** admin:reset-2fa (03 ACC-014 e r. 183): validità del blocco dell'account e attesa delle richieste già partite. */
+  twoFactorReset: { lockMinutes: 2, drainSeconds: 10 },
 
   // --- Pannello (07 ADM-009) ---
   /** URL del progetto nel pannello Sentry (non il DSN); se assente la pagina Sistema non mostra il link. */

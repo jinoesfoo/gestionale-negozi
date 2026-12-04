@@ -37,13 +37,13 @@ function wrappedPassword(check: (password: string) => Promise<boolean>, timeoutM
   return password!;
 }
 
-/** Il contesto di un endpoint, con il ctx.context su cui il plugin annota il salto. */
-function endpoint(path: string) {
-  return { path, context: {} as Record<string, unknown>, headers: new Headers({ host: 'app.localhost:3000' }) };
+/** Il contesto di un endpoint, con il ctx.context su cui il plugin annota il salto (per difetto vuoto). */
+function endpoint(path: string, context: Record<string, unknown> = {}) {
+  return { path, context, headers: new Headers({ host: 'app.localhost:3000' }) };
 }
 
-async function hashOn(password: PasswordContext, path: string, value: string) {
-  const ctx = endpoint(path);
+async function hashOn(password: PasswordContext, path: string, value: string, context: Record<string, unknown> = {}) {
+  const ctx = endpoint(path, context);
   const run = runWithEndpointContext as unknown as <T>(context: unknown, fn: () => Promise<T>) => Promise<T>;
   const outcome = await run(ctx, () => password.hash(value)).then(
     (hash) => ({ hash, error: undefined }),
@@ -193,6 +193,198 @@ describe('pwnedCheck dopo l’endpoint', () => {
           objectId: 'utente-del-token',
         }),
       );
+    },
+  );
+});
+
+// ACC-T04b (03 ACC-014, r. 113 e r. 183; nota (8) del piano): l'involucro dell'hash rilegge il blocco di
+// admin:reset-2fa vicino alla scrittura della password nuova, dopo il controllo delle password trapelate e subito prima
+// dell'hash: la riga account-reset-lock:<id> di verification, letta con ctx.context.internalAdapter.findVerificationValue,
+// che restituisce anche le righe scadute (il blocco vale solo con value uguale all'id e expiresAt nel futuro). L'utente è
+// quello del token su /reset-password (ctx.context.pwnedCheckUserId, mai la sessione della richiesta) e quello della
+// sessione su /change-password (ctx.context.session.user.id). Con il blocco valido 409 ACCOUNT_RESET_IN_PROGRESS e
+// nessun hash calcolato; senza blocco, o con una riga scaduta o di un altro utente, l'hash originale; una lettura non
+// riuscita, o l'adattatore interno che manca, fermano la richiesta senza hash (il controllo fallisce chiuso, r. 113).
+// Senza un utente noto, e sugli altri percorsi, il blocco non si legge. Il controllo finto delle password trapelate
+// risponde «non trapelata».
+
+const TOKEN_USER = 'utente-del-token';
+const SESSION_USER = 'utente-della-sessione';
+const NEW_PASSWORD = 'una-password-lunga-e-nuova';
+const LOCK_PATHS = ['/reset-password', '/change-password'];
+
+const lockIdentifier = (userId: string) => `account-reset-lock:${userId}`;
+
+interface LockRow {
+  id: string;
+  identifier: string;
+  value: string;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** La riga del blocco dell'utente: valida per 2 minuti, salvo i campi dati. */
+function lockRow(userId: string, fields: Partial<LockRow> = {}): LockRow {
+  const now = Date.now();
+  return {
+    id: `riga-del-blocco-${userId}`,
+    identifier: lockIdentifier(userId),
+    value: userId,
+    expiresAt: new Date(now + 2 * 60 * 1000),
+    createdAt: new Date(now - 10 * 1000),
+    updatedAt: new Date(now - 10 * 1000),
+    ...fields,
+  };
+}
+
+/** findVerificationValue finto: le righe date per il loro identificatore, null per ogni altro. */
+const lookupOf = (...rows: LockRow[]) =>
+  vi.fn(async (identifier: string) => rows.find((row) => row.identifier === identifier) ?? null);
+
+/** L'utente di cui il percorso legge il blocco. */
+const lockUserOf = (path: string) => (path === '/reset-password' ? TOKEN_USER : SESSION_USER);
+
+/**
+ * Il ctx.context dell'endpoint con l'utente del percorso (pwnedCheckUserId su /reset-password, la sessione su
+ * /change-password) e, se c'è, l'adattatore interno.
+ */
+function lockContext(path: string, internalAdapter?: unknown): Record<string, unknown> {
+  const user = path === '/reset-password' ? { pwnedCheckUserId: TOKEN_USER } : { session: sessionOf(lockUserOf(path)) };
+  return internalAdapter === undefined ? user : { ...user, internalAdapter };
+}
+
+/** Il primo ordine di chiamata di una funzione finta (vi.fn), per confrontare chi è stato chiamato prima. */
+function firstCallOrder(fn: { mock: { invocationCallOrder: number[] } }): number {
+  const [order] = fn.mock.invocationCallOrder;
+  expect(order, 'la funzione è stata chiamata').toBeDefined();
+  return order!;
+}
+
+const RESET_IN_PROGRESS = { statusCode: 409, body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } };
+
+describe('pwnedCheck e il blocco di admin:reset-2fa', () => {
+  it.each(LOCK_PATHS)(
+    'ACC-014: su %s, con la riga account-reset-lock: valida dell’utente, la password nuova è rifiutata con 409 ACCOUNT_RESET_IN_PROGRESS dopo il controllo delle password trapelate e prima dell’hash, che non si calcola',
+    async (path) => {
+      const check = vi.fn(async () => false);
+      const lookup = lookupOf(lockRow(lockUserOf(path)));
+      const { hash, error } = await hashOn(
+        wrappedPassword(check),
+        path,
+        NEW_PASSWORD,
+        lockContext(path, { findVerificationValue: lookup }),
+      );
+      expect(hash).toBeUndefined();
+      expect(error).toMatchObject(RESET_IN_PROGRESS);
+      expect(check).toHaveBeenCalledWith(NEW_PASSWORD);
+      expect(lookup).toHaveBeenCalledWith(lockIdentifier(lockUserOf(path)));
+      expect(firstCallOrder(check), 'prima il controllo delle password trapelate').toBeLessThan(firstCallOrder(lookup));
+      expect(originalHash).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(LOCK_PATHS)(
+    'ACC-014: su %s, senza una riga del blocco, il blocco si legge con account-reset-lock:<id> dell’utente e la password si cifra con la funzione originale',
+    async (path) => {
+      const lookup = lookupOf();
+      const { hash, error } = await hashOn(
+        wrappedPassword(vi.fn(async () => false)),
+        path,
+        NEW_PASSWORD,
+        lockContext(path, { findVerificationValue: lookup }),
+      );
+      expect(error).toBeUndefined();
+      expect(hash).toBe(`cifrata:${NEW_PASSWORD}`);
+      expect(lookup).toHaveBeenCalledWith(lockIdentifier(lockUserOf(path)));
+    },
+  );
+
+  it.each(
+    LOCK_PATHS.flatMap((path) => [
+      { path, label: 'scaduta da 1 secondo', fields: { expiresAt: new Date(Date.now() - 1000) } },
+      { path, label: 'con il value di un altro utente', fields: { value: 'un-altro-utente' } },
+    ]),
+  )(
+    'ACC-014: su $path, una riga account-reset-lock: $label non ferma la password nuova, che si cifra con la funzione originale',
+    async ({ path, fields }) => {
+      const lookup = lookupOf(lockRow(lockUserOf(path), fields));
+      const { hash, error } = await hashOn(
+        wrappedPassword(vi.fn(async () => false)),
+        path,
+        NEW_PASSWORD,
+        lockContext(path, { findVerificationValue: lookup }),
+      );
+      expect(error).toBeUndefined();
+      expect(hash).toBe(`cifrata:${NEW_PASSWORD}`);
+    },
+  );
+
+  it('ACC-014: su /reset-password il blocco letto è quello dell’utente del token, mai quello della sessione della richiesta', async () => {
+    const lookup = lookupOf(lockRow(SESSION_USER));
+    const { hash, error } = await hashOn(wrappedPassword(vi.fn(async () => false)), '/reset-password', NEW_PASSWORD, {
+      pwnedCheckUserId: TOKEN_USER,
+      session: sessionOf(SESSION_USER),
+      internalAdapter: { findVerificationValue: lookup },
+    });
+    expect(error).toBeUndefined();
+    expect(hash).toBe(`cifrata:${NEW_PASSWORD}`);
+    expect(lookup).toHaveBeenCalledWith(lockIdentifier(TOKEN_USER));
+    expect(lookup).not.toHaveBeenCalledWith(lockIdentifier(SESSION_USER));
+  });
+
+  it.each(LOCK_PATHS)(
+    'ACC-014: su %s, se la lettura del blocco non riesce, o manca l’adattatore interno, la richiesta si ferma senza il 409 e la password non si cifra (il controllo fallisce chiuso)',
+    async (path) => {
+      const failing = vi.fn(async () => {
+        throw new Error('verification non raggiungibile');
+      });
+      const failed = await hashOn(
+        wrappedPassword(vi.fn(async () => false)),
+        path,
+        NEW_PASSWORD,
+        lockContext(path, { findVerificationValue: failing }),
+      );
+      expect(failed.hash).toBeUndefined();
+      expect(failed.error, 'la lettura non riuscita ferma la richiesta').toBeDefined();
+      expect(failed.error).not.toMatchObject({ statusCode: 409 });
+      expect(failed.error).not.toMatchObject({ body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } });
+      expect(failing).toHaveBeenCalledWith(lockIdentifier(lockUserOf(path)));
+
+      const missing = await hashOn(wrappedPassword(vi.fn(async () => false)), path, NEW_PASSWORD, lockContext(path));
+      expect(missing.hash).toBeUndefined();
+      expect(missing.error, 'senza l’adattatore interno la richiesta si ferma').toBeDefined();
+      expect(missing.error).not.toMatchObject({ statusCode: 409 });
+      expect(missing.error).not.toMatchObject({ body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } });
+      expect(originalHash).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(LOCK_PATHS)(
+    'ACC-014: su %s, senza un utente noto (né pwnedCheckUserId né una sessione) il blocco non si legge e la password si cifra',
+    async (path) => {
+      const lookup = lookupOf(lockRow(TOKEN_USER), lockRow(SESSION_USER));
+      const { hash, error } = await hashOn(wrappedPassword(vi.fn(async () => false)), path, NEW_PASSWORD, {
+        internalAdapter: { findVerificationValue: lookup },
+      });
+      expect(error).toBeUndefined();
+      expect(hash).toBe(`cifrata:${NEW_PASSWORD}`);
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['/sign-up/email', '/invites/accept', '/sign-in/email'])(
+    'ACC-014: su %s il blocco non si legge, anche con un utente bloccato nel contesto',
+    async (path) => {
+      const lookup = lookupOf(lockRow(TOKEN_USER), lockRow(SESSION_USER));
+      const { hash, error } = await hashOn(wrappedPassword(vi.fn(async () => false)), path, NEW_PASSWORD, {
+        pwnedCheckUserId: TOKEN_USER,
+        session: sessionOf(SESSION_USER),
+        internalAdapter: { findVerificationValue: lookup },
+      });
+      expect(error).toBeUndefined();
+      expect(hash).toBe(`cifrata:${NEW_PASSWORD}`);
+      expect(lookup).not.toHaveBeenCalled();
     },
   );
 });

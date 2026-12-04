@@ -293,6 +293,90 @@ export async function verificationRowsOf(value: string): Promise<VerificationRow
   return result.rows;
 }
 
+// --- Pagina /sicurezza, numero di recupero e reimpostazione del secondo fattore (03 ACC-006 e ACC-014; ACC-T04b) ---
+
+/**
+ * Il prefisso della riga di verification che blocca l'account durante `admin:reset-2fa` e per la quarantena dopo
+ * (`account-reset-lock:<id dell'utente>`, value = id; 03 r. 183, nota (8) del piano di ACC-T04b). Scritto per intero
+ * qui, senza importare il codice: un oracolo indipendente.
+ */
+export const RESET_LOCK_PREFIX = 'account-reset-lock:';
+
+export interface ResetLockRow {
+  id: string;
+  value: string;
+  expiresAt: Date;
+}
+
+/** Scrive una riga di blocco per l'utente, valida per i secondi dati (negativi: già scaduta), con il proprietario. */
+export async function writeResetLock(
+  userId: string,
+  options: { validForSeconds?: number; value?: string } = {},
+): Promise<void> {
+  await rolePool('owner').query(
+    `INSERT INTO public."verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, now() + make_interval(secs => $4::double precision), now(), now())`,
+    [randomUUID(), `${RESET_LOCK_PREFIX}${userId}`, options.value ?? userId, options.validForSeconds ?? 120],
+  );
+}
+
+/** Le righe di blocco dell'utente (per identificatore), dalla più vecchia. */
+export async function resetLockRows(userId: string): Promise<ResetLockRow[]> {
+  const result = await rolePool('owner').query<ResetLockRow>(
+    `SELECT "id", "value", "expiresAt" FROM public."verification" WHERE "identifier" = $1 ORDER BY "createdAt", "id"`,
+    [`${RESET_LOCK_PREFIX}${userId}`],
+  );
+  return result.rows;
+}
+
+/** Fa scadere le righe di blocco dell'utente (expiresAt un secondo fa), come la fine della quarantena (00 §5). */
+export async function expireResetLock(userId: string): Promise<void> {
+  await rolePool('owner').query(
+    `UPDATE public."verification" SET "expiresAt" = now() - interval '1 second' WHERE "identifier" = $1`,
+    [`${RESET_LOCK_PREFIX}${userId}`],
+  );
+}
+
+/** Scrive il numero di recupero dell'utente (o lo toglie con null) con il proprietario. */
+export async function setRecoveryPhone(userId: string, phone: string | null): Promise<void> {
+  const result = await rolePool('owner').query('UPDATE public."user" SET "recoveryPhone" = $2 WHERE "id" = $1', [
+    userId,
+    phone,
+  ]);
+  expect(result.rowCount, 'utente del numero di recupero').toBe(1);
+}
+
+/** Il numero di recupero salvato dell'utente, letto con il proprietario. */
+export async function recoveryPhoneOf(userId: string): Promise<string | null> {
+  const result = await rolePool('owner').query<{ phone: string | null }>(
+    'SELECT "recoveryPhone" AS phone FROM public."user" WHERE "id" = $1',
+    [userId],
+  );
+  expect(result.rows, 'utente del numero di recupero').toHaveLength(1);
+  return result.rows[0]!.phone;
+}
+
+/** Il prefisso della riserva del cambio del numero di recupero (`recovery-phone-changed:<id>`, value = id). */
+export const RECOVERY_PHONE_RESERVATION_PREFIX = 'recovery-phone-changed:';
+
+/** Le righe della riserva del cambio del numero dell'utente. */
+export async function recoveryPhoneReservationsOf(userId: string): Promise<VerificationRow[]> {
+  const result = await rolePool('owner').query<VerificationRow>(
+    `SELECT "identifier", "value", "expiresAt" FROM public."verification" WHERE "identifier" = $1`,
+    [`${RECOVERY_PHONE_RESERVATION_PREFIX}${userId}`],
+  );
+  return result.rows;
+}
+
+/** Fa scadere la riserva del cambio del numero dell'utente: l'intervallo di un minuto è passato (00 §5). */
+export async function expireRecoveryPhoneReservation(userId: string): Promise<void> {
+  const result = await rolePool('owner').query(
+    `UPDATE public."verification" SET "expiresAt" = now() - interval '1 second' WHERE "identifier" = $1`,
+    [`${RECOVERY_PHONE_RESERVATION_PREFIX}${userId}`],
+  );
+  expect(result.rowCount, 'riserva del cambio del numero da far scadere').toBe(1);
+}
+
 /** Login con email e password di un utente senza TOTP; il test fallisce se non riesce. */
 export async function signIn(user: TestUser, options: LoginOptions = {}): Promise<SignIn> {
   const response = await call('/sign-in/email', {
@@ -348,6 +432,10 @@ export interface SessionChange {
   kind?: string;
   /** authenticatedAt = now() meno questi secondi. */
   authenticatedSecondsAgo?: number;
+  /** createdAt = now() meno questi secondi (la freschezza di Better Auth guarda createdAt; ACC-T04b). */
+  createdSecondsAgo?: number;
+  /** lastActivityAt = now() meno questi secondi (ACC-007; ACC-T04b). */
+  lastActivitySecondsAgo?: number;
   rememberMe?: boolean;
   fromInvite?: boolean | null;
   /** factorEnrollUntil = now() più questi secondi (negativi: nel passato), oppure null. */
@@ -368,6 +456,15 @@ export async function changeSession(owner: Pool, cookie: string, change: Session
     add(
       (i) => `"authenticatedAt" = now() - make_interval(secs => $${i}::double precision)`,
       change.authenticatedSecondsAgo,
+    );
+  }
+  if (change.createdSecondsAgo !== undefined) {
+    add((i) => `"createdAt" = now() - make_interval(secs => $${i}::double precision)`, change.createdSecondsAgo);
+  }
+  if (change.lastActivitySecondsAgo !== undefined) {
+    add(
+      (i) => `"lastActivityAt" = now() - make_interval(secs => $${i}::double precision)`,
+      change.lastActivitySecondsAgo,
     );
   }
   if (change.rememberMe !== undefined) add((i) => `"rememberMe" = $${i}`, change.rememberMe);

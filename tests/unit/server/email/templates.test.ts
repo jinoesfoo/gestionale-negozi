@@ -7,7 +7,7 @@ import { TEMPLATE_NAMES, renderEmail } from '@/server/email/templates';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03 e quelli di ACC-T04', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04 e quello del numero di recupero di ACC-T04b', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
@@ -19,6 +19,7 @@ describe('modelli delle email', () => {
         'password-reset',
         'password-reset-done',
         'prova',
+        'recovery-phone-changed',
         'two-factor-failures',
       ].sort(),
     );
@@ -201,6 +202,89 @@ describe('modelli delle email', () => {
       }
       expect(email.text, `${template}: testo semplice`).not.toMatch(/<[a-z/][^>]*>/i);
       expect(email.html, `${template}: HTML`).toMatch(/<[a-z][^>]*>/i);
+    }
+  });
+
+  // ACC-T04b (03 ACC-006, r. 34 e r. 122; nota (7) del piano): l'email del numero di telefono di recupero cambiato,
+  // accodata dopo la scrittura del numero e della riga recovery_phone_changed. I dati sono { at, before, after,
+  // securityUrl }: data e ora del cambio (ISO, scritte nel fuso di Roma come nelle altre email), il numero vecchio e il
+  // nuovo già mascherati (maskPhone: + seguito da sette • e dalle ultime 4 cifre), o null per un numero assente, che il
+  // modello scrive «nessuno» al posto del numero (la parola compare più volte che nell'email con i due numeri: non
+  // basta che stia nel testo fisso), e il link a /sicurezza. Se non è stato l'utente, l'email dice di contattare
+  // l'assistenza. Il modello scrive i numeri così come li riceve: il numero intero non arriva mai al lavoro email.send.
+  // L'ordine e le etichette del numero vecchio e del nuovo non si controllano: la specifica non li fissa.
+  const OLD_MASKED = '+•••••••1234';
+  const NEW_MASKED = '+•••••••4567';
+
+  /** L'email del numero di recupero cambiato, con il numero vecchio e il nuovo dati. */
+  const recoveryPhoneChanged = (before: string | null, after: string | null) =>
+    renderEmail('recovery-phone-changed', { data: { at: AT, before, after, securityUrl: SECURITY_URL } });
+
+  /** Quante volte la parola compare nel testo. */
+  const occurrences = (text: string, word: string): number => text.split(word).length - 1;
+
+  it('ACC-006: l’email del numero di recupero cambiato ha un oggetto che nomina il numero di recupero', () => {
+    const email = recoveryPhoneChanged(OLD_MASKED, NEW_MASKED);
+    expect(email.subject.trim().length).toBeGreaterThan(0);
+    expect(email.subject).toMatch(/numero/i);
+    expect(email.subject).toMatch(/recupero/i);
+  });
+
+  it('ACC-006: l’email del numero di recupero cambiato dice data e ora di Roma, il numero vecchio e il nuovo mascherati così come sono, il link a /sicurezza e di contattare l’assistenza', () => {
+    const email = recoveryPhoneChanged(OLD_MASKED, NEW_MASKED);
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain(ROME_AT);
+      expect(value, part).toContain(OLD_MASKED);
+      expect(value, part).toContain(NEW_MASKED);
+      expect(value, part).toContain(SECURITY_URL);
+      expect(value, part).toMatch(/assistenza/i);
+    }
+  });
+
+  it('ACC-006: nell’email del numero di recupero un numero assente (null) è «nessuno», sia il vecchio sia il nuovo: la parola compare più volte che nell’email con i due numeri, quindi sta al posto del numero e non viene dal testo fisso', () => {
+    const added = recoveryPhoneChanged(null, NEW_MASKED);
+    expect(added.text).toContain('nessuno');
+    expect(added.text).toContain(NEW_MASKED);
+    expect(added.html).toContain('nessuno');
+    expect(added.html).toContain(NEW_MASKED);
+    const removed = recoveryPhoneChanged(OLD_MASKED, null);
+    expect(removed.text).toContain('nessuno');
+    expect(removed.text).toContain(OLD_MASKED);
+    expect(removed.html).toContain('nessuno');
+    expect(removed.html).toContain(OLD_MASKED);
+
+    // Un modello che per null scrive una stringa vuota passerebbe i controlli qui sopra se la parola fosse già nel suo
+    // testo fisso: il conteggio lo distingue, e ammette che il valore assente compaia in più punti.
+    const both = recoveryPhoneChanged(OLD_MASKED, NEW_MASKED);
+    for (const [variant, email] of [
+      ['senza il numero vecchio', added],
+      ['senza il numero nuovo', removed],
+    ] as const) {
+      for (const part of ['text', 'html'] as const) {
+        expect(
+          occurrences(email[part], 'nessuno'),
+          `${variant}, ${part}: «nessuno» al posto del numero assente`,
+        ).toBeGreaterThan(occurrences(both[part], 'nessuno'));
+      }
+    }
+  });
+
+  it('ACC-006: l’email del numero di recupero non scrive undefined, null né NaN, anche con un numero assente, e il suo testo semplice non ha marcatori HTML', () => {
+    const emails = {
+      'entrambi i numeri': recoveryPhoneChanged(OLD_MASKED, NEW_MASKED),
+      'senza il numero vecchio': recoveryPhoneChanged(null, NEW_MASKED),
+      'senza il numero nuovo': recoveryPhoneChanged(OLD_MASKED, null),
+    };
+    for (const [variant, email] of Object.entries(emails)) {
+      for (const [part, value] of Object.entries(email)) {
+        // Con i confini di parola: «nulla» o «annullare» non sono valori vuoti.
+        expect(value, `${variant}, ${part}`).not.toMatch(/\b(undefined|null|NaN)\b/);
+      }
+      expect(email.text, `${variant}: testo semplice`).not.toMatch(/<[a-z/][^>]*>/i);
+      expect(email.html, `${variant}: HTML`).toMatch(/<[a-z][^>]*>/i);
     }
   });
 

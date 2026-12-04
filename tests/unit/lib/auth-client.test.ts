@@ -174,3 +174,67 @@ describe('errorMessage per i 429 del contatore del secondo fattore', () => {
     },
   );
 });
+
+// I codici degli endpoint dell'account e del blocco di admin:reset-2fa (03 §Endpoint dell'account, r. 121-123; ACC-006
+// e ACC-014; nota (6) del piano di ACC-T04b). La pagina /sicurezza li riceve da POST /api/account/sessions/revoke e da
+// POST /api/account/recovery-phone, con un fetch che passa { code, message, status } a errorMessage, e il 409
+// ACCOUNT_RESET_IN_PROGRESS anche dagli endpoint di Better Auth durante un admin:reset-2fa. Sono codici del progetto
+// (PROJECT_CODES): con lo stato che hanno davvero (400, 404, 409, 429) la pagina mostra il messaggio del server, già in
+// italiano, e con 429 non «Troppi tentativi…», perché RECOVERY_PHONE_TOO_SOON dice quanto aspettare. SESSION_NOT_REVOKED
+// arriva con 500 (Better Auth ha risposto { status: false }): sta anche in SERVER_ERROR_CODES, con il suo testo in
+// MESSAGES, perché errorMessage mostra il messaggio del servizio per ogni 5xx fuori da quell'elenco.
+
+const ACCOUNT_CODES: [code: string, status: number, message: string][] = [
+  ['INVALID_BODY', 400, 'La richiesta non è valida: ricarica la pagina e riprova.'],
+  ['INVALID_PHONE', 400, 'Il numero deve iniziare con il prefisso internazionale, per esempio +39 333 123 4567.'],
+  ['CURRENT_SESSION', 400, 'Questa è la sessione che stai usando: per chiuderla usa «Esci».'],
+  ['SESSION_NOT_FOUND', 404, 'La sessione non esiste più: ricarica la pagina.'],
+  [
+    'ACCOUNT_RESET_IN_PROGRESS',
+    409,
+    'I metodi di accesso di questo account sono in reimpostazione: riprova più tardi.',
+  ],
+  ['RECOVERY_PHONE_TOO_SOON', 429, 'Hai appena cambiato il numero: riprova fra 42 secondi.'],
+];
+
+const SESSION_NOT_REVOKED = 'La sessione non è stata chiusa: riprova.';
+
+describe('errorMessage per gli endpoint dell’account e il blocco di admin:reset-2fa', () => {
+  it.each(ACCOUNT_CODES)(
+    'ACC-006 ACC-014: il codice del progetto %s con il suo stato vero (%i) mostra il messaggio del server',
+    (code, status, message) => {
+      expect(errorMessage(failure(status, code, message), FALLBACK)).toBe(message);
+    },
+  );
+
+  it.each(ACCOUNT_CODES)(
+    'ACC-006 ACC-014: %s è un codice del progetto: senza stato mostra il messaggio del server, e senza messaggio il testo di riserva',
+    (code, _status, message) => {
+      expect(errorMessage({ code, message }, FALLBACK), 'senza stato').toBe(message);
+      expect(errorMessage({ code }, FALLBACK), 'senza stato né messaggio').toBe(FALLBACK);
+    },
+  );
+
+  it('ACC-006: RECOVERY_PHONE_TOO_SOON con 429 mostra il suo messaggio, non «Troppi tentativi: riprova fra qualche minuto.»', () => {
+    const message = 'Hai appena cambiato il numero: riprova fra 42 secondi.';
+    const text = errorMessage(failure(429, 'RECOVERY_PHONE_TOO_SOON', message), FALLBACK);
+    expect(text).toBe(message);
+    expect(text).not.toBe(TOO_MANY_ATTEMPTS);
+  });
+
+  it('ACC-006: SESSION_NOT_REVOKED con 500 mostra il suo testo, «La sessione non è stata chiusa: riprova.», e non il messaggio del servizio', () => {
+    const text = errorMessage(failure(500, 'SESSION_NOT_REVOKED', 'Messaggio del server.'), FALLBACK);
+    expect(text).toBe(SESSION_NOT_REVOKED);
+    expect(text).not.toBe(SERVICE_DOWN);
+    expect(errorMessage(failure(500, 'SESSION_NOT_REVOKED'), FALLBACK), '500 senza messaggio').toBe(
+      SESSION_NOT_REVOKED,
+    );
+    expect(errorMessage({ code: 'SESSION_NOT_REVOKED' }, FALLBACK), 'senza stato').toBe(SESSION_NOT_REVOKED);
+  });
+
+  it('ACC-006 ACC-014: con uno stato da 500 in su i codici dell’account diversi da SESSION_NOT_REVOKED mostrano il messaggio del servizio', () => {
+    for (const [code, , message] of ACCOUNT_CODES) {
+      expect(errorMessage(failure(500, code, message), FALLBACK), code).toBe(SERVICE_DOWN);
+    }
+  });
+});

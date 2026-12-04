@@ -3295,9 +3295,41 @@ Rotazioni di `SHOP_SECRETS_KEY` (data, server):
 
 _Da scrivere in ADM-T01:_ nomina degli amministratori del pannello con `admin:grant`.
 
-### ACC-T04
+### ACC-T04b
 
-_Da scrivere in ACC-T04:_ `admin:reset-2fa` con verifica d'identità.
+Reimpostazione del secondo fattore di un utente con `admin:reset-2fa` (03 ACC-014, §Comando `admin:reset-2fa`; nota (9) del piano di ACC-T04b). Il comando toglie TOTP, codici di recupero e passkey dell'utente, rende inutilizzabile la sua password (se ne ha una), chiude tutte le sue sessioni, cancella i suoi link di recupero e di conferma ancora validi e scrive `two_factor_reset` nel registro della piattaforma, con il motivo. Non manda né accoda email: stampa il testo da mandare.
+
+**Quando vale.** Un utente ha perso il secondo fattore (il telefono con l'app di autenticazione, la chiave o il dispositivo della passkey, i codici di recupero) e chiede di rientrare. La reimpostazione si fa solo dopo una verifica d'identità, perché la richiesta in arrivo (email, messaggio o telefonata) può venire da chi tenta di prendersi l'account. Per un amministratore della piattaforma la procedura prosegue con `admin:grant` (passo 6).
+
+La procedura la esegue l'utente, dal server con il suo utente amministrativo (`ssh prod-admin`, oppure `ssh test-admin` sul server di test), come gli altri comandi del CLI (`AVVIO.md`): il numero di recupero, il motivo e il testo dell'email sono dati personali e non passano dalla chat. Ogni comando si lancia nella forma
+
+```bash
+sudo -u deploy /srv/app/dc run --rm migrate node dist/cli.js admin:reset-2fa <email> --lookup
+```
+
+con l'email dell'account. `/srv/app/dc run` prende il blocco condiviso con `deploy.sh` e `backup.sh` («Il blocco: `/srv/app/dc`, `backup.sh` e i timer»): durante un rilascio o un backup lo aspetta al più 10 minuti, poi esce con il codice 75 senza lanciare il comando, che si rilancia più tardi.
+
+1. **Numero di recupero, password e ruolo**, con `--lookup` (il comando qui sopra), che non cambia nulla. Stampa, nell'ordine, il numero di recupero intero oppure `nessun numero`, poi `password: sì` o `password: no`, poi `amministratore della piattaforma: sì` o `amministratore della piattaforma: no`. Con `password: no` e `amministratore della piattaforma: no` ci si ferma: dopo la reimpostazione l'utente non avrebbe più nessun modo di entrare, il comando la rifiuterebbe con il codice 3 senza cambiare nulla, e il caso si decide a parte. Un'email sconosciuta risponde `Nessun utente con questa email.`, con il codice 1.
+2. **La verifica d'identità.** Se c'è un numero, si richiama il numero stampato al passo 1, **mai** quello indicato nella richiesta. Senza numero, la verifica si fa solo di persona o in videochiamata, con un documento d'identità mostrato. Se la verifica non riesce, ci si ferma.
+3. **Il motivo**, che va in `--reason` e nel registro: data e modo della verifica, almeno 20 caratteri, fra virgolette, senza il numero completo né i dati del documento. Per esempio `"Richiamata al numero di recupero il 04/12/2026 alle 10:30"` oppure `"Videochiamata con documento mostrato il 04/12/2026 alle 11:00"`.
+4. **La reimpostazione:**
+   ```bash
+   sudo -u deploy /srv/app/dc run --rm migrate node dist/cli.js admin:reset-2fa <email> --reason "<motivo>"
+   ```
+   Il comando blocca l'account, aspetta 10 secondi che finiscano le richieste dell'utente già partite, quindi dura almeno 10 secondi (più l'eventuale attesa del blocco di `dc`), e poi fa la reimpostazione in una sola transazione. Dall'inizio del comando fino a 2 minuti dopo la sua fine (la quarantena: il riassunto stampato dice fino a che ora, nel fuso di Roma) l'utente non può entrare né usare un link di recupero: un login con credenziali valide e il link rispondono 409 `ACCOUNT_RESET_IN_PROGRESS`, la vecchia password 401. Per questo l'email del passo 5 si manda dopo il comando. Codici d'uscita:
+   - `0`: riuscita; il comando stampa un riassunto e il testo dell'email;
+   - `1`: reimpostazione non riuscita e annullata, con un messaggio che dice di rilanciare il comando (il blocco è stato tolto, oppure scade da solo entro 2 minuti), oppure un altro errore: si rilancia lo stesso comando;
+   - `2`: uso sbagliato (motivo mancante o più corto di 20 caratteri, `--lookup` insieme a `--reason`, opzione sconosciuta, email mancante o un argomento in più, per esempio il motivo senza virgolette): nulla è cambiato, si corregge il comando;
+   - `3`: utente senza password che non è amministratore della piattaforma (passo 1): nulla è cambiato;
+   - `75`: il blocco di `dc` è rimasto occupato per 10 minuti: il comando non è partito, si rilancia più tardi.
+5. **L'email all'utente.** Dopo il comando, dalla casella dell'amministratore all'indirizzo dell'account, si manda il testo stampato fra `----- Testo dell'email -----` e `----- Fine del testo -----`, con i link del server su cui gira il comando (`PUBLIC_BASE_DOMAIN`). Il comando stampa una di due varianti:
+   - (a) a un utente con una password che non è amministratore della piattaforma: fra qualche minuto, «Password dimenticata?» su `https://app.<dominio>/recupera-password` per scegliere una password nuova, poi l'accesso e un nuovo secondo fattore, dopo la conferma del link che riceverà per email (ACC-008);
+   - (b) a un amministratore della piattaforma: fra qualche minuto, il link di registrazione della passkey del pannello (passo 6) e, solo se ha una password, il recupero della password per `app` con «Password dimenticata?».
+
+   In tutte e due, che potrà farlo fra qualche minuto (la quarantena) e che, se non ha chiesto lui la reimpostazione, deve contattare subito l'assistenza.
+6. **Solo per un amministratore della piattaforma, dopo la quarantena** (dall'ora del riassunto): `sudo -u deploy /srv/app/dc run --rm migrate node dist/cli.js admin:grant <email>`, che stampa il link di registrazione della passkey del pannello (07 ADM-011; il comando e la sua procedura sono di ADM-T01, nella sottosezione qui sopra). Durante la quarantena `admin-enrollment/start` risponderebbe 409 `ACCOUNT_RESET_IN_PROGRESS` senza consumare il link (nota di ACC-T04b per ADM-T01 in 07). Il link è una credenziale: arriva all'amministratore dalla casella dell'amministratore, mai dalla chat.
+
+Nessuna prova automatica di questa procedura: la esercita il collaudo (09, C25).
 
 ## Dashboard Stripe
 
