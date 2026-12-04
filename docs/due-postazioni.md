@@ -154,7 +154,7 @@ Su `pnpm-lock.yaml` un conflitto si risolve rigenerandolo con `pnpm install`.
 - **I compiti di joo con una procedura manuale** la scrivono nella propria sezione di `infra/README.md`, preparata da FON-T07a, senza righe in comune con yoo. Sono ACC-T04b (admin:reset-2fa), ADM-T01 (nomina degli amministratori con admin:grant), NEG-T09 (rotazione di SHOP_SECRETS_KEY), BIL-T02 e BIL-T11 (impostazioni del Dashboard Stripe).
 - **BIL-T01** (yoo):
   - aggiunge la dipendenza `stripe` e crea il client Stripe con la versione API fissata (`src/server/billing/stripe-client.ts`);
-  - espone `seedStripe(stripe, plans)`, che BIL-T05 riusa nei suoi test senza toccare il comando;
+  - espone `seedStripe(stripe, listino)`, che BIL-T05 riusa nei suoi test senza toccare il comando;
   - dopo l'unione, questi file sono di joo;
   - aspetta ACC-T04, che aggiunge `ua-parser-js` (03, ACC-005): dopo ACC-T04 i compiti di joo non prevedono nuove dipendenze fino a BIL-T09 (ADM-T07 prepara i certificati dei suoi test con `openssl`, senza librerie), e BIL-T02, il primo che usa `stripe`, aspetta BIL-T01.
 - **OPS-T09** (yoo) tocca `src/proxy.ts`, il Caddyfile, `.github/`, i propri test e, del layout radice, solo il nonce sugli script. Viene dopo OPS-T04, così la CSP ammette l'host vero di Sentry; intanto joo fa ADM-T03 o OPS-T08, che non toccano questi file. Un difetto che il suo e2e trova nei cookie (`src/server/auth/`) o in altre pagine non lo corregge: diventa una correzione di joo. Per una vulnerabilità segnalata da `pnpm audit` vale la sezione «Pull request automatiche delle dipendenze».
