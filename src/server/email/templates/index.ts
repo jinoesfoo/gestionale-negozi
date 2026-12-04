@@ -3,7 +3,7 @@
 // lavoro `email.send` (00 §4.3). ACC-T03 aggiunge il link di conferma del primo fattore e gli avvisi delle modifiche ai
 // metodi di accesso (03 ACC-008). ACC-T04 aggiunge l'email del login da un browser nuovo (03 ACC-005), quella dei
 // tentativi falliti sul secondo fattore (ACC-004), il link di recupero della password e la conferma del recupero
-// (ACC-013).
+// (ACC-013). ACC-T04b aggiunge l'avviso del numero di telefono di recupero cambiato (ACC-006).
 import { emailSuppressed, type EmailSuppressedInput } from './email-suppressed';
 import {
   backupCodesRegenerated,
@@ -17,6 +17,7 @@ import { newDeviceLogin, type NewDeviceLoginInput } from './new-device-login';
 import { passwordReset, type PasswordResetInput } from './password-reset';
 import { passwordResetDone, type PasswordResetDoneInput } from './password-reset-done';
 import { prova, type ProvaInput } from './prova';
+import { recoveryPhoneChanged, type RecoveryPhoneChangedInput } from './recovery-phone-changed';
 import { twoFactorFailures, type TwoFactorFailuresInput } from './two-factor-failures';
 
 export interface RenderedEmail {
@@ -36,6 +37,7 @@ export interface TemplateInputs {
   'password-reset': PasswordResetInput;
   'password-reset-done': PasswordResetDoneInput;
   prova: ProvaInput;
+  'recovery-phone-changed': RecoveryPhoneChangedInput;
   'two-factor-failures': TwoFactorFailuresInput;
 }
 
@@ -51,6 +53,7 @@ const TEMPLATES: { [K in TemplateName]: (input: TemplateInputs[K]) => RenderedEm
   'password-reset': passwordReset,
   'password-reset-done': passwordResetDone,
   prova,
+  'recovery-phone-changed': recoveryPhoneChanged,
   'two-factor-failures': twoFactorFailures,
 };
 

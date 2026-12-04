@@ -148,6 +148,12 @@ describe('nomi fisici delle tabelle di Better Auth', () => {
       ['verification', 'id'],
       ['verification', 'createdAt'],
       ['verification', 'updatedAt'],
+      // ACC-T04b (03, nota (b) di ACC-T04 nella riga di ACC-T04b e punti (2), (8) e (12) del suo piano): il numero di
+      // recupero, campo aggiuntivo di user, e le colonne di "user" citate dal SQL di src/server/db/two-factor-reset.ts
+      // (--lookup di admin:reset-2fa e reimpostazione del secondo fattore).
+      ['user', 'recoveryPhone'],
+      ['user', 'email'],
+      ['user', 'updatedAt'],
     ];
     expect(expected.filter(([table, column]) => !has(table, column))).toEqual([]);
     const snake = columns.filter((row) => /_/.test(row.column)).map((row) => `${row.table}.${row.column}`);

@@ -92,6 +92,34 @@ export function authRequest(path: string, call: AuthCall = {}): Request {
   });
 }
 
+export interface AccountCall extends AuthCall {
+  /** Un corpo grezzo, mandato così com'è (per esempio JSON non valido), al posto di `body`. */
+  rawBody?: string;
+}
+
+/**
+ * Una richiesta a /api/account<path> (03 §Endpoint dell'account, ACC-T04b), come la riceve la route del progetto: in
+ * integrazione la route si chiama direttamente, senza il proxy, con gli stessi header di authRequest (Host, Origin,
+ * cookie, x-forwarded-for, user-agent).
+ */
+export function accountRequest(path: string, call: AccountCall = {}): Request {
+  const host = call.host ?? APP_HOST;
+  const hasBody = call.body !== undefined || call.rawBody !== undefined;
+  const method = call.method ?? (hasBody ? 'POST' : 'GET');
+  const headers = new Headers({ host });
+  const origin = call.origin === undefined ? `http://${host}` : call.origin;
+  if (origin !== null) headers.set('origin', origin);
+  if (call.cookie !== undefined) headers.set('cookie', call.cookie);
+  if (call.ip !== undefined) headers.set('x-forwarded-for', call.ip);
+  if (call.userAgent !== undefined) headers.set('user-agent', call.userAgent);
+  if (hasBody) headers.set('content-type', 'application/json');
+  return new Request(`http://${host}/api/account${path}`, {
+    method,
+    headers,
+    body: call.rawBody ?? (call.body === undefined ? undefined : JSON.stringify(call.body)),
+  });
+}
+
 /** Gli header Set-Cookie della risposta. */
 export function setCookies(response: Response): string[] {
   return response.headers.getSetCookie();

@@ -409,3 +409,172 @@ describe('recupero della password', () => {
     }
   });
 });
+
+// ACC-T04b (03 ACC-006 e ACC-014; §Better Auth, r. 105, e r. 113 e r. 183; note (2), (6) e (8) del piano). Il campo
+// aggiuntivo recoveryPhone di user, che solo POST /api/account/recovery-phone scrive (con internalAdapter.updateUser) e
+// che nessuna risposta di Better Auth restituisce: esattamente { type: 'string', required: false, input: false,
+// returned: false }, cioè `input: false` (il client non lo imposta), `returned: false` (get-session, i login,
+// ctx.context.session.user e auth.api.getSession non lo portano), `required: false` scritto (il predefinito è true) e
+// nessun defaultValue. E, in un solo punto, registration.afterVerification delle opzioni di passkey(): dà alla passkey il
+// nome del dispositivo dallo user-agent della richiesta («<browser> su <sistema>» di describeDevice, «dispositivo
+// sconosciuto» senza), che Better Auth usa solo se il client non ne manda uno, e subito prima della scrittura della
+// passkey rilegge il blocco di admin:reset-2fa: la riga account-reset-lock:<id dell'utente> di verification, letta con
+// findVerificationValue, che restituisce anche le righe scadute (valida solo con value uguale all'id e expiresAt nel
+// futuro). Con il blocco valido 409 ACCOUNT_RESET_IN_PROGRESS; con una lettura non riuscita, o senza l'adattatore
+// interno, un rifiuto diverso dal 409 e nessun nome (il controllo fallisce chiuso). La funzione si chiama come la chiama
+// /passkey/verify-registration, con il contesto dell'endpoint ridotto alle parti che legge.
+
+describe('campo recoveryPhone di user', () => {
+  it('ACC-006 ACC-014: user.additionalFields.recoveryPhone è esattamente { type: string, required: false, input: false, returned: false }, senza defaultValue, con un dominio vero e con localhost', () => {
+    for (const options of BOTH) {
+      expect(options.user?.additionalFields?.recoveryPhone).toStrictEqual({
+        type: 'string',
+        required: false,
+        input: false,
+        returned: false,
+      });
+    }
+  });
+});
+
+const PASSKEY_USER = { id: 'utente-della-passkey', name: 'persona-segreta@prove.invalid', displayName: 'Persona' };
+const LOCK_IDENTIFIER = 'account-reset-lock:utente-della-passkey';
+const CHROME_WINDOWS =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+interface LockRow {
+  id: string;
+  identifier: string;
+  value: string;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** La riga del blocco di admin:reset-2fa dell'utente della passkey: valida per 2 minuti, salvo i campi dati. */
+function lockRow(fields: Partial<LockRow> = {}): LockRow {
+  const now = Date.now();
+  return {
+    id: randomUUID(),
+    identifier: LOCK_IDENTIFIER,
+    value: PASSKEY_USER.id,
+    expiresAt: new Date(now + 2 * 60 * 1000),
+    createdAt: new Date(now - 10 * 1000),
+    updatedAt: new Date(now - 10 * 1000),
+    ...fields,
+  };
+}
+
+/** findVerificationValue finto: la riga data per il suo identificatore, null per ogni altro. */
+const lookupOf = (row: LockRow | null) =>
+  vi.fn(async (identifier: string) => (row !== null && identifier === row.identifier ? row : null));
+
+type AfterVerification = (args: {
+  ctx: unknown;
+  verification: unknown;
+  user: { id: string; name: string; displayName?: string };
+  clientData: unknown;
+  context?: string | null;
+}) => Promise<unknown>;
+
+/** registration.afterVerification delle opzioni di passkey(). */
+function afterVerificationOf(options: BetterAuthOptions): AfterVerification {
+  const passkeyOptions = pluginById(options as typeof PRODUCTION, 'passkey')?.options;
+  const registration = passkeyOptions?.registration as { afterVerification?: unknown } | undefined;
+  expect(registration?.afterVerification, 'passkey() riceve registration.afterVerification').toBeTypeOf('function');
+  return registration!.afterVerification as AfterVerification;
+}
+
+/**
+ * Esegue afterVerification come /passkey/verify-registration: il contesto dell'endpoint con lo user-agent dato (null:
+ * nessuno) e, se c'è, l'adattatore interno; la verifica WebAuthn e la risposta del client non servono al progetto.
+ */
+function runAfterVerification(
+  options: BetterAuthOptions,
+  userAgent: string | null,
+  internalAdapter: unknown,
+): Promise<unknown> {
+  const headers = new Headers({ host: 'app.localhost:3000' });
+  if (userAgent !== null) headers.set('user-agent', userAgent);
+  const ctx = {
+    path: '/passkey/verify-registration',
+    headers,
+    context: internalAdapter === undefined ? {} : { internalAdapter },
+  };
+  return afterVerificationOf(options)({ ctx, verification: {}, user: PASSKEY_USER, clientData: {}, context: null });
+}
+
+/** L'errore del rifiuto; il test fallisce se la funzione dà un risultato. */
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+  const outcome = await promise.then(
+    (result) => ({ rejected: false as const, result }),
+    (error: unknown) => ({ rejected: true as const, error }),
+  );
+  expect(outcome, 'la registrazione si ferma').toMatchObject({ rejected: true });
+  return outcome.rejected ? outcome.error : undefined;
+}
+
+const RESET_IN_PROGRESS = { statusCode: 409, body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } };
+
+describe('nome e blocco della passkey alla registrazione (registration.afterVerification)', () => {
+  it('ACC-006: senza un blocco, la passkey prende il nome del dispositivo dallo user-agent della richiesta («Chrome su Windows»), dopo la lettura di account-reset-lock:<id>', async () => {
+    for (const options of BOTH) {
+      const lookup = lookupOf(null);
+      expect(await runAfterVerification(options, CHROME_WINDOWS, { findVerificationValue: lookup })).toEqual({
+        name: 'Chrome su Windows',
+      });
+      expect(lookup).toHaveBeenCalledWith(LOCK_IDENTIFIER);
+    }
+  });
+
+  it('ACC-006: senza user-agent la passkey si chiama «dispositivo sconosciuto»', async () => {
+    for (const options of BOTH) {
+      const lookup = lookupOf(null);
+      expect(await runAfterVerification(options, null, { findVerificationValue: lookup })).toEqual({
+        name: 'dispositivo sconosciuto',
+      });
+    }
+  });
+
+  it('ACC-014: con la riga account-reset-lock: valida dell’utente la registrazione si ferma con 409 ACCOUNT_RESET_IN_PROGRESS, prima che la passkey si scriva', async () => {
+    for (const options of BOTH) {
+      const lookup = lookupOf(lockRow());
+      const error = await rejectionOf(runAfterVerification(options, CHROME_WINDOWS, { findVerificationValue: lookup }));
+      expect(error).toMatchObject(RESET_IN_PROGRESS);
+      expect(lookup).toHaveBeenCalledWith(LOCK_IDENTIFIER);
+    }
+  });
+
+  it.each([
+    ['scaduta da 1 secondo', { expiresAt: new Date(Date.now() - 1000) }],
+    ['con il value di un altro utente', { value: 'un-altro-utente' }],
+  ])(
+    'ACC-014: una riga account-reset-lock: %s non ferma la registrazione: la passkey prende il nome del dispositivo',
+    async (_label, fields) => {
+      for (const options of BOTH) {
+        const lookup = lookupOf(lockRow(fields));
+        expect(await runAfterVerification(options, CHROME_WINDOWS, { findVerificationValue: lookup })).toEqual({
+          name: 'Chrome su Windows',
+        });
+      }
+    },
+  );
+
+  it('ACC-014: se la lettura del blocco non riesce, o manca l’adattatore interno, la registrazione si ferma senza il 409 e senza un nome (il controllo fallisce chiuso)', async () => {
+    for (const options of BOTH) {
+      const failing = vi.fn(async () => {
+        throw new Error('verification non raggiungibile');
+      });
+      const failed = await rejectionOf(
+        runAfterVerification(options, CHROME_WINDOWS, { findVerificationValue: failing }),
+      );
+      expect(failed).not.toMatchObject({ statusCode: 409 });
+      expect(failed).not.toMatchObject({ body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } });
+      expect(failing).toHaveBeenCalledWith(LOCK_IDENTIFIER);
+
+      const missing = await rejectionOf(runAfterVerification(options, CHROME_WINDOWS, undefined));
+      expect(missing).not.toMatchObject({ statusCode: 409 });
+      expect(missing).not.toMatchObject({ body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } });
+    }
+  });
+});

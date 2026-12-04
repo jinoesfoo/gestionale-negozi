@@ -103,11 +103,11 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
   },
   {
     write:
-      'verification, cancellazione delle sessioni provvisorie del TOTP (2fa-*) dell’utente in onPasswordReset e ' +
-      'nell’hook dopo /change-password (session-policy.ts)',
+      'verification, cancellazione delle sessioni provvisorie del TOTP (2fa-*) dell’utente in onPasswordReset, ' +
+      'nell’hook dopo /change-password (session-policy.ts) e in admin:reset-2fa (src/server/db/two-factor-reset.ts)',
     reason:
       'Pulizia che accompagna il cambio della password, registrato con password_reset o password_changed (ACC-013, ' +
-      'ACC-002).',
+      'ACC-002), o la reimpostazione del secondo fattore, registrata con two_factor_reset (ACC-014).',
   },
   {
     write: 'known_logins (hook dopo i login, src/server/auth/new-device.ts)',
@@ -124,11 +124,44 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
   {
     write:
       'two_factor_failures (riga scritta e cancellata dagli hook del secondo fattore all’accesso, compreso alerted_at, ' +
-      'src/server/auth/two-factor-failures.ts, e cancellata da auth.cleanupLoginFailures)',
-    reason: 'Contatore tecnico dei tentativi sul secondo fattore, per l’attesa e il blocco (ACC-004).',
+      'src/server/auth/two-factor-failures.ts, e cancellata da auth.cleanupLoginFailures e da admin:reset-2fa)',
+    reason:
+      'Contatore tecnico dei tentativi sul secondo fattore, per l’attesa e il blocco (ACC-004); la cancellazione di ' +
+      'admin:reset-2fa è registrata con two_factor_reset (ACC-014).',
   },
   {
     write: 'twoFactor, righe non verificate cancellate da two_factor_purge_unverified() (auth.cleanupLoginFailures)',
     reason: 'Pulizia delle attivazioni del TOTP iniziate e mai concluse: nessun fattore cambia (ACC-008).',
+  },
+  // ACC-T04b (03, nota (10) del piano di ACC-T04b; 08 OPS-020). Il numero di recupero (user.recoveryPhone) non è
+  // esente: il cambio si registra con recovery_phone_changed.
+  {
+    write:
+      'admin:reset-2fa (src/server/db/two-factor-reset.ts): righe di twoFactor e passkey cancellate, ' +
+      'user.twoFactorEnabled e user.updatedAt, password dell’account credential sostituita, righe trust-device-*, ' +
+      '2fa-*, factor-enroll:*, reset-password-sha256:* e password-reset-sent:* dell’utente in verification, righe di ' +
+      'session (che per questo non hanno session_revoked) e riga di two_factor_failures',
+    reason:
+      'Parti della reimpostazione del secondo fattore, registrata nella stessa transazione del proprietario con ' +
+      'two_factor_reset, motivo compreso (ACC-014).',
+  },
+  {
+    write:
+      'verification, riga account-reset-lock: di admin:reset-2fa (scritta prima dell’attesa, rinnovata come ' +
+      'quarantena dalla reimpostazione e lasciata scadere, cancellata solo se la reimpostazione non riesce), e i cambi ' +
+      'a metà delle richieste fermate con 409 ACCOUNT_RESET_IN_PROGRESS mentre il blocco vale (per esempio ' +
+      '/two-factor/disable, l’attivazione del TOTP, /change-password con revokeOtherSessions)',
+    reason:
+      'Blocco tecnico del comando, non un’azione di una persona; i cambi lasciati a metà dalle richieste fermate li ' +
+      'copre la reimpostazione riuscita con two_factor_reset (ACC-014).',
+  },
+  {
+    write:
+      'verification, riserve del cambio del numero di recupero (recovery-phone-changed:, scritte da ' +
+      'reserveRecoveryPhoneChange e cancellate da releaseRecoveryPhoneChange se la scrittura del numero non riesce, ' +
+      'src/server/db/auth-counters.ts, per POST /api/account/recovery-phone)',
+    reason:
+      'Data tecnica del limite di un cambio al minuto per utente (ACC-006): la riga di registro la scrive il cambio, ' +
+      'recovery_phone_changed.',
   },
 ];

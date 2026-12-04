@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { beforeSessionCreate, checkSessionPolicy, sessionPolicy } from '@/server/auth/session-policy';
 
 // Plugin sessionPolicy (03 §Plugin `sessionPolicy`, ACC-007; ACC-T01). checkSessionPolicy(session, now) è una funzione
@@ -182,15 +182,24 @@ function pendingSession(expiresInMs: number, extra: Record<string, unknown> = {}
   } as unknown as HookSession;
 }
 
+/**
+ * L'adattatore interno finto: senza la riga del blocco di admin:reset-2fa (findVerificationValue restituisce null), il
+ * caso di ogni test che non prova il blocco (ACC-T04b, nota (8) del piano: l'hook legge il blocco a ogni sessione nuova).
+ */
+const noResetLock = () => ({ findVerificationValue: vi.fn(async () => null) });
+
 /** Il contesto dell'endpoint, con le sole parti che l'hook legge. */
 function endpointContext(path: string, host: string, current: unknown = null): HookContext {
   return {
     path,
     headers: new Headers({ host }),
     body: {},
-    context: { session: current },
+    context: { session: current, internalAdapter: noResetLock() },
   } as unknown as HookContext;
 }
+
+/** Il rifiuto dei percorsi che non creano sessioni: 403 con il suo messaggio, non un errore qualunque. */
+const NOT_A_SESSION_PATH = { statusCode: 403, message: 'Questo percorso non crea sessioni.' };
 
 /** Il campo `data` restituito dall'hook. */
 async function hookData(session: HookSession, ctx: HookContext): Promise<Record<string, unknown>> {
@@ -276,11 +285,11 @@ describe('hook session.create.before', () => {
     '/sign-up/email',
     '/update-user',
   ])(
-    "ACC-003: l'hook rifiuta la creazione di una sessione su %s (invites/accept arriva con ACC-T06, admin-enrollment/start con ADM-T01; /passkey/verify-registration non crea sessioni)",
+    "ACC-003: l'hook rifiuta la creazione di una sessione su %s con 403 «Questo percorso non crea sessioni.» (invites/accept arriva con ACC-T06, admin-enrollment/start con ADM-T01; /passkey/verify-registration non crea sessioni)",
     async (path) => {
       await expect(
         beforeSessionCreate(pendingSession(30 * DAY), endpointContext(path, 'app.localhost:3000')),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(NOT_A_SESSION_PATH);
     },
   );
 });
@@ -302,13 +311,16 @@ function previousSession(fields: Record<string, unknown>, userId = USER_ID) {
   return { session: { id: 'sessione-precedente', userId, token: 'token-precedente', ...fields }, user: { id: userId } };
 }
 
-/** Il contesto dell'endpoint con campi in più su ctx.context. */
+/**
+ * Il contesto dell'endpoint con campi in più su ctx.context; l'adattatore interno è per difetto quello senza la riga del
+ * blocco, e `extra` lo può sostituire.
+ */
 function endpointContextWith(path: string, current: unknown, extra: Record<string, unknown>): HookContext {
   return {
     path,
     headers: new Headers({ host: 'app.localhost:3000' }),
     body: {},
-    context: { session: current, ...extra },
+    context: { session: current, internalAdapter: noResetLock(), ...extra },
   } as unknown as HookContext;
 }
 
@@ -477,15 +489,15 @@ describe('hook session.create.before sulle rotazioni di ACC-T03', () => {
   });
 
   it.each(['/two-factor/enable', '/two-factor/disable', '/change-password'])(
-    'ACC-003: %s senza una sessione dello stesso utente nel contesto è rifiutato (nessun kind dal percorso)',
+    'ACC-003: %s senza una sessione dello stesso utente nel contesto è rifiutato con 403 «Questo percorso non crea sessioni.» (nessun kind dal percorso)',
     async (path) => {
       await expect(
         beforeSessionCreate(pendingSession(30 * DAY), endpointContextWith(path, null, {})),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(NOT_A_SESSION_PATH);
       const other = previousSession({ kind: 'passkey', authenticatedAt: new Date(), rememberMe: true }, 'altro');
       await expect(
         beforeSessionCreate(pendingSession(30 * DAY), endpointContextWith(path, other, {})),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(NOT_A_SESSION_PATH);
     },
   );
 });
@@ -507,4 +519,184 @@ describe('campi aggiuntivi della sessione', () => {
     );
     for (const [name, field] of Object.entries(fields)) expect(field.input, name).toBe(false);
   });
+});
+
+// ACC-T04b (03 ACC-014, r. 79, r. 80, r. 111 e r. 183; nota (8) del piano): mentre admin:reset-2fa blocca l'account, e
+// per i 2 minuti di quarantena dopo la reimpostazione, nessuna sessione dell'utente nasce, né di login né di rotazione.
+// L'hook session.create.before legge la riga account-reset-lock:<id dell'utente della sessione in creazione> con
+// ctx.context.internalAdapter.findVerificationValue, che restituisce anche le righe scadute: il blocco vale solo con
+// value uguale all'id ed expiresAt nel futuro, e allora l'hook rifiuta con l'APIError 409 ACCOUNT_RESET_IN_PROGRESS; una
+// riga scaduta o di un altro utente non cambia nulla. Il controllo fallisce chiuso: con una lettura non riuscita, o senza
+// l'adattatore interno, la sessione non nasce, con un errore diverso dal 409. Il prefisso si scrive qui per intero
+// (src/server/db/two-factor-reset.ts non si importa); le righe sono finte, con expiresAt rispetto all'ora vera, che è
+// quella del confronto dell'hook (00 §5: come una riga retrodatata).
+
+const LOCK_IDENTIFIER = 'account-reset-lock:utente-di-prova';
+const RESET_IN_PROGRESS = { statusCode: 409, body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } };
+
+interface LockRow {
+  id: string;
+  identifier: string;
+  value: string;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** La riga del blocco di USER_ID: valida per 2 minuti, salvo i campi dati. */
+function lockRow(fields: Partial<LockRow> = {}): LockRow {
+  const now = Date.now();
+  return {
+    id: 'riga-del-blocco',
+    identifier: LOCK_IDENTIFIER,
+    value: USER_ID,
+    expiresAt: new Date(now + 2 * MINUTE),
+    createdAt: new Date(now - 10 * SECOND),
+    updatedAt: new Date(now - 10 * SECOND),
+    ...fields,
+  };
+}
+
+/** findVerificationValue finto: la riga data per il suo identificatore, null per ogni altro. */
+const lookupOf = (row: LockRow | null) =>
+  vi.fn(async (identifier: string) => (row !== null && identifier === row.identifier ? row : null));
+
+/** Le sessioni nuove: i percorsi di LOGIN_KINDS (senza sessione nel contesto) e le rotazioni di ROTATION_PATHS. */
+interface Creation {
+  label: string;
+  path: string;
+  current: unknown;
+  kind: string;
+}
+
+const recent = () => new Date(Date.now() - MINUTE);
+
+const CREATIONS: Creation[] = [
+  { label: 'login con password su /sign-in/email', path: '/sign-in/email', current: null, kind: 'password' },
+  {
+    label: 'login con passkey su /passkey/verify-authentication',
+    path: '/passkey/verify-authentication',
+    current: null,
+    kind: 'passkey',
+  },
+  {
+    label: 'login con il TOTP su /two-factor/verify-totp',
+    path: '/two-factor/verify-totp',
+    current: null,
+    kind: 'password_totp',
+  },
+  {
+    label: 'login con un codice di recupero su /two-factor/verify-backup-code',
+    path: '/two-factor/verify-backup-code',
+    current: null,
+    kind: 'password_totp',
+  },
+  {
+    label: 'rotazione di /two-factor/verify-totp (attivazione da una sessione password)',
+    path: '/two-factor/verify-totp',
+    current: previousSession({ kind: 'password', authenticatedAt: recent(), rememberMe: false }),
+    kind: 'password_totp',
+  },
+  {
+    label: 'rotazione di /two-factor/enable',
+    path: '/two-factor/enable',
+    current: previousSession({ kind: 'passkey', authenticatedAt: recent(), rememberMe: true }),
+    kind: 'passkey',
+  },
+  {
+    label: 'rotazione di /two-factor/disable',
+    path: '/two-factor/disable',
+    current: previousSession({ kind: 'password_totp', authenticatedAt: recent(), rememberMe: false }),
+    kind: 'password_totp',
+  },
+  {
+    label: 'rotazione di /change-password',
+    path: '/change-password',
+    current: previousSession({ kind: 'passkey', authenticatedAt: recent(), rememberMe: true, passkeyId: 'pk-1' }),
+    kind: 'passkey',
+  },
+];
+
+/** Il contesto della creazione con l'adattatore interno dato. */
+const creationContext = ({ path, current }: Creation, internalAdapter: unknown) =>
+  endpointContextWith(path, current, { internalAdapter });
+
+/** Il contesto della creazione senza l'adattatore interno (nessuna chiave internalAdapter su ctx.context). */
+function creationContextWithoutAdapter({ path, current }: Creation): HookContext {
+  return {
+    path,
+    headers: new Headers({ host: 'app.localhost:3000' }),
+    body: {},
+    context: { session: current },
+  } as unknown as HookContext;
+}
+
+/** L'errore con cui l'hook rifiuta; il test fallisce se l'hook lascia nascere la sessione. */
+async function hookError(ctx: HookContext): Promise<unknown> {
+  const outcome = await beforeSessionCreate(pendingSession(30 * DAY), ctx).then(
+    (result) => ({ created: true as const, result }),
+    (error: unknown) => ({ created: false as const, error }),
+  );
+  expect(outcome, "l'hook non lascia nascere la sessione").toMatchObject({ created: false });
+  return outcome.created ? undefined : outcome.error;
+}
+
+describe('hook session.create.before durante il blocco di admin:reset-2fa', () => {
+  it.each(CREATIONS)(
+    'ACC-014: $label: con la riga account-reset-lock: valida dell’utente la sessione non nasce, con 409 ACCOUNT_RESET_IN_PROGRESS',
+    async (creation) => {
+      const lookup = lookupOf(lockRow());
+      const error = await hookError(creationContext(creation, { findVerificationValue: lookup }));
+      expect(error).toMatchObject(RESET_IN_PROGRESS);
+      expect(lookup).toHaveBeenCalledWith(LOCK_IDENTIFIER);
+    },
+  );
+
+  it.each(CREATIONS)(
+    'ACC-014: $label: senza la riga del blocco la sessione nasce, dopo la lettura con l’identificatore account-reset-lock:<id dell’utente>',
+    async (creation) => {
+      const lookup = lookupOf(null);
+      const data = await hookData(
+        pendingSession(30 * DAY),
+        creationContext(creation, { findVerificationValue: lookup }),
+      );
+      expect(data).toMatchObject({ userId: USER_ID, kind: creation.kind });
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(lookup).toHaveBeenCalledWith(LOCK_IDENTIFIER);
+    },
+  );
+
+  it.each(CREATIONS)(
+    'ACC-014: $label: una riga account-reset-lock: scaduta, o con il value di un altro utente, non ferma la sessione, che nasce come prima',
+    async (creation) => {
+      for (const row of [
+        lockRow({ expiresAt: new Date(Date.now() - SECOND) }),
+        lockRow({ value: 'un-altro-utente' }),
+      ]) {
+        const ctx = creationContext(creation, { findVerificationValue: lookupOf(row) });
+        const data = await hookData(pendingSession(30 * DAY), ctx);
+        expect(data, `riga con value ${row.value} e scadenza ${row.expiresAt.toISOString()}`).toMatchObject({
+          userId: USER_ID,
+          kind: creation.kind,
+        });
+      }
+    },
+  );
+
+  it.each(CREATIONS)(
+    'ACC-014: $label: se la lettura del blocco non riesce, o manca l’adattatore interno, la sessione non nasce e l’errore non è il 409 (il controllo fallisce chiuso)',
+    async (creation) => {
+      const failing = vi.fn(async () => {
+        throw new Error('verification non raggiungibile');
+      });
+      const failed = await hookError(creationContext(creation, { findVerificationValue: failing }));
+      expect(failed).not.toMatchObject({ statusCode: 409 });
+      expect(failed).not.toMatchObject({ body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } });
+      expect(failing).toHaveBeenCalledWith(LOCK_IDENTIFIER);
+
+      const missing = await hookError(creationContextWithoutAdapter(creation));
+      expect(missing).not.toMatchObject({ statusCode: 409 });
+      expect(missing).not.toMatchObject({ body: { code: 'ACCOUNT_RESET_IN_PROGRESS' } });
+    },
+  );
 });

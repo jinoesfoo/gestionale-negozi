@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkFactorChange, type FactorRuleInput } from '@/server/auth/factor-rules';
+import { checkFactorChange, checkRecoveryPhoneChange, type FactorRuleInput } from '@/server/auth/factor-rules';
 
 // Regole di ACC-008 sull'aggiunta e sulla rimozione dei secondi fattori (03 ACC-008 e §Plugin `sessionPolicy`, hook
 // prima di ogni endpoint; ACC-T03, nota (8) del piano: funzione pura in src/server/auth/factor-rules.ts, con `now`
@@ -380,5 +380,134 @@ describe('checkFactorChange', () => {
     const copy = structuredClone({ value, factors });
     checkFactorChange({ change: 'add-passkey', session: value, factors, isPlatformAdmin: false, now: NOW });
     expect({ value, factors }).toEqual(copy);
+  });
+});
+
+// ACC-T04b (03 ACC-006, r. 34 e r. 122; nota (5) del piano): chi può cambiare il numero di telefono di recupero. Il
+// numero decide la verifica d'identità prima di un admin:reset-2fa, che toglie tutti i fattori (ACC-014), quindi non è
+// più facile da cambiare di un fattore: serve una sessione passkey o password_totp con un accesso di meno di 5 minuti
+// (isRecentAuth: esattamente 5 minuti non sono più recenti), e per gli amministratori della piattaforma solo passkey,
+// come per la rimozione dei loro fattori (r. 48). Una sessione password non lo cambia mai, nemmeno se viene da
+// invites/accept o è confermata dal link del primo fattore (quelle autorizzano solo l'aggiunta del primo fattore); la
+// sessione enrollment e un kind sconosciuto nemmeno. Il confronto con la data di nomina che ADM-T01 aggiunge alle
+// aggiunte di fattori qui non si applica. checkRecoveryPhoneChange è una funzione pura, con `now` passato dal test
+// (lontano dall'ora vera: un calcolo con l'ora vera non passa); il rifiuto è RECENT_STRONG_AUTH_REQUIRED, il 403 di
+// POST /api/account/recovery-phone.
+
+interface PhoneCase {
+  label: string;
+  session: Session;
+  admin?: boolean;
+  expected: 'ok' | 'RECENT_STRONG_AUTH_REQUIRED';
+}
+
+const PHONE_CASES: PhoneCase[] = [
+  // --- Sessioni forti e recenti ---
+  { label: 'sessione passkey di 10 secondi', session: session('passkey', 10 * SECOND), expected: 'ok' },
+  { label: 'sessione passkey di 4 minuti e 59 secondi', session: session('passkey', FRESH), expected: 'ok' },
+  { label: 'sessione password_totp di 10 secondi', session: session('password_totp', 10 * SECOND), expected: 'ok' },
+  {
+    label: 'sessione password_totp di 4 minuti e 59 secondi',
+    session: session('password_totp', FRESH),
+    expected: 'ok',
+  },
+  // --- Sessioni forti ma non più recenti ---
+  {
+    label: 'sessione passkey di esattamente 5 minuti',
+    session: session('passkey', 5 * MINUTE),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione passkey di 5 minuti e 1 secondo',
+    session: session('passkey', STALE),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione password_totp di 5 minuti e 1 secondo',
+    session: session('password_totp', STALE),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione password_totp di 2 ore',
+    session: session('password_totp', 2 * HOUR),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Sessioni che non cambiano mai il numero ---
+  {
+    label: 'sessione password di 10 secondi',
+    session: session('password', 10 * SECOND),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione password da invites/accept di 10 secondi',
+    session: session('password', 10 * SECOND, { fromInvite: true }),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione password confermata dal link del primo fattore (factorEnrollUntil fra 5 minuti)',
+    session: session('password', 10 * SECOND, { factorEnrollUntil: ahead(5 * MINUTE) }),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione enrollment di 10 secondi',
+    session: session('enrollment', 10 * SECOND),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'kind sconosciuto e recente',
+    session: session('magic', 10 * SECOND),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Amministratori della piattaforma: solo passkey ---
+  {
+    label: 'amministratore, sessione passkey di 10 secondi',
+    session: session('passkey', 10 * SECOND),
+    admin: true,
+    expected: 'ok',
+  },
+  {
+    label: 'amministratore, sessione passkey di 4 minuti e 59 secondi',
+    session: session('passkey', FRESH),
+    admin: true,
+    expected: 'ok',
+  },
+  {
+    label: 'amministratore, sessione passkey di 5 minuti e 1 secondo',
+    session: session('passkey', STALE),
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, sessione password_totp di 10 secondi',
+    session: session('password_totp', 10 * SECOND),
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, sessione password di 10 secondi',
+    session: session('password', 10 * SECOND),
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, sessione enrollment di 10 secondi',
+    session: session('enrollment', 10 * SECOND),
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+];
+
+describe('checkRecoveryPhoneChange', () => {
+  it.each(PHONE_CASES)('ACC-006: numero di recupero, $label → $expected', ({ session: value, admin, expected }) => {
+    const decision = checkRecoveryPhoneChange({ session: value, isPlatformAdmin: admin ?? false, now: NOW });
+    expect(decision).toEqual(expected === 'ok' ? { allowed: true } : { allowed: false, code: expected });
+  });
+
+  it('ACC-006: la funzione è pura: non cambia la sessione ricevuta e con lo stesso now dà la stessa decisione', () => {
+    const value = session('passkey', FRESH);
+    const copy = structuredClone(value);
+    const first = checkRecoveryPhoneChange({ session: value, isPlatformAdmin: false, now: NOW });
+    expect(checkRecoveryPhoneChange({ session: value, isPlatformAdmin: false, now: NOW })).toEqual(first);
+    expect(value).toEqual(copy);
   });
 });

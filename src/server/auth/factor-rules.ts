@@ -10,6 +10,12 @@
 // - Altrimenti serve una sessione passkey o password_totp con un accesso di meno di 5 minuti.
 // - La rimozione dell'ultimo fattore è sempre LAST_FACTOR; la rigenerazione dei codici di recupero segue la regola
 //   della rimozione senza LAST_FACTOR.
+// Il numero di telefono di recupero (03 ACC-006, r. 34 e r. 122; ACC-T04b, nota (5) del piano) decide la verifica
+// d'identità prima di un admin:reset-2fa, che toglie tutti i fattori: non è più facile da cambiare di un fattore.
+// checkRecoveryPhoneChange vuole una sessione passkey o password_totp con un accesso di meno di 5 minuti e, per gli
+// amministratori della piattaforma, solo passkey (la regola della rimozione dei loro fattori, r. 48); una sessione
+// password (anche da invites/accept o confermata dal link), enrollment o di tipo sconosciuto mai. Il confronto con la
+// data di nomina che ADM-T01 aggiunge alle aggiunte di fattori qui non si applica.
 import { platform } from '@/config/platform';
 
 export type FactorChange = 'add-passkey' | 'add-totp' | 'remove-passkey' | 'remove-totp' | 'regenerate-backup-codes';
@@ -77,4 +83,27 @@ export function checkFactorChange({
   if (change === 'remove-passkey' && factors.passkeys <= 1 && !factors.totpEnabled) return deny('LAST_FACTOR');
   if (change === 'remove-totp' && factors.passkeys === 0) return deny('LAST_FACTOR');
   return ALLOWED;
+}
+
+/** La sessione che cambia il numero di recupero: contano solo il metodo e l'ora dell'accesso. */
+export type RecoveryPhoneSession = Pick<FactorSession, 'kind' | 'authenticatedAt'>;
+
+export interface RecoveryPhoneRuleInput {
+  session: RecoveryPhoneSession;
+  isPlatformAdmin: boolean;
+  now: Date;
+}
+
+export type RecoveryPhoneRuleDecision = { allowed: true } | { allowed: false; code: 'RECENT_STRONG_AUTH_REQUIRED' };
+
+/** La decisione sul cambio del numero di telefono di recupero (03 r. 122): il rifiuto è il 403 della route. */
+export function checkRecoveryPhoneChange({
+  session,
+  isPlatformAdmin,
+  now,
+}: RecoveryPhoneRuleInput): RecoveryPhoneRuleDecision {
+  const strong = session.kind === 'passkey' || (!isPlatformAdmin && session.kind === 'password_totp');
+  return strong && isRecentAuth(session.authenticatedAt, now)
+    ? { allowed: true }
+    : { allowed: false, code: 'RECENT_STRONG_AUTH_REQUIRED' };
 }

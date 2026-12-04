@@ -12,6 +12,9 @@
 // registrato va rifiutato; 03, nota (2) del piano di ACC-T03) e l'indice unico su twoFactor.userId (/two-factor/enable
 // cerca la riga e la crea se manca, senza transazione: due richieste simultanee ne creerebbero due; 03, nota (u) della
 // sesta revisione di ACC-T03), ciascuno al posto dell'indice semplice generato.
+// ACC-T04b: user.recoveryPhone, il numero di telefono di recupero (03 r. 105; campo aggiuntivo di src/server/auth/options.ts
+// con input: false e returned: false), scritto a mano qui invece di rilanciare `auth generate`, che toglierebbe le
+// correzioni elencate sopra (nota (2) del piano di ACC-T04b).
 import { relations } from 'drizzle-orm';
 import { pgTable, text, bigint, timestamp, boolean, integer, index, uniqueIndex } from 'drizzle-orm/pg-core';
 
@@ -27,6 +30,7 @@ export const user = pgTable('user', {
     .$onUpdate(() => /* @__PURE__ */ new Date())
     .notNull(),
   twoFactorEnabled: boolean('twoFactorEnabled').default(false),
+  recoveryPhone: text('recoveryPhone'),
 });
 
 export const session = pgTable(

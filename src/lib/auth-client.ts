@@ -52,6 +52,9 @@ const MESSAGES: Readonly<Record<string, string>> = {
   // (WebAuthn assente, registrazione non completata); mai una risposta del server.
   UNKNOWN_ERROR:
     "Questo browser non è riuscito a registrare la passkey: aggiornalo o prova con un altro browser, oppure usa un'app di autenticazione.",
+  // La chiusura di una sessione per id non riuscita (03 r. 123; nota (6) del piano di ACC-T04b): Better Auth ha
+  // risposto { status: false } e POST /api/account/sessions/revoke risponde 500 SESSION_NOT_REVOKED.
+  SESSION_NOT_REVOKED: 'La sessione non è stata chiusa: riprova.',
 };
 
 /** Il messaggio di un guasto del servizio: stato da 500 in su, 502–504 del proxy o chiamata che non arriva al server. */
@@ -59,13 +62,19 @@ const SERVICE_DOWN = 'Il servizio non risponde: controlla la connessione e ripro
 const TOO_MANY_ATTEMPTS = 'Troppi tentativi: riprova fra qualche minuto.';
 
 /** I codici che con uno stato da 500 in su mostrano il loro testo invece del messaggio del servizio. */
-const SERVER_ERROR_CODES: ReadonlySet<string> = new Set(['FAILED_TO_GET_SESSION', 'UNKNOWN_ERROR']);
+const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
+  'FAILED_TO_GET_SESSION',
+  'UNKNOWN_ERROR',
+  'SESSION_NOT_REVOKED',
+]);
 
 /**
- * I codici degli errori del progetto (session-policy.ts, factor-enroll.ts, pwned-check.ts, two-factor-failures.ts): il
- * loro messaggio è già in italiano e dice cosa fare, quindi si mostra così com'è. I 429 del contatore per utente del
- * secondo fattore (ACC-004; riga di ACC-T04, nota (6) del piano e nota (c) della fase test) dicono quanto aspettare:
- * «Troppi tentativi…» resta per i 429 senza un codice noto, come quelli del limitatore di Better Auth.
+ * I codici degli errori del progetto (session-policy.ts, factor-enroll.ts, pwned-check.ts, two-factor-failures.ts e,
+ * da ACC-T04b, gli endpoint dell'account di account.ts e il blocco di admin:reset-2fa di reset-lock.ts): il loro
+ * messaggio è già in italiano e dice cosa fare, quindi si mostra così com'è. I 429 del contatore per utente del secondo
+ * fattore (ACC-004; riga di ACC-T04, nota (6) del piano e nota (c) della fase test) e quello del cambio del numero di
+ * recupero (RECOVERY_PHONE_TOO_SOON, 03 r. 122) dicono quanto aspettare: «Troppi tentativi…» resta per i 429 senza un
+ * codice noto, come quelli del limitatore di Better Auth.
  */
 const PROJECT_CODES = new Set([
   'FOREIGN_HOST_SESSION',
@@ -84,6 +93,13 @@ const PROJECT_CODES = new Set([
   'PASSWORD_COMPROMISED',
   'TWO_FACTOR_SLOW_DOWN',
   'TWO_FACTOR_LOCKED',
+  // Endpoint dell'account (03 r. 121-123) e blocco di admin:reset-2fa (r. 183; nota (6) del piano di ACC-T04b).
+  'INVALID_BODY',
+  'INVALID_PHONE',
+  'CURRENT_SESSION',
+  'SESSION_NOT_FOUND',
+  'RECOVERY_PHONE_TOO_SOON',
+  'ACCOUNT_RESET_IN_PROGRESS',
 ]);
 
 /** Il testo di un codice noto: un codice di Better Auth, dei plugin o del browser, o un codice del progetto. */
@@ -98,8 +114,9 @@ function knownCodeMessage(code: string | undefined, message: string | undefined)
 /**
  * Il messaggio da mostrare per un errore del client, in italiano (03, riga di ACC-T03, nota (m) della quinta revisione,
  * che aggiorna la (d)), in quest'ordine: con uno stato da 500 in su il messaggio del servizio, anche se il codice è
- * noto, tranne FAILED_TO_GET_SESSION e UNKNOWN_ERROR; poi il testo di un codice noto; poi, con 429, i troppi tentativi;
- * altrimenti il testo di riserva della pagina. Il client di Better Auth mette lo stato in ogni errore.
+ * noto, tranne FAILED_TO_GET_SESSION, UNKNOWN_ERROR e SESSION_NOT_REVOKED; poi il testo di un codice noto; poi, con
+ * 429, i troppi tentativi; altrimenti il testo di riserva della pagina. Il client di Better Auth mette lo stato in ogni
+ * errore; le pagine passano { code, message, status } anche per le risposte di /api/account/*.
  */
 export function errorMessage(
   error: { message?: string; code?: string; status?: number } | null | undefined,
