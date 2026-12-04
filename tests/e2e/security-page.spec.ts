@@ -39,7 +39,10 @@ import { addVirtualAuthenticator } from './support/webauthn';
 //   /attiva-accesso. La seconda passkey la scrive il proprietario: l'autenticatore virtuale non ne registra una seconda
 //   per lo stesso utente (excludeCredentials). L'app di autenticazione si attiva nella sezione con i passi di
 //   /attiva-accesso (password dell'account, «Mostra la chiave», codice, codici di recupero fino a «Li ho salvati»; poi
-//   la pagina resta su /sicurezza e ricarica il suo stato) e si rimuove con la password dell'account.
+//   la pagina resta su /sicurezza e ricarica il suo stato) e si rimuove con la password dell'account. Come su
+//   /attiva-accesso, un codice sbagliato (401 INVALID_CODE) lascia aperto il passo del codice con la stessa chiave e il
+//   messaggio del codice non valido, e il codice giusto attiva il TOTP senza una seconda /two-factor/enable (rilievo
+//   della revisione di ACC-T04b).
 // - Sessioni attive: senza sessione la pagina rimanda ad /accedi?next=/sicurezza e il login torna lì, anche per un
 //   titolare (ACC-003 gli limita il gestionale, non /sicurezza: r. 18). Prima la sessione corrente, con «questa
 //   sessione» ed «Esci», poi le altre per ultima attività; ciascuna con il dispositivo, il luogo («app» o «pannello di
@@ -382,6 +385,19 @@ async function signInElsewhere(request: APIRequest, user: TestUser, other: Other
   );
   expect(result.rows, `la sessione di ${other.device}`).toHaveLength(1);
   return result.rows[0]!.id;
+}
+
+/**
+ * Un codice di 6 cifre sicuramente sbagliato: diverso dai codici del segreto nelle finestre di 30 secondi vicine ad
+ * adesso, comprese quelle che Better Auth accetta per lo scarto dell'orologio.
+ */
+function wrongTotpCode(secret: string): string {
+  const now = Date.now();
+  const valid = new Set([-2, -1, 0, 1, 2].map((step) => totpCode(secret, now + step * 30_000)));
+  for (let n = 0; ; n += 1) {
+    const code = String(n).padStart(6, '0');
+    if (!valid.has(code)) return code;
+  }
 }
 
 /** La prossima risposta a una POST con il percorso dato. */
@@ -794,7 +810,7 @@ test.describe('numero di recupero', () => {
 });
 
 test.describe('app di autenticazione', () => {
-  test('ACC-006 ACC-008: dalla sessione passkey recente «Attiva l’app di autenticazione» chiede nella sezione la password dell’account, mostra la chiave e, con il codice dell’app, i codici di recupero fino a «Li ho salvati»; poi la pagina resta su /sicurezza ed elenca «App di autenticazione» con «Rimuovi», e la passkey non è più l’ultimo fattore; «Rimuovi», con la password dell’account e «Rimuovi l’app di autenticazione», chiama /two-factor/disable, spegne il TOTP e scrive two_factor_disabled', async ({
+  test('ACC-006 ACC-008: dalla sessione passkey recente «Attiva l’app di autenticazione» chiede nella sezione la password dell’account e mostra la chiave; un codice sbagliato (401 INVALID_CODE) lascia aperto il passo del codice con la stessa chiave e il messaggio del codice non valido, e con il codice giusto, senza una seconda /two-factor/enable, arrivano i codici di recupero fino a «Li ho salvati»; poi la pagina resta su /sicurezza ed elenca «App di autenticazione» con «Rimuovi», e la passkey non è più l’ultimo fattore; «Rimuovi», con la password dell’account e «Rimuovi l’app di autenticazione», chiama /two-factor/disable, spegne il TOTP e scrive two_factor_disabled', async ({
     page,
   }) => {
     await addVirtualAuthenticator(page);
@@ -815,6 +831,12 @@ test.describe('app di autenticazione', () => {
     // codice dell'app e i codici di recupero, che restano finché non si preme «Li ho salvati».
     const addTotp = button(methods, ADD_TOTP);
     await expect(addTotp, 'attivazione permessa alla sessione passkey recente').toBeEnabled();
+    const enableCalls: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/auth/two-factor/enable') {
+        enableCalls.push(request.url());
+      }
+    });
     await addTotp.click();
     await methods.getByLabel('Password').fill(user.password);
     const enabled = nextPost(page, '/api/auth/two-factor/enable');
@@ -822,6 +844,21 @@ test.describe('app di autenticazione', () => {
     expect((await enabled).status(), '/two-factor/enable').toBe(200);
     const secret = (await methods.getByLabel('Chiave segreta').innerText()).replace(/\s/g, '');
     expect(secret, 'la chiave, in base32').toMatch(/^[A-Z2-7]+$/);
+
+    // Un codice sbagliato: 401 INVALID_CODE, che dipende da ciò che l'utente ha scritto e non dallo stato della pagina.
+    // Il passo del codice resta aperto con la stessa chiave, già aggiunta all'app di autenticazione, e il messaggio del
+    // codice non valido; ricominciare da «Attiva l'app di autenticazione» darebbe una chiave nuova.
+    await methods.getByLabel('Codice').fill(wrongTotpCode(secret));
+    const refused = nextPost(page, '/api/auth/two-factor/verify-totp');
+    await button(methods, 'Verifica').click();
+    const refusedResponse = await refused;
+    expect(refusedResponse.status(), 'codice sbagliato: 401').toBe(401);
+    expect(await refusedResponse.json(), 'codice sbagliato: INVALID_CODE').toMatchObject({ code: 'INVALID_CODE' });
+    await expect(methods.getByText(/codice non valido/i).first(), 'il messaggio del codice non valido').toBeVisible();
+    await expect(methods.getByLabel('Codice'), 'il passo del codice resta aperto').toBeVisible();
+    await expect(methods.getByLabel('Chiave segreta'), 'la stessa chiave').toHaveText(
+      new RegExp(`^\\s*${secret.split('').join('\\s*')}\\s*$`),
+    );
     await methods.getByLabel('Codice').fill(totpCode(secret));
     const verified = nextPost(page, '/api/auth/two-factor/verify-totp');
     await button(methods, 'Verifica').click();
@@ -833,6 +870,10 @@ test.describe('app di autenticazione', () => {
     await expect(codes, 'i codici spariscono dopo «Li ho salvati»').toHaveCount(0);
     await expect(removeTotp, 'la voce «App di autenticazione», con «Rimuovi»').toBeEnabled();
     expect(new URL(page.url()).pathname, 'la pagina resta su /sicurezza').toBe('/sicurezza');
+    expect(
+      enableCalls,
+      'una sola /two-factor/enable: la chiave resta quella mostrata prima del codice sbagliato',
+    ).toHaveLength(1);
     await expect(button(own, 'Rimuovi'), 'con il TOTP la passkey non è più l’ultimo fattore').toBeEnabled();
 
     // Rimozione, con la password dell'account.

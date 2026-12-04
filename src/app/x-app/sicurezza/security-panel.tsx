@@ -55,6 +55,19 @@ const RECENT = `di meno di ${platform.factors.recentAuthMinutes} minuti`;
 /** Gli stati di un rifiuto che dice che lo stato mostrato dalla pagina non vale più. */
 const STALE_STATUSES: ReadonlySet<number> = new Set([401, 403, 404, 409]);
 
+/**
+ * I codici di un rifiuto che dipende da ciò che l'utente ha scritto, non dallo stato della pagina, anche se arrivano con
+ * uno di quegli stati: un codice TOTP sbagliato è un 401 INVALID_CODE di /two-factor/verify-totp, e il passo del codice
+ * resta aperto con la stessa chiave, come su /attiva-accesso (rilievo della revisione di ACC-T04b).
+ */
+const INPUT_CODES: ReadonlySet<string> = new Set(['INVALID_CODE']);
+
+/** true se il rifiuto dice che lo stato mostrato dalla pagina non vale più. */
+function isStaleFailure(failure: FlowFailure): boolean {
+  if (failure?.status === undefined || !STALE_STATUSES.has(failure.status)) return false;
+  return !INPUT_CODES.has(failure.code ?? '');
+}
+
 /** Il codice della spiegazione di un pulsante disattivato. */
 type DenialCode = Extract<ButtonState, { allowed: false }>['code'];
 
@@ -119,7 +132,7 @@ function useSectionActions(onStale?: () => void) {
 
   function fail(failure: FlowFailure, fallback: string, message: string = errorMessage(failure, fallback)) {
     setError(message);
-    if (failure?.status !== undefined && STALE_STATUSES.has(failure.status)) {
+    if (isStaleFailure(failure)) {
       onStale?.();
       router.refresh();
     }
