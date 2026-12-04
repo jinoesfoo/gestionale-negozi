@@ -2482,7 +2482,48 @@ Copia fuori linea di `app.env`, `worker.env` e `migrate.env`, nelle note `app.en
 
 ### BIL-T01
 
-_Da scrivere in BIL-T01:_ `STRIPE_PORTAL_CONFIGURATION_ID`.
+`STRIPE_PORTAL_CONFIGURATION_ID` in `app.env`: l'id della configurazione del portale clienti, la riga `STRIPE_PORTAL_CONFIGURATION_ID=bpc_…` che stampa `stripe:seed` («Dashboard Stripe», BIL-T01, punto 3). Non è un segreto. Ogni ambiente ha il suo: il server di test, la produzione con le chiavi di test e, dopo `stripe:seed --live`, la produzione con le chiavi reali (09). Le sigle R1, R2, … sono le righe di `docs/verifiche/bil-t01.md`; gli esiti vanno in `docs/verifiche/bil-t01-esito.md`.
+
+**La riga (R2 sul server di test, R6 in produzione, utente).** Come `deploy`: `ssh -t test-admin sudo -iu deploy` (in produzione `prod-admin`), poi, un comando alla volta, con al posto di `bpc_…` l'id che Claude ti scrive, quello della riga stampata da `stripe:seed` su quel server (R1 o R5):
+
+```bash
+hostname                      # srv2155002 per il test, srv1874119 per la produzione
+whoami                        # deploy
+umask 077
+grep -v '^STRIPE_PORTAL_CONFIGURATION_ID=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
+printf 'STRIPE_PORTAL_CONFIGURATION_ID=%s\n' 'bpc_…' >> /srv/app/env/app.env.nuovo
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20: una riga per nome dell'esempio
+mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
+```
+
+`grep -v` copia tutte le righe tranne la facoltativa vuota (`STRIPE_PORTAL_CONFIGURATION_ID="" # facoltativa`), senza mostrarle; il `printf` aggiunge in fondo quella con l'id. Il valore non è un segreto: niente `read -s` e niente cronologia da spegnere. Se il conteggio non è 20 non fare il `mv`: ricomincia dal `grep -v`, che riscrive la copia da capo.
+
+**Il controllo della forma.** Subito dopo, nella stessa shell:
+
+```bash
+stat -c '%U %a' /srv/app/env/app.env | grep -vx 'deploy 600'
+grep -c '^STRIPE_PORTAL_CONFIGURATION_ID=' /srv/app/env/app.env | grep -vx 1
+grep '^STRIPE_PORTAL_CONFIGURATION_ID=' /srv/app/env/app.env | grep -vxE 'STRIPE_PORTAL_CONFIGURATION_ID=bpc_[A-Za-z0-9]+'
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env | grep -vx 20
+echo 'fine del controllo'
+exit
+```
+
+Atteso: nessuna riga prima di `fine del controllo`. Le altre righe di `app.env` non compaiono mai. Detta a Claude quello che compare prima di `fine del controllo`, oppure «nessuna riga»:
+
+| Riga prima di `fine del controllo` | Che cosa vuol dire, e che cosa fai |
+|---|---|
+| proprietario e permessi diversi da `deploy 600` | la copia è nata senza `umask 077`: rifai i comandi della riga dall'inizio |
+| un numero diverso da `1` | la riga manca (`0`) o è ripetuta: rifai i comandi della riga |
+| la riga `STRIPE_PORTAL_CONFIGURATION_ID=…` | l'id non ha la forma `bpc_` seguito da lettere e cifre (apici, spazi, un pezzo mancante): rifai i comandi della riga, con l'id ricopiato dal messaggio di Claude |
+| un numero diverso da `20` | il file ha perso o guadagnato righe: fermati e dillo a Claude |
+
+`check-env-app.sh` accetta la facoltativa compilata («Una riga riscritta» non serve). Il valore lo legge solo il portale clienti, che arriva con BIL-T06: `app` lo riceve quando il suo container viene ricreato, cioè al primo rilascio con un'immagine nuova, e non serve riavviarla adesso.
+
+Id delle configurazioni del portale (non sono segreti), uno per sandbox:
+- `sviluppo-yoo` (in `.env.app` di yoo): `bpc_1Uih9hAr21duWj6262dO9Okf`, 03/12/2026;
+- server di test, sandbox `server-test`: da scrivere dopo R1;
+- produzione, sandbox `server-prod`: da scrivere dopo R5.
 
 ### BIL-T02
 
@@ -3294,7 +3335,81 @@ Nessuna prova automatica di questa procedura: la esercita il collaudo (09, C25).
 
 ### BIL-T01
 
-_Da scrivere in BIL-T01:_ impostazioni del Dashboard delle sandbox dei server (05 §Impostazioni da fare nel Dashboard Stripe), compresa la procedura «fattura di recupero a mano» (negozio in `payment_failed` dopo un fallimento SEPA, 05; collaudo C21).
+Le impostazioni del Dashboard di 05 §Impostazioni da fare nel Dashboard Stripe, comprese le scelte dell'utente del 03/12/2026 scritte lì, e lo `stripe:seed` sui server. Le sandbox del progetto sono quattro, `sviluppo-yoo`, `sviluppo-joo`, `server-test` e `server-prod`, più la modalità reale al passaggio alle chiavi reali (09). Ogni sandbox ha impostazioni sue: Stripe non le copia da una sandbox all'altra, quindi la lista del punto 2 si fa in ciascuna. Nel Dashboard agisce l'utente; Claude annota l'esito, con una schermata per voce (`docs/verifiche/bil-t01-esito.md` per `sviluppo-yoo` e i due server). I nomi delle voci sono quelli del Dashboard in inglese, letti dalle schermate di `sviluppo-yoo` del 03/12/2026: se Stripe li cambia, valgono quelli che mostra, e si correggono qui.
+
+#### 1. Una sandbox nuova (utente)
+
+Per `sviluppo-joo`, prima di BIL-T02 (`docs/due-postazioni.md`, «Stripe»); le altre tre esistono già.
+1. Nel menu in alto a sinistra, quello con il nome della sandbox: «Switch sandbox» › «Create sandbox».
+2. «Name»: il nome della sandbox. «Copy live account to sandbox» **spento**: le quattro sandbox partono vuote, tutte uguali. «Show options» › «API version»: `2026-11-18.endive`, la versione fissata nel client (`src/server/billing/stripe-client.ts`). Una schermata della finestra prima di «Create sandbox».
+3. Dentro la sandbox nuova, Settings › Business › «Account details»: l'id `acct_…` in alto a destra deve essere diverso da quelli delle altre sandbox (`sviluppo-yoo` `acct_1UigztAr21duWj62`; `server-test` e `server-prod` nella sottosezione FON-T07b di «File di ambiente dei server»).
+4. La chiave `sk_test_` («API keys» nella pagina iniziale, pulsante di copia di «Secret key») va in `STRIPE_SECRET_KEY` di `.env.test` e di `.env.migrate` di quel computer, e nel gestore di password. Poi la lista del punto 2.
+
+La scheda Settings › Business › «Business details» («Add business information») non si compila nelle sandbox: è l'attivazione dei pagamenti reali, con i dati dell'azienda.
+
+#### 2. Le impostazioni, in ogni sandbox (utente)
+
+In alto a sinistra deve esserci il nome della sandbox giusta. Le pagine con più sezioni hanno un pulsante «Save» per sezione: si preme prima di passare alla sezione successiva. «predefinito» vuol dire che una sandbox vuota ha già quel valore: si controlla, senza cambiarlo.
+
+| # | Dove | Valore |
+|---|---|---|
+| 1 | Settings › Developers › scheda «Preferences» | «Default API version»: `2026-11-18.endive`; se è un'altra, «Change» |
+| 2 | Settings › Payments › scheda «Payment methods» | accesi solo «Cards» e «SEPA Direct Debit». Una sandbox vuota ne accende sedici (fra cui Amazon Pay, Apple Pay, Klarna, Link e Pix) e lascia spento SEPA: «Enable» nella riga di SEPA Direct Debit; poi il riquadro «Enabled» in alto, e per ogni altro metodo «⋯» oppure il suo pannello › «Disable» (la domanda «Why did you disable…» si chiude senza rispondere). Alla fine il riquadro «Enabled» dice 2 |
+| 3 | Settings › Billing › «Subscriptions and emails», sezione «Email notifications and customer management» | «Customer emails»: acceso solo «Send emails about expiring cards»; spenti «Send a reminder email 7 days before a trial ends», «Send emails about upcoming renewals», «Send emails when card payments fail» e «Send emails when bank debit payments fail». «Payment method updates»: «Link to a Stripe-hosted page» (predefinito). «Subscription management»: «Include a link for customers to manage their subscriptions» spento (predefinito). «Save» |
+| 4 | stessa pagina, sezione «Manage payments that require confirmation» | «Enable 3D Secure» spento (predefinito). «Send a Stripe-hosted link for customers to confirm their payments when required» acceso, con i promemoria che Stripe propone all'accensione («Send reminders if payment confirmation isn't completed…», 3, 5 e 7 giorni). «Subscription status»: «15 days» e «mark the subscription as unpaid» (il predefinito è «cancel the subscription»). «Invoice status»: «15 days» e «leave the invoice as-is» (predefinito). «Save» |
+| 5 | stessa pagina, sezione «Manage failed payments» | «Subscription is active when»: «its most recent invoice is settled» (predefinito). «When the first payment attempt for a renewal fails»: «leave the subscription past-due» (predefinito). «If all retries for a payment fail»: «mark the subscription as unpaid» (il predefinito è «cancel the subscription»). «Invoice status», «If all retries for a payment fail»: «leave the invoice past-due» (predefinito). «Save» |
+| 6 | stessa sezione, «Card payments» › «Manage» | pannello «Manage subscription retries»: «Cards» acceso, «Smart Retries», «Retry up to 8 times within 2 weeks» (predefinito) |
+| 7 | stessa sezione, «Local payment methods» › «Manage» | «SEPA Direct Debit», «Automatic retry», acceso (predefinito) |
+| 8 | Settings › Business › scheda «Customer emails» | «Default language»: «Italiano». «Payments»: «Successful payments» acceso, «Refunds» spento. «Send SEPA debit initiation emails» resta acceso e bloccato da Stripe (gli avvisi di addebito SEPA sono obbligatori) |
+| 9 | Settings › Billing › «Invoices», scheda «General» | «Invoice PDFs»: «Include PDF links and attachments on invoice emails and payment page» spento (la ricevuta senza il PDF della fattura Stripe, che si confonderebbe con la fattura elettronica). «Save». Nella stessa pagina, «Default payment methods» › «Active on invoices and subscriptions» mostra solo «Cards» e «SEPA Direct Debit»: è il controllo della riga 2 |
+
+Si lasciano come li propone una sandbox vuota, perché la specifica non ne fissa il valore (05, scelte del 03/12/2026): in «Subscriptions and emails», «Manage free trial messaging» (spento), «Prevent failed payments» › «Upcoming renewal events» (7 giorni), «Manage disputed payments» › «If a dispute is opened»: «leave the subscription past-due» (da riguardare con BIL-T05, che tratta le contestazioni), «Manage subscription credit prorations», «Manage invoices sent to customers» (le fatture da pagare a mano, compresa quella di recupero), «Default billing mode»; in «Invoices», tutto tranne la riga 9. Prevenzione e appelli delle contestazioni (Settings › Payments › scheda «Disputes») li fissa BIL-T02, d'accordo con joo.
+
+Fatto in `sviluppo-yoo` il 03/12/2026 (`docs/verifiche/bil-t01-esito.md`, A2 e A4). `server-test`: R3. `server-prod`: R7. `sviluppo-joo`: alla sua creazione, prima di BIL-T02; l'esito lo annota il compito di joo.
+
+Nelle sandbox Stripe non scrive ai clienti: le scelte sulle email si vedono solo con le chiavi reali. «Support email» (in fondo a Settings › Business › «Customer emails») è l'indirizzo a cui arrivano le risposte dei clienti alle email di Stripe: oggi quello dell'account; al passaggio alle chiavi reali va messo l'indirizzo di assistenza della piattaforma (09).
+
+La procedura «fattura di recupero a mano» (05 §Impostazioni; collaudo C21) qui non si scrive: la sua premessa, la fattura annullata dopo un addebito SEPA fallito, non trova conferma nella documentazione di Stripe di oggi, e va provata prima in una sandbox (`docs/verifiche-anticipate/bil-t01.md`, punto 5). Si scrive con il compito che fa la prova, da decidere con l'utente.
+
+#### 3. `stripe:seed` sui server (R1, R5, Claude)
+
+Con `main` rilasciato sul server (in `/api/health` lo SHA dell'unione di BIL-T01), Claude lancia due volte:
+
+```bash
+ssh test /srv/app/dc run --rm migrate node dist/cli.js stripe:seed
+```
+
+In produzione `ssh prod`, con il rilascio `v*` di BIL-T01, e ogni comando lo conferma l'utente. Il comando usa la chiave `sk_test_` di `migrate.env` di quel server: rifiuta una chiave che non comincia con `sk_test_` o che contiene `CAMBIA`, e non la stampa mai.
+
+Riuscito, codice 0: la riga `stripe:seed: modalità test, 2 piani e 2 moduli acquistabili.`, i prodotti e i prezzi creati, aggiornati, archiviati e invariati, la configurazione del portale creata o aggiornata e, per ultima, `STRIPE_PORTAL_CONFIGURATION_ID=bpc_…`. Al primo giro i quattro prodotti `prod_bottega`, `prod_professionale`, `prod_whatsapp` e `prod_sito` con un prezzo ciascuno e la configurazione creata; al secondo nessun prodotto né prezzo creato o archiviato e la stessa configurazione, aggiornata. Poi l'utente scrive l'id in `app.env` («File di ambiente dei server», BIL-T01).
+
+Altrimenti codice 1, con una riga sullo standard error:
+- `stripe:seed: STRIPE_SECRET_KEY manca, è vuota, …`: la chiave di `migrate.env` non va; la corregge l'utente («File di ambiente dei server», FON-T07b, «Una riga riscritta»);
+- `stripe:seed non riuscito: <tipo> code=… param=… requestId=…`: un errore di Stripe, senza il suo testo; l'utente cerca la richiesta con il suo `requestId` nel Workbench del Dashboard di quella sandbox, e insieme a Claude si decide come proseguire;
+- `stripe:seed non riuscito: lookup_key su un prodotto diverso …` o `… più configurazioni del portale con metadata.seed = portal: …`: qualcuno ha cambiato prezzi o configurazioni nel Dashboard; ci si ferma e si decide con l'utente.
+
+Lo script si può rilanciare quando si vuole: dopo un cambio di `src/config/plans.ts` crea i prezzi nuovi, sposta su di loro le `lookup_key` e archivia i vecchi; gli abbonamenti già fatti restano sui prezzi vecchi.
+
+Un giro interrotto (rete, chiave revocata, errore di Stripe) dopo un cambio di importo può lasciare il prezzo vecchio attivo e senza `lookup_key`: la chiave è già passata al prezzo nuovo, e il giro dopo non lo vede più (05 BIL-T01, nota della revisione su «Prezzi»). Checkout e l'app scelgono il prezzo dalla chiave, quindi non lo usa nessuno; resta solo da archiviarlo, a mano. Nel Dashboard di quella sandbox: Product catalog → il prodotto del listino (`Bottega`, `Professionale`, `WhatsApp` o `Sito`) → nella tabella dei prezzi, la riga attiva con l'importo vecchio, che non ha la chiave `plan_<codice>_monthly` o `module_<codice>_monthly` → menu «…» → «Archive price». Se era il prezzo «Default» del prodotto, prima si mette «Default» sul prezzo nuovo (menu «…» della sua riga → «Set as default price»). Poi Claude rilancia il comando: nessun prezzo creato né archiviato.
+
+#### 4. `stripe:seed --live`, al passaggio alle chiavi reali (utente)
+
+Una volta, in produzione, quando si passa alle chiavi reali (09). La chiave `sk_live_` non sta in nessun file di ambiente: si passa per la sola esecuzione (01 §Variabili d'ambiente). Come `deploy` (`ssh -t prod-admin sudo -iu deploy`: una variabile letta prima di `sudo -i` non passerebbe), un comando alla volta:
+
+```bash
+hostname                      # srv1874119
+whoami                        # deploy
+( read -rsp 'Chiave sk_live_: ' STRIPE_LIVE_SECRET_KEY && echo && export STRIPE_LIVE_SECRET_KEY && /srv/app/dc run --rm -e STRIPE_LIVE_SECRET_KEY migrate node dist/cli.js stripe:seed --live )
+/srv/app/dc ps -a             # nessun container migrate rimasto
+exit
+```
+
+Alla domanda incolli la chiave, copiata dal gestore di password (non si vede), e premi Invio. Le parentesi aprono una sottoshell: la chiave sparisce con lei, anche se interrompi il comando. Regole:
+- mai `-e STRIPE_LIVE_SECRET_KEY=valore`: il valore finirebbe nella cronologia e negli argomenti dei processi; mai la chiave in `migrate.env` o in un altro file;
+- `dc` aspetta fino a 600 secondi se c'è un rilascio o un backup in corso, con la chiave già nell'ambiente: meglio lanciarlo fuori da quei momenti;
+- finché il container gira, la chiave si legge con `docker inspect` (gruppo `docker` o root), come le altre variabili di `migrate.env`; il livello dei log del demone Docker resta quello predefinito, `info`.
+
+L'uscita è quella del punto 3, con `modalità reale (live)`. L'id stampato va in `STRIPE_PORTAL_CONFIGURATION_ID` di `app.env` della produzione, insieme alle altre chiavi reali del passaggio (09). Nel Dashboard della modalità reale si rifà la lista del punto 2, che non si copia dalle sandbox.
 
 ### BIL-T02
 
