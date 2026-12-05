@@ -12,7 +12,9 @@
 // (iv) una modifica che non cambia nulla riesce senza scritture;
 // (v) una modifica che tocca il ruolo di titolare vuole l'accesso forte recente (checkOwnerChange);
 // (vi) LAST_OWNER se toglierebbe l'ultimo titolare attivo;
-// (vii) l'aggiornamento e la riga di registro nella stessa transazione.
+// (vii) l'aggiornamento e la riga di registro nella stessa transazione;
+// (viii) da ACC-T06, se la modifica toglie il ruolo di titolare, gli inviti pendenti di quell'utente nel negozio scadono,
+//      con la riga invitations_revoked (03 ACC-011).
 import { sql } from 'drizzle-orm';
 import { audit } from '@/server/audit';
 import { isPlatformAdmin } from '@/server/db/auth-counters';
@@ -191,6 +193,27 @@ async function changeMembership(
         ip: meta.ip,
         userAgent: meta.userAgent,
       });
+    }
+    // (viii) Chi perde il ruolo di titolare perde anche i suoi inviti pendenti nel negozio, di qualsiasi ruolo (piano di
+    // ACC-T06, punto (6) e nota (f) della fase test): scadono adesso, con una riga che ne porta il numero.
+    if (removesOwner) {
+      const revoked = await tx.execute(
+        sql`UPDATE public.invitations SET expires_at = now()
+             WHERE shop_id = ${ctx.shopId}::uuid AND invited_by = ${target.user_id}
+               AND accepted_at IS NULL AND expires_at > now()`,
+      );
+      const count = revoked.rowCount ?? 0;
+      if (count > 0) {
+        await audit(tx, {
+          actorType: 'user',
+          action: 'invitations_revoked',
+          objectType: 'membership',
+          objectId: target.id,
+          after: { revoked: count },
+          ip: meta.ip,
+          userAgent: meta.userAgent,
+        });
+      }
     }
     return { ok: true, self };
   });

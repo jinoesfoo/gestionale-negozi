@@ -2,11 +2,14 @@
 // NEG-006, NEG-007; ADM-013, OPS-020), nota (10)(d) del piano di ACC-T05. È l'aiuto unico dei negozi di prova: lo
 // usano Vitest (tests/integration/app, con rolePool('owner')) e Playwright (tests/e2e, con il pool del proprietario
 // delle prove), quindi riceve il Pool del proprietario come argomento, non importa vitest, @playwright/test,
-// tests/fixtures/db.ts né moduli di src/, e non legge process.env. Non dipende da codice che manca: in fase test si
-// carica già, e i file che lo usano falliscono per i moduli nuovi di ACC-T05 (@/server/auth/access e gli altri).
+// tests/fixtures/db.ts né moduli di src/, e non legge process.env. Unica eccezione, da ACC-T06 (piano (7)(d)):
+// src/config/terms.ts, con un percorso relativo, perché non ha import; addShopOwner lo importa quando la si chiama, non
+// in cima al file, così il file si carica anche quando terms.ts manca (fase test di ACC-T06) e fallisce solo chi crea
+// un titolare. Non dipende da codice che manca: in fase test si carica già, e i file che lo usano falliscono per i
+// moduli nuovi del loro compito (per ACC-T05 @/server/auth/access e gli altri).
 // I file di test girano in parallelo sullo stesso database, che è anche quello di sviluppo: ogni negozio ha un
 // sottodominio casuale `acc-t05-<etichetta>-<8 caratteri esadecimali>` e si cancella per id alla fine (mai negozio-a
-// né negozio-b). I titolari nascono solo da addShopOwner: ACC-T06 vi aggiungerà l'accettazione delle condizioni.
+// né negozio-b). I titolari nascono solo da addShopOwner, che scrive anche l'accettazione delle condizioni (ACC-T06).
 // SQL esplicito con nomi qualificati; tabelle e colonne di Better Auth hanno i nomi fisici singolari e in camelCase,
 // tra virgolette (00 §6). Gli errori sono messaggi italiani senza valori personali.
 import { randomBytes } from 'node:crypto';
@@ -97,11 +100,19 @@ export async function addShopMember(
 }
 
 /**
- * Un titolare attivo del negozio; restituisce l'id della membership. È l'unico punto che crea i titolari dei test:
- * ACC-T06 vi aggiungerà l'accettazione delle condizioni (OPS-048), così i titolari dei test esistenti restano validi.
+ * Un titolare attivo del negozio; restituisce l'id della membership. È l'unico punto che crea i titolari dei test, e
+ * scrive anche la sua accettazione della versione corrente delle condizioni con tutte le clausole (08 OPS-048; ACC-T06,
+ * piano (7)(d)), come fa invites/accept: così i titolari dei test esistenti restano validi quando il negozio richiede
+ * le condizioni accettate. `id` e `accepted_at` li riempiono i DEFAULT; `ip` resta NULL.
  */
 export async function addShopOwner(owner: Pool, shopId: string, userId: string): Promise<string> {
-  return addShopMember(owner, shopId, userId, 'owner');
+  const membershipId = await addShopMember(owner, shopId, userId, 'owner');
+  const { TERMS } = await import('../../src/config/terms');
+  await owner.query(
+    `INSERT INTO public.terms_acceptances (shop_id, user_id, version, clauses) VALUES ($1::uuid, $2, $3, $4::jsonb)`,
+    [shopId, userId, TERMS.version, JSON.stringify(TERMS.clauses.map((clause) => clause.id))],
+  );
+  return membershipId;
 }
 
 /**

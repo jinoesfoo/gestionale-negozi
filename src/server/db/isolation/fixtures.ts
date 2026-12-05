@@ -70,6 +70,25 @@ export const SHOP_DATA_FIXTURES: Readonly<Record<string, ShopDataFixture>> = {
       [shop.id, shop.userId],
     );
   },
+  // ACC-T06, punto (2)(c) del piano: un invito già scaduto (inerte: invitation_lookup e invitation_claim non lo
+  // trovano), con l'hash di un valore casuale che nessun link contiene.
+  invitations: async (owner, shop) => {
+    await owner.query(
+      `INSERT INTO public.invitations (shop_id, email, role, token_hash, invited_by, expires_at)
+       VALUES ($1::uuid, 'invitato@fixture.invalid', 'manager',
+               encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'), $2, now() - interval '1 day')`,
+      [shop.id, shop.userId],
+    );
+  },
+  // ACC-T06, punto (2)(c) del piano (08 OPS-048): un'accettazione della versione `fixture`, che non è mai la versione
+  // corrente delle condizioni (src/config/terms.ts); id e accepted_at dai DEFAULT.
+  terms_acceptances: async (owner, shop) => {
+    await owner.query(
+      `INSERT INTO public.terms_acceptances (shop_id, user_id, version, clauses)
+       VALUES ($1::uuid, $2, 'fixture', '["fixture"]'::jsonb)`,
+      [shop.id, shop.userId],
+    );
+  },
   // NEG-T09, nota (3): 28 byte a zero, inerti e non cifrati. isolation-check usa questa fixture nel servizio migrate,
   // che non ha SHOP_SECRETS_KEY, e nessun codice li decifra; 28 byte rispettano il vincolo sulla lunghezza minima.
   shop_secrets: async (owner, shop) => {

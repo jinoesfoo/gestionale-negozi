@@ -7,7 +7,7 @@ import { TEMPLATE_NAMES, renderEmail } from '@/server/email/templates';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04 e quello del numero di recupero di ACC-T04b', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b e quello dell’invito di ACC-T06', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
@@ -15,6 +15,7 @@ describe('modelli delle email', () => {
         'factor-added',
         'factor-enroll-confirm',
         'factor-removed',
+        'invitation',
         'new-device-login',
         'password-reset',
         'password-reset-done',
@@ -286,6 +287,58 @@ describe('modelli delle email', () => {
       expect(email.text, `${variant}: testo semplice`).not.toMatch(/<[a-z/][^>]*>/i);
       expect(email.html, `${variant}: HTML`).toMatch(/<[a-z][^>]*>/i);
     }
+  });
+
+  // ACC-T06 (03 ACC-020; nota (4) del piano): l'email d'invito. I dati sono { shopName, roleLabel }: il nome
+  // del negozio e il ruolo già in italiano (Titolare, Responsabile, Contabile); il link /invito/<token> è un segreto
+  // (00 §4.3) e arriva solo in `secrets`, cifrato nel lavoro email.send. L'invito vale platform.invitationDays giorni (7).
+  const INVITE_LINK = 'https://app.esempio.it/invito/abc_DEF-123?x=1&y="2"<3>';
+
+  it('ACC-020 00§4.3: l’email d’invito nomina il negozio e il ruolo, ha il link nel testo, dice che vale 7 giorni, e nell’HTML il link ha i caratteri speciali sostituiti', () => {
+    const email = renderEmail('invitation', {
+      data: { shopName: 'Ferramenta Rossi', roleLabel: 'Responsabile' },
+      secrets: { link: INVITE_LINK },
+    });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain('Responsabile');
+      expect(value, part).toContain('7 giorni');
+    }
+    expect(email.text).toContain(INVITE_LINK);
+    expect(email.html).not.toContain(INVITE_LINK);
+    expect(email.html).toContain('&amp;');
+    expect(email.html).toContain('&quot;');
+    expect(email.html).toContain('&lt;3&gt;');
+    expect(email.html).not.toContain('<3>');
+  });
+
+  it('ACC-020: nell’HTML dell’email d’invito il nome del negozio ha i caratteri speciali sostituiti', () => {
+    const shopName = 'Bottega <b>"Rossi"</b> & figli';
+    const email = renderEmail('invitation', {
+      data: { shopName, roleLabel: 'Titolare' },
+      secrets: { link: 'https://app.esempio.it/invito/abc' },
+    });
+    expect(email.text).toContain(shopName);
+    expect(email.html).not.toContain(shopName);
+    expect(email.html).not.toContain('<b>');
+    expect(email.html).toContain('Bottega &lt;b&gt;&quot;Rossi&quot;&lt;/b&gt; &amp; figli');
+  });
+
+  it('ACC-020: l’email d’invito non scrive undefined, null né NaN, e il suo testo semplice non ha marcatori HTML', () => {
+    const email = renderEmail('invitation', {
+      data: { shopName: 'Ferramenta Rossi', roleLabel: 'Contabile' },
+      secrets: { link: 'https://app.esempio.it/invito/abc_DEF-123' },
+    });
+    for (const [part, value] of Object.entries(email)) {
+      // Con i confini di parola: «nulla» o «annullare» non sono valori vuoti.
+      expect(value, part).not.toMatch(/\b(undefined|null|NaN)\b/);
+    }
+    expect(email.text).not.toMatch(/<[a-z/][^>]*>/i);
+    expect(email.html).toMatch(/<[a-z][^>]*>/i);
   });
 
   it('FON-011: un modello sconosciuto è un errore', () => {

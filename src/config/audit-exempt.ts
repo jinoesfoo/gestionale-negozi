@@ -171,4 +171,28 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Data tecnica dell’ultima attività nel gestionale, scritta al più una volta al minuto per l’inattività dei ' +
       'negozi in prova (ADM-013), non un’azione di una persona.',
   },
+  // ACC-T06 (03 §Plugin `invites`, r. 174 e 176; 02 §Funzioni di piattaforma; punto (2)(d) del piano di ACC-T06).
+  {
+    write:
+      'invitations.claimed_at (scritta da invitation_claim, chiamata da invites/accept, e rimessa a NULL da ' +
+      "un'accettazione non riuscita, src/server/auth/invites.ts)",
+    reason:
+      "Riserva tecnica dell'invito per 10 minuti, contro le accettazioni simultanee (ACC-020): la riga di registro la " +
+      "scrive l'accettazione completata, con member_joined.",
+  },
+  // ACC-T06, ripianificazione dopo la revisione (R2) (03 §Registro delle azioni a livello di utente; 08 OPS-020).
+  {
+    write:
+      'user e account (credential con la password), inserimenti di createUser e linkAccount in invites/accept ' +
+      '(src/server/auth/invites.ts)',
+    reason:
+      "Parte della creazione dell'utente dall'invito, registrata con user_created nella transazione della membership.",
+  },
+  {
+    write:
+      "user e account, cancellazione dell'utente creato da un'accettazione non riuscita (deleteUser in undoAccept, " +
+      'src/server/auth/invites.ts)',
+    reason:
+      "Annulla una creazione mai diventata visibile, che per questo non ha user_created: l'utente non è mai entrato.",
+  },
 ];
