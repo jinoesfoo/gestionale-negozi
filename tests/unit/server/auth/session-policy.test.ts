@@ -278,20 +278,46 @@ describe('hook session.create.before', () => {
     expect((data.authenticatedAt as Date).getFullYear()).toBeGreaterThan(2000);
   });
 
-  it.each([
-    '/invites/accept',
-    '/admin-enrollment/start',
-    '/passkey/verify-registration',
-    '/sign-up/email',
-    '/update-user',
-  ])(
-    "ACC-003: l'hook rifiuta la creazione di una sessione su %s con 403 «Questo percorso non crea sessioni.» (invites/accept arriva con ACC-T06, admin-enrollment/start con ADM-T01; /passkey/verify-registration non crea sessioni)",
+  it.each(['/admin-enrollment/start', '/passkey/verify-registration', '/sign-up/email', '/update-user'])(
+    "ACC-003: l'hook rifiuta la creazione di una sessione su %s con 403 «Questo percorso non crea sessioni.» (admin-enrollment/start arriva con ADM-T01; /passkey/verify-registration non crea sessioni)",
     async (path) => {
       await expect(
         beforeSessionCreate(pendingSession(30 * DAY), endpointContext(path, 'app.localhost:3000')),
       ).rejects.toMatchObject(NOT_A_SESSION_PATH);
     },
   );
+
+  // ACC-T06, piano (4)(c): /invites/accept è un percorso di login (03 §Plugin `sessionPolicy`, prima regola, e passo 7
+  // di §Plugin `invites`): kind password, rememberMe sempre falso (il plugin chiama createSession con dontRememberMe,
+  // quindi la scadenza di Better Auth è di un giorno), fromInvite vero e niente dalla sessione del contesto.
+  it.each([
+    ['senza sessione nel contesto', null],
+    [
+      'anche con una sessione forte dello stesso utente nel contesto',
+      { session: { userId: USER_ID, kind: 'passkey', authenticatedAt: new Date(0), rememberMe: true } },
+    ],
+  ])(
+    'ACC-003 ACC-008: su /invites/accept, %s, scrive kind password, rememberMe falso, fromInvite vero, authenticatedAt adesso, passkeyId e factorEnrollUntil nulli',
+    async (_label, current) => {
+      const before = Date.now();
+      const pending = pendingSession(DAY, { passkeyId: 'passkey-inventata', factorEnrollUntil: new Date() });
+      const data = await hookData(pending, endpointContext('/invites/accept', 'app.localhost:3000', current));
+      expect(data).toMatchObject({
+        kind: 'password',
+        rememberMe: false,
+        fromInvite: true,
+        originHost: 'app.localhost:3000',
+        passkeyId: null,
+        factorEnrollUntil: null,
+      });
+      expect((data.authenticatedAt as Date).getTime()).toBeGreaterThanOrEqual(before);
+    },
+  );
+
+  it('ACC-007: su /invites/accept rememberMe resta falso anche se la scadenza scritta da Better Auth è di 30 giorni', async () => {
+    const data = await hookData(pendingSession(30 * DAY), endpointContext('/invites/accept', 'app.localhost:3000'));
+    expect(data).toMatchObject({ kind: 'password', rememberMe: false, fromInvite: true });
+  });
 });
 
 // ACC-T03: gli altri percorsi di login e le rotazioni (03 §Plugin `sessionPolicy`, prima regola; note del piano di

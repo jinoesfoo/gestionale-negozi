@@ -50,6 +50,8 @@ export async function createTestUser(owner: Pool, label: string): Promise<TestUs
 export async function deleteTestUsers(owner: Pool, ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return;
   await owner.query('DELETE FROM public.memberships WHERE user_id = ANY($1::text[])', [ids]);
+  // Le condizioni accettate (addShopOwner le scrive anche nei negozi che restano, come negozio-a degli e2e; ACC-T06).
+  await owner.query('DELETE FROM public.terms_acceptances WHERE user_id = ANY($1::text[])', [ids]);
   await owner.query('DELETE FROM public."verification" WHERE "value" = ANY($1::text[])', [ids]);
   await owner.query('DELETE FROM public.audit_log WHERE shop_id IS NULL AND actor_user_id = ANY($1::text[])', [ids]);
   await owner.query('DELETE FROM public."session" WHERE "userId" = ANY($1::text[])', [ids]);

@@ -3,7 +3,8 @@
 // lavoro `email.send` (00 §4.3). ACC-T03 aggiunge il link di conferma del primo fattore e gli avvisi delle modifiche ai
 // metodi di accesso (03 ACC-008). ACC-T04 aggiunge l'email del login da un browser nuovo (03 ACC-005), quella dei
 // tentativi falliti sul secondo fattore (ACC-004), il link di recupero della password e la conferma del recupero
-// (ACC-013). ACC-T04b aggiunge l'avviso del numero di telefono di recupero cambiato (ACC-006).
+// (ACC-013). ACC-T04b aggiunge l'avviso del numero di telefono di recupero cambiato (ACC-006). ACC-T06 aggiunge l'invito
+// di un membro nel negozio (ACC-020).
 import { emailSuppressed, type EmailSuppressedInput } from './email-suppressed';
 import {
   backupCodesRegenerated,
@@ -13,6 +14,7 @@ import {
   factorRemoved,
 } from './factor-changes';
 import { factorEnrollConfirm, type FactorEnrollConfirmInput } from './factor-enroll-confirm';
+import { invitation, type InvitationInput } from './invitation';
 import { newDeviceLogin, type NewDeviceLoginInput } from './new-device-login';
 import { passwordReset, type PasswordResetInput } from './password-reset';
 import { passwordResetDone, type PasswordResetDoneInput } from './password-reset-done';
@@ -33,6 +35,7 @@ export interface TemplateInputs {
   'factor-added': FactorChangeInput;
   'factor-enroll-confirm': FactorEnrollConfirmInput;
   'factor-removed': FactorChangeInput;
+  invitation: InvitationInput;
   'new-device-login': NewDeviceLoginInput;
   'password-reset': PasswordResetInput;
   'password-reset-done': PasswordResetDoneInput;
@@ -49,6 +52,7 @@ const TEMPLATES: { [K in TemplateName]: (input: TemplateInputs[K]) => RenderedEm
   'factor-added': factorAdded,
   'factor-enroll-confirm': factorEnrollConfirm,
   'factor-removed': factorRemoved,
+  invitation,
   'new-device-login': newDeviceLogin,
   'password-reset': passwordReset,
   'password-reset-done': passwordResetDone,

@@ -78,6 +78,9 @@ const MUST_EXIST = [
   // ACC-T05.
   'shops_for_user()',
   'shop_touch_activity(uuid)',
+  // ACC-T06: la lettura e la riserva dell'invito (03 r. 171-174; 02 §Funzioni di piattaforma).
+  'invitation_lookup(text)',
+  'invitation_claim(text)',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -212,7 +215,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04 e di ACC-T05 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity)', async () => {
+  it('NEG-006 ACC-020: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05 e di ACC-T06 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

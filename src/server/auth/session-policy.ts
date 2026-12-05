@@ -198,6 +198,9 @@ const DEVICE_LOGIN_PATHS = new Set([
   '/invites/accept',
 ]);
 
+/** L'accettazione di un invito: un login con la password appena scelta, con fromInvite (ACC-T06, piano (4)(c)). */
+const INVITE_ACCEPT_PATH = '/invites/accept';
+
 /** I percorsi del secondo fattore all'accesso, quelli del contatore per utente (ACC-004). */
 const TWO_FACTOR_LOGIN_PATHS = new Set(['/two-factor/verify-totp', '/two-factor/verify-backup-code']);
 
@@ -276,6 +279,11 @@ function sessionData(session: PendingSession, ctx: GenericEndpointContext, host:
       rememberMe: previous.rememberMe,
       ...(ctx.path === '/change-password' ? { passkeyId: previous.passkeyId ?? null } : {}),
     };
+  }
+  // ACC-T06, piano (4)(c): l'accettazione di un invito è un login con la password appena scelta (03 §Plugin `invites`,
+  // passo 7): rememberMe sempre falso e fromInvite vero, senza copiare nulla dalla sessione del contesto.
+  if (ctx.path === INVITE_ACCEPT_PATH) {
+    return { ...base, kind: 'password', rememberMe: false, fromInvite: true, authenticatedAt: now, passkeyId: null };
   }
   const kind = LOGIN_KINDS.get(ctx.path);
   if (kind === undefined) {
@@ -380,9 +388,11 @@ const lockedDuringReset = (path: string) => path === '/change-password' || path.
 
 /**
  * Il 404 di un endpoint non consentito su quell'host: lo stesso stato di una route inesistente, con il corpo JSON degli
- * altri errori di Better Auth (una route sconosciuta a Better Auth risponde 404 con il corpo vuoto).
+ * altri errori di Better Auth (una route sconosciuta a Better Auth risponde 404 con il corpo vuoto). Il messaggio è in
+ * italiano: da ACC-T06 NOT_FOUND è fra i codici del progetto di auth-client.ts, che le pagine mostrano così come sono
+ * (00 §7; revisione di ACC-T06, prima lettura, punto basso 1).
  */
-const notFound = () => new APIError('NOT_FOUND', { code: 'NOT_FOUND', message: 'Not Found' });
+const notFound = () => new APIError('NOT_FOUND', { code: 'NOT_FOUND', message: 'Operazione non disponibile.' });
 
 /** Un campo del corpo grezzo, se c'è (con qualunque valore). */
 function bodyHas(body: unknown, field: string): boolean {

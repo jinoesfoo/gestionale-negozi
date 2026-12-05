@@ -3,6 +3,7 @@
 export * from './audit-log';
 export * from './auth';
 export * from './email-suppressions';
+export * from './invitations';
 export * from './known-logins';
 export * from './login-failures';
 export * from './memberships';
@@ -10,4 +11,5 @@ export * from './platform-admins';
 export * from './platform-config';
 export * from './shop-secrets';
 export * from './shops';
+export * from './terms-acceptances';
 export * from './two-factor-failures';

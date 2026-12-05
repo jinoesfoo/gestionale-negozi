@@ -238,3 +238,51 @@ describe('errorMessage per gli endpoint dell’account e il blocco di admin:rese
     }
   });
 });
+
+// I codici degli endpoint degli inviti (03 ACC-010, ACC-020, ACC-021, ACC-022, r. 171-177; riga di ACC-T06, piano
+// (4)(d)): il modulo di invito della pagina dei membri riceve da POST /api/auth/invites/create i rifiuti di
+// denialApiError (404 NOT_FOUND, 403 STRONG_AUTH_REQUIRED, 410 SHOP_CLOSED, 403 ACCESS_DENIED) e i codici del controllo
+// del corpo e dei membri; la pagina /invito/<token> riceve da POST /api/auth/invites/accept quelli dell'accettazione.
+// Sono codici del progetto: con il loro stato vero la pagina mostra il messaggio del server, già in italiano.
+// INVITE_EMAIL_NOT_QUEUED arriva con 500 e mostra il messaggio del servizio, come FACTOR_ENROLL_EMAIL_NOT_QUEUED.
+
+const INVITE_CODES: [code: string, status: number, message: string][] = [
+  ['NOT_FOUND', 404, 'Negozio non trovato.'],
+  [
+    'STRONG_AUTH_REQUIRED',
+    403,
+    "Per entrare come titolare serve l'accesso con la passkey o con l'app di autenticazione.",
+  ],
+  ['SHOP_CLOSED', 410, "Il negozio è chiuso: resta disponibile solo l'esportazione dei dati."],
+  ['ACCESS_DENIED', 403, 'Il tuo ruolo non permette questa operazione.'],
+  ['INVALID_ROLE', 400, 'Scegli il ruolo fra Titolare, Responsabile e Contabile.'],
+  ['INVALID_EMAIL', 400, "L'indirizzo email non è valido: controllalo e riprova."],
+  ['ALREADY_MEMBER', 409, 'Questa persona è già un membro attivo del negozio.'],
+  ['INVITATION_INVALID', 410, "L'invito non è più valido: chiedine uno nuovo a chi te l'ha mandato."],
+  ['WRONG_ACCOUNT', 409, "L'invito è per un altro indirizzo email: esci e apri di nuovo il link."],
+  ['LOGIN_REQUIRED', 401, "Hai già un account: entra per accettare l'invito."],
+  ['TERMS_REQUIRED', 400, 'Per accettare l’invito come titolare spunta tutte le condizioni del servizio.'],
+  ['INVITATION_IN_PROGRESS', 409, "L'invito è già in fase di accettazione: riprova fra qualche secondo."],
+];
+
+describe('errorMessage per gli endpoint degli inviti', () => {
+  it.each(INVITE_CODES)(
+    'ACC-010 ACC-020 ACC-021 ACC-022: il codice del progetto %s con il suo stato vero (%i) mostra il messaggio del server',
+    (code, status, message) => {
+      expect(errorMessage(failure(status, code, message), FALLBACK)).toBe(message);
+    },
+  );
+
+  it.each(INVITE_CODES)(
+    'ACC-020 ACC-021: %s è un codice del progetto: senza stato mostra il messaggio del server, e senza messaggio il testo di riserva',
+    (code, _status, message) => {
+      expect(errorMessage({ code, message }, FALLBACK), 'senza stato').toBe(message);
+      expect(errorMessage({ code }, FALLBACK), 'senza stato né messaggio').toBe(FALLBACK);
+    },
+  );
+
+  it('ACC-020: INVITE_EMAIL_NOT_QUEUED con 500 mostra il messaggio del servizio', () => {
+    const error = failure(500, 'INVITE_EMAIL_NOT_QUEUED', "L'email d'invito non è partita: riprova.");
+    expect(errorMessage(error, FALLBACK)).toBe(SERVICE_DOWN);
+  });
+});

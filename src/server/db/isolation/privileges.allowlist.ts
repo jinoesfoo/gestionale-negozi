@@ -84,6 +84,17 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
     app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
     app_worker: { table: ['SELECT', 'DELETE'] },
   },
+  // Migrazione 0019 (03 §Plugin `invites`, ACC-T06): gli inviti a entrambi i ruoli, con RLS, come memberships.
+  invitations: {
+    app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+    app_worker: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+  },
+  // Migrazione 0019 (08 OPS-048, ACC-T06): app_user legge e inserisce con le sole colonne del permesso (id e accepted_at
+  // dai DEFAULT), non aggiorna né cancella; app_worker legge.
+  terms_acceptances: {
+    app_user: { table: ['SELECT'], columns: { INSERT: ['shop_id', 'user_id', 'version', 'clauses', 'ip'] } },
+    app_worker: { table: ['SELECT'] },
+  },
   // Migrazione 0015 (03 §Tabelle, ACC-T04): il contatore dei fallimenti del secondo fattore per intero ad app_user;
   // app_worker legge e cancella le righe vecchie (pulizia di auth.cleanupLoginFailures).
   two_factor_failures: {

@@ -100,6 +100,21 @@ const PROJECT_CODES = new Set([
   'SESSION_NOT_FOUND',
   'RECOVERY_PHONE_TOO_SOON',
   'ACCOUNT_RESET_IN_PROGRESS',
+  // Inviti (03 §Plugin `invites`; ACC-T06, piano (4)(d)): i rifiuti di denialApiError su invites/create, i codici del
+  // corpo e dell'accettazione. INVITE_EMAIL_NOT_QUEUED, con 500, mostra il messaggio del servizio.
+  'NOT_FOUND',
+  'STRONG_AUTH_REQUIRED',
+  'SHOP_CLOSED',
+  'ACCESS_DENIED',
+  'INVALID_ROLE',
+  'INVALID_EMAIL',
+  'ALREADY_MEMBER',
+  'INVITATION_INVALID',
+  'WRONG_ACCOUNT',
+  'LOGIN_REQUIRED',
+  'TERMS_REQUIRED',
+  'INVALID_NAME',
+  'INVITATION_IN_PROGRESS',
 ]);
 
 /** Il testo di un codice noto: un codice di Better Auth, dei plugin o del browser, o un codice del progetto. */

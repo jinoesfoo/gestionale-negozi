@@ -95,6 +95,8 @@ export const platform = {
   recoveryPhone: { minIntervalSeconds: 60 },
   /** admin:reset-2fa (03 ACC-014 e r. 183): validità del blocco dell'account e attesa delle richieste già partite. */
   twoFactorReset: { lockMinutes: 2, drainSeconds: 10 },
+  /** Validità del link d'invito di un membro (03 ACC-020). */
+  invitationDays: 7,
 
   // --- Pannello (07 ADM-009) ---
   /** URL del progetto nel pannello Sentry (non il DSN); se assente la pagina Sistema non mostra il link. */
