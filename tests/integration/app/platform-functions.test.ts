@@ -75,6 +75,9 @@ const MUST_EXIST = [
   'is_platform_admin(text)',
   // ACC-T04: la pulizia delle righe di twoFactor non verificate, chiamata da auth.cleanupLoginFailures (03 ACC-008).
   'two_factor_purge_unverified()',
+  // ACC-T05.
+  'shops_for_user()',
+  'shop_touch_activity(uuid)',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -209,7 +212,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01 e di ACC-T04 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified)', async () => {
+  it('NEG-006: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04 e di ACC-T05 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

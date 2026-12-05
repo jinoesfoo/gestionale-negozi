@@ -107,3 +107,18 @@ export function checkRecoveryPhoneChange({
     ? { allowed: true }
     : { allowed: false, code: 'RECENT_STRONG_AUTH_REQUIRED' };
 }
+
+/** La sessione che tocca il ruolo di titolare di un negozio: contano solo il metodo e l'ora dell'accesso. */
+export type OwnerChangeRuleInput = RecoveryPhoneRuleInput;
+
+export type OwnerChangeRuleDecision = RecoveryPhoneRuleDecision;
+
+/**
+ * La decisione su una modifica che tocca il ruolo di titolare di un negozio (03 ACC-011; ACC-T05, nota (8)(c)(v) del
+ * piano): promozione a titolare, declassamento o disattivazione di un titolare, e da ACC-T06 gli inviti con ruolo
+ * owner. La regola è quella del numero di recupero (r. 122): una sessione passkey, oppure password_totp per chi non è
+ * amministratore della piattaforma, con un accesso di meno di 5 minuti.
+ */
+export function checkOwnerChange(input: OwnerChangeRuleInput): OwnerChangeRuleDecision {
+  return checkRecoveryPhoneChange(input);
+}
