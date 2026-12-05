@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { checkFactorChange, checkRecoveryPhoneChange, type FactorRuleInput } from '@/server/auth/factor-rules';
+import {
+  checkFactorChange,
+  checkOwnerChange,
+  checkRecoveryPhoneChange,
+  type FactorRuleInput,
+} from '@/server/auth/factor-rules';
 
 // Regole di ACC-008 sull'aggiunta e sulla rimozione dei secondi fattori (03 ACC-008 e §Plugin `sessionPolicy`, hook
 // prima di ogni endpoint; ACC-T03, nota (8) del piano: funzione pura in src/server/auth/factor-rules.ts, con `now`
@@ -508,6 +513,144 @@ describe('checkRecoveryPhoneChange', () => {
     const copy = structuredClone(value);
     const first = checkRecoveryPhoneChange({ session: value, isPlatformAdmin: false, now: NOW });
     expect(checkRecoveryPhoneChange({ session: value, isPlatformAdmin: false, now: NOW })).toEqual(first);
+    expect(value).toEqual(copy);
+  });
+});
+
+// ACC-T05 (03 ACC-011, r. 122 e §Compiti; note (5) e (8)(c)(v) del piano): chi può toccare il ruolo di titolare di un
+// negozio (promozione a titolare, declassamento o disattivazione di un titolare, anche di sé stessi; la stessa regola
+// varrà per gli inviti con ruolo owner di ACC-T06). La regola è la stessa di checkRecoveryPhoneChange: una sessione
+// passkey, oppure password_totp per chi non è amministratore della piattaforma, con un accesso di meno di
+// platform.factors.recentAuthMinutes (5) minuti; esattamente 5 minuti non sono più recenti. Una sessione password,
+// enrollment o di tipo sconosciuto, una sessione forte non recente e la password_totp di un amministratore danno
+// RECENT_STRONG_AUTH_REQUIRED, che updateMemberRole e deactivateMembership restituiscono senza scritture.
+// checkOwnerChange è una funzione pura nuova di src/server/auth/factor-rules.ts, con `now` passato dal test: in fase
+// test non esiste, quindi i test qui sotto falliscono con «checkOwnerChange is not a function», e quelli sopra no.
+
+/** La sessione che tocca un titolare: contano solo il metodo e l'ora dell'accesso. */
+function ownerSession(kind: string, authenticatedAgoMs: number): { kind: string; authenticatedAt: Date } {
+  return { kind, authenticatedAt: ago(authenticatedAgoMs) };
+}
+
+interface OwnerCase {
+  label: string;
+  session: { kind: string; authenticatedAt: Date };
+  admin?: boolean;
+  expected: 'ok' | 'RECENT_STRONG_AUTH_REQUIRED';
+}
+
+const OWNER_CASES: OwnerCase[] = [
+  // --- Sessioni forti e recenti ---
+  { label: 'sessione passkey di 10 secondi', session: ownerSession('passkey', 10 * SECOND), expected: 'ok' },
+  { label: 'sessione passkey di 4 minuti e 59 secondi', session: ownerSession('passkey', FRESH), expected: 'ok' },
+  {
+    label: 'sessione passkey di 5 minuti meno 1 millisecondo',
+    session: ownerSession('passkey', 5 * MINUTE - 1),
+    expected: 'ok',
+  },
+  {
+    label: 'sessione password_totp di 10 secondi',
+    session: ownerSession('password_totp', 10 * SECOND),
+    expected: 'ok',
+  },
+  {
+    label: 'sessione password_totp di 4 minuti e 59 secondi',
+    session: ownerSession('password_totp', FRESH),
+    expected: 'ok',
+  },
+  // --- Il limite dei 5 minuti ---
+  {
+    label: 'sessione passkey di esattamente 5 minuti',
+    session: ownerSession('passkey', 5 * MINUTE),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione password_totp di esattamente 5 minuti',
+    session: ownerSession('password_totp', 5 * MINUTE),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione passkey di 5 minuti e 1 secondo',
+    session: ownerSession('passkey', STALE),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione passkey di 6 minuti',
+    session: ownerSession('passkey', 6 * MINUTE),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione password_totp di 2 ore',
+    session: ownerSession('password_totp', 2 * HOUR),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Sessioni che non toccano mai un titolare ---
+  {
+    label: 'sessione password di 10 secondi',
+    session: ownerSession('password', 10 * SECOND),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'sessione enrollment di 10 secondi',
+    session: ownerSession('enrollment', 10 * SECOND),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'kind sconosciuto e recente',
+    session: ownerSession('magic', 10 * SECOND),
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  // --- Amministratori della piattaforma: solo passkey ---
+  {
+    label: 'amministratore, sessione passkey di 10 secondi',
+    session: ownerSession('passkey', 10 * SECOND),
+    admin: true,
+    expected: 'ok',
+  },
+  {
+    label: 'amministratore, sessione password_totp di 10 secondi',
+    session: ownerSession('password_totp', 10 * SECOND),
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, sessione passkey di 5 minuti e 1 secondo',
+    session: ownerSession('passkey', STALE),
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, sessione password di 10 secondi',
+    session: ownerSession('password', 10 * SECOND),
+    admin: true,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+];
+
+describe('checkOwnerChange', () => {
+  it.each(OWNER_CASES)(
+    'ACC-011: modifica di un titolare, $label → $expected',
+    ({ session: value, admin, expected }) => {
+      const decision = checkOwnerChange({ session: value, isPlatformAdmin: admin ?? false, now: NOW });
+      expect(decision).toEqual(expected === 'ok' ? { allowed: true } : { allowed: false, code: expected });
+    },
+  );
+
+  it('ACC-011: la regola è la stessa di checkRecoveryPhoneChange, per ogni caso del numero di recupero', () => {
+    for (const { label, session: value, admin } of PHONE_CASES) {
+      const input = { session: { kind: value.kind, authenticatedAt: value.authenticatedAt }, now: NOW };
+      expect(checkOwnerChange({ ...input, isPlatformAdmin: admin ?? false }), label).toEqual(
+        checkRecoveryPhoneChange({ ...input, isPlatformAdmin: admin ?? false }),
+      );
+    }
+  });
+
+  it('ACC-011: la funzione è pura: non cambia la sessione ricevuta e con lo stesso now dà la stessa decisione', () => {
+    const value = ownerSession('password_totp', FRESH);
+    const copy = structuredClone(value);
+    const first = checkOwnerChange({ session: value, isPlatformAdmin: false, now: NOW });
+    expect(checkOwnerChange({ session: value, isPlatformAdmin: false, now: NOW })).toEqual(first);
+    expect(first).toEqual({ allowed: true });
     expect(value).toEqual(copy);
   });
 });

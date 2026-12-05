@@ -11,6 +11,9 @@ export const platform = {
   /** {{DOMINIO}}: dominio principale (produzione). */
   domain: 'foondaco.com',
 
+  /** Contatto dell'assistenza, per esempio nella pagina «Nessun negozio» del selettore /n (03 §Selettore). */
+  supportEmail: 'assistenza@foondaco.com',
+
   /** Sottodomini che un negozio non può prendere; il CHECK su `shops` li replica (02 NEG-001). */
   reservedSubdomains: ['admin', 'app', 'clienti', 'www', 'api', 'mail', 'status', 'test', 'static', 'cdn', 'n'],
 

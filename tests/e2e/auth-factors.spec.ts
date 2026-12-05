@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 import { createTestUser, deleteTestUsers, type TestUser } from '../fixtures/auth';
+import { addShopOwner } from '../fixtures/shops';
 import { totpCode } from '../fixtures/totp';
 import { fixtureShopId } from './support/fixture-shops';
 import { closeJobsPool, deleteQueuedEmails, queuedEmails } from './support/jobs-pool';
@@ -496,10 +497,8 @@ test.describe('conferma dalla tua email', () => {
   }) => {
     await addVirtualAuthenticator(page);
     const user = await newUser('conferma-email');
-    await ownerPool().query(
-      `INSERT INTO public.memberships (shop_id, user_id, role, active) VALUES ($1::uuid, $2, 'owner', true)`,
-      [await fixtureShopId('negozio-a'), user.id],
-    );
+    // Il titolare nasce con l'aiuto dei titolari dei test (tests/fixtures/shops.ts, ACC-T05).
+    await addShopOwner(ownerPool(), await fixtureShopId('negozio-a'), user.id);
     await signInWithPassword(page, user, { next: '/attiva-accesso' });
     await page.waitForURL(`${APP}/attiva-accesso`);
     await expect(page.getByText(/conferma dalla tua email/i)).toBeVisible();
@@ -524,7 +523,8 @@ test.describe('conferma dalla tua email', () => {
     expect((await pending()).rowCount).toBe(0);
 
     await page.getByRole('button', { name: 'Attiva la passkey' }).click();
-    await page.waitForURL(`${APP}/n`);
+    // Dopo l'attivazione la pagina porta a /n, e il selettore all'unico negozio del titolare (03 §Selettore, ACC-T05).
+    await page.waitForURL(`${APP}/n/negozio-a`);
     expect(await currentSession(context)).toMatchObject({ kind: 'passkey' });
     expect(await passkeysOf(user.id)).toHaveLength(1);
   });

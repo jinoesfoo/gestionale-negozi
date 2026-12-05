@@ -164,4 +164,11 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Data tecnica del limite di un cambio al minuto per utente (ACC-006): la riga di registro la scrive il cambio, ' +
       'recovery_phone_changed.',
   },
+  // ACC-T05 (02 §Funzioni di piattaforma; 07 ADM-013; nota (4) del piano di ACC-T05).
+  {
+    write: 'shops.last_activity_at (shop_touch_activity, chiamata da requireShopAccess in src/server/auth/access.ts)',
+    reason:
+      'Data tecnica dell’ultima attività nel gestionale, scritta al più una volta al minuto per l’inattività dei ' +
+      'negozi in prova (ADM-013), non un’azione di una persona.',
+  },
 ];
