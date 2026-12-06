@@ -195,17 +195,28 @@ export function isAppHost(host: string | null): boolean {
   return host !== null && authHostKind(host, baseDomain()) === 'app';
 }
 
+/** Vero se l'header Host è quello del pannello, admin (con la porta 3000 in sviluppo; ADM-T01). */
+export function isAdminHost(host: string | null): boolean {
+  return host !== null && authHostKind(host, baseDomain()) === 'admin';
+}
+
 /** Perché manca una sessione valida: requireShopAccess non lo distingue, requireAdmin (ADM-T01) sì. */
 export type AppSessionAbsence = 'none' | 'foreign' | 'expired' | 'enrollment';
 
+/** La sessione valida: passkeyId è la passkey del login con passkey (03 §Better Auth), null negli altri casi. */
 export type AppSessionResult =
-  { ok: true; userId: string; kind: string; authenticatedAt: Date } | { ok: false; reason: AppSessionAbsence };
+  | { ok: true; userId: string; kind: string; authenticatedAt: Date; passkeyId: string | null }
+  | { ok: false; reason: AppSessionAbsence };
+
+/** L'host di login della sessione attesa: app per il gestionale e il selettore, admin per il pannello (ADM-T01). */
+export type SessionHost = 'app' | 'admin';
 
 /** I campi della sessione di sessionPolicy che servono qui. */
 interface PolicyFields {
   token: string;
   kind?: string | null;
   originHost?: string | null;
+  passkeyId?: string | null;
   rememberMe?: boolean | null;
   authenticatedAt?: Date | string | null;
   lastActivityAt?: Date | string | null;
@@ -236,17 +247,18 @@ async function loadSession(headers: Headers) {
 }
 
 /**
- * La sessione valida di app della richiesta (passo 1 di §requireShopAccess, r. 113), comune a requireShopAccess e al
- * selettore /n: auth.api.getSession, senza disableRefresh, dove il 401 dell'hook e il 403 ENROLLMENT_SESSION valgono
- * come sessione assente e ogni altro errore risale; poi originHost uguale all'host di app, kind diverso da enrollment
- * e checkSessionPolicy: una sessione scaduta si revoca con enforceSessionPolicy. Con una sessione valida non si scrive
- * nulla: lastActivityAt l'ha già aggiornata l'hook. L'host della richiesta lo controlla chi chiama, prima.
+ * La sessione valida della richiesta nata sull'host atteso (passo 1 di §requireShopAccess, r. 113; da ADM-T01 anche
+ * passo 2 di requireAdmin, nota (7) del piano): auth.api.getSession, senza disableRefresh, dove il 401 dell'hook e il
+ * 403 ENROLLMENT_SESSION valgono come sessione assente e ogni altro errore risale; poi originHost uguale all'host
+ * atteso, kind diverso da enrollment e checkSessionPolicy: una sessione scaduta si revoca con enforceSessionPolicy. Con
+ * una sessione valida non si scrive nulla: lastActivityAt l'ha già aggiornata l'hook. L'host della richiesta lo
+ * controlla chi chiama, prima.
  */
-export async function readAppSession(headers: Headers): Promise<AppSessionResult> {
+export async function readHostSession(headers: Headers, expected: SessionHost): Promise<AppSessionResult> {
   const { found, absence } = await loadSession(headers);
   if (found === null) return { ok: false, reason: absence ?? 'none' };
   const session = found.session as typeof found.session & PolicyFields;
-  if (session.originHost?.toLowerCase() !== loginHosts(baseDomain()).app) return { ok: false, reason: 'foreign' };
+  if (session.originHost?.toLowerCase() !== loginHosts(baseDomain())[expected]) return { ok: false, reason: 'foreign' };
   const kind = session.kind ?? '';
   if (kind === 'enrollment') return { ok: false, reason: 'enrollment' };
   const policy = {
@@ -259,7 +271,18 @@ export async function readAppSession(headers: Headers): Promise<AppSessionResult
     await enforceSessionPolicy({ ...policy, token: session.token });
     return { ok: false, reason: 'expired' };
   }
-  return { ok: true, userId: found.user.id, kind, authenticatedAt: policy.authenticatedAt };
+  return {
+    ok: true,
+    userId: found.user.id,
+    kind,
+    authenticatedAt: policy.authenticatedAt,
+    passkeyId: session.passkeyId ?? null,
+  };
+}
+
+/** La sessione valida di app (requireShopAccess e il selettore /n): readHostSession con l'host di app. */
+export function readAppSession(headers: Headers): Promise<AppSessionResult> {
+  return readHostSession(headers, 'app');
 }
 
 // --- Registro ---

@@ -9,8 +9,8 @@ import { closeRolePools, rolePool } from '../../fixtures/db';
 // esattamente i ruoli della colonna "Ruoli", senza WITH GRANT OPTION. Una funzione dell'elenco non ancora creata (il suo
 // compito è più avanti) è ammessa. Chi aggiunge una funzione all'elenco della specifica la aggiunge anche qui: il test
 // fallisce appena la funzione esiste nel database. Le firme si risolvono con to_regprocedure, che accetta anche gli
-// alias dei tipi (int, timestamptz). Durante i test di int-app esiste anche la admin_create_shop provvisoria della
-// preparazione globale, con le proprietà della funzione vera. Il controllo è una funzione che riceve un client, provata
+// alias dei tipi (int, timestamptz). Da ADM-T01 admin_create_shop è quella vera della migrazione (la preparazione
+// globale non crea più la versione provvisoria di NEG-T02). Il controllo è una funzione che riceve un client, provata
 // anche sul caso che deve fallire, in una transazione del proprietario poi annullata.
 
 type Role = 'app_user' | 'app_worker';
@@ -81,6 +81,11 @@ const MUST_EXIST = [
   // ACC-T06: la lettura e la riserva dell'invito (03 r. 171-174; 02 §Funzioni di piattaforma).
   'invitation_lookup(text)',
   'invitation_claim(text)',
+  // ADM-T01: la data di nomina, la riserva del link di registrazione della passkey e la creazione del negozio
+  // definitiva (07 §Area e accesso; note (6), (7) e (16) di NEG-T02).
+  'platform_admin_since(text)',
+  'admin_enrollment_claim(text)',
+  'admin_create_shop(text, text, text, text, text, text, text, jsonb, boolean)',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -215,7 +220,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006 ACC-020: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05 e di ACC-T06 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim)', async () => {
+  it('NEG-006 ACC-020 ADM-011: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06 e di ADM-T01 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

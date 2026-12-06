@@ -192,6 +192,14 @@ describe('permessi dei ruoli di runtime', () => {
     }
   });
 
+  it('NEG-012 ADM-011: la lettura del catalogo vede la tabella admin_enrollment_tokens di ADM-T01, con la sua voce vuota: nessun permesso ai ruoli di runtime (controllo positivo)', async () => {
+    expect(await tablesOf(owner(), 'public')).toContain('admin_enrollment_tokens');
+    expect(TABLE_PRIVILEGES).toHaveProperty('admin_enrollment_tokens');
+    expect(TABLE_PRIVILEGES.admin_enrollment_tokens).toEqual({});
+    const grants = (await effectiveTableGrants(owner(), 'public')).map(grantKey);
+    expect(grants.filter((grant) => grant.startsWith('admin_enrollment_tokens '))).toEqual([]);
+  });
+
   it('NEG-012: il controllo segnala un permesso in più, un permesso mancante, una tabella senza voce, un permesso in più sullo schema e i permessi concedibili', async () => {
     const client = await owner().connect();
     try {

@@ -2,8 +2,10 @@
 // prima di ogni endpoint; ACC-T03). Funzione pura: la sessione, i fattori dell'utente (righe di passkey e
 // user.twoFactorEnabled; una riga di twoFactor non verificata non conta) e l'ora arrivano dall'hook.
 // - Sessione enrollment: solo la registrazione della passkey (la durata di 30 minuti la applica checkSessionPolicy).
-// - Amministratori della piattaforma, su ogni host: solo sessioni passkey recenti (il confronto della passkey con la
-//   data di nomina lo aggiunge ADM-T01).
+// - Amministratori della piattaforma, su ogni host: solo sessioni passkey recenti e, per le aggiunte (add-passkey,
+//   add-totp), una passkey della sessione creata dopo la data di nomina (ADM-T01, 07 nota (6) del piano): senza le
+//   due date, o con la passkey non successiva alla nomina, PASSKEY_REQUIRED. Le rimozioni e la rigenerazione dei
+//   codici non guardano le date.
 // - Sessione password: mai una rimozione; un'aggiunta solo se l'utente non ha fattori e la sessione viene da
 //   invites/accept con un accesso di meno di 5 minuti, oppure è confermata dal link (factorEnrollUntil nel futuro);
 //   altrimenti FACTOR_ENROLL_CONFIRMATION_REQUIRED, o RECENT_STRONG_AUTH_REQUIRED se l'utente ha già un fattore.
@@ -38,9 +40,14 @@ export interface FactorRuleInput {
   factors: UserFactors;
   isPlatformAdmin: boolean;
   now: Date;
+  /** platform_admin_since(userId), solo per un amministratore (ADM-T01): la data di nomina, null se manca. */
+  platformAdminSince?: Date | null;
+  /** createdAt della passkey indicata da session.passkeyId (letta per id e utente), null se manca (ADM-T01). */
+  passkeyCreatedAt?: Date | null;
 }
 
-export type FactorRuleCode = 'RECENT_STRONG_AUTH_REQUIRED' | 'FACTOR_ENROLL_CONFIRMATION_REQUIRED' | 'LAST_FACTOR';
+export type FactorRuleCode =
+  'RECENT_STRONG_AUTH_REQUIRED' | 'FACTOR_ENROLL_CONFIRMATION_REQUIRED' | 'LAST_FACTOR' | 'PASSKEY_REQUIRED';
 
 export type FactorRuleDecision = { allowed: true } | { allowed: false; code: FactorRuleCode };
 
@@ -58,6 +65,14 @@ export function isRecentAuth(authenticatedAt: Date, now: Date): boolean {
   return Number.isFinite(elapsed) && elapsed < RECENT_AUTH_MS;
 }
 
+/** Vero se la passkey è stata creata dopo la nomina (strettamente); falso se manca una delle due date. */
+export function isCreatedAfter(createdAt: Date | null | undefined, since: Date | null | undefined): boolean {
+  if (createdAt == null || since == null) return false;
+  const created = new Date(createdAt).getTime();
+  const nominated = new Date(since).getTime();
+  return Number.isFinite(created) && Number.isFinite(nominated) && created > nominated;
+}
+
 /** La decisione di ACC-008 per il cambio dato. */
 export function checkFactorChange({
   change,
@@ -65,11 +80,14 @@ export function checkFactorChange({
   factors,
   isPlatformAdmin,
   now,
+  platformAdminSince,
+  passkeyCreatedAt,
 }: FactorRuleInput): FactorRuleDecision {
   const recent = isRecentAuth(session.authenticatedAt, now);
   if (session.kind === 'enrollment') return change === 'add-passkey' ? ALLOWED : deny('RECENT_STRONG_AUTH_REQUIRED');
   if (isPlatformAdmin) {
     if (session.kind !== 'passkey' || !recent) return deny('RECENT_STRONG_AUTH_REQUIRED');
+    if (isAddition(change) && !isCreatedAfter(passkeyCreatedAt, platformAdminSince)) return deny('PASSKEY_REQUIRED');
   } else if (session.kind === 'password') {
     const hasFactors = factors.passkeys > 0 || factors.totpEnabled;
     if (!isAddition(change) || hasFactors) return deny('RECENT_STRONG_AUTH_REQUIRED');

@@ -14,9 +14,14 @@ import {
 // - LAST_FACTOR: la rimozione lascerebbe l'utente senza fattori;
 // - RECENT_STRONG_AUTH_REQUIRED: ogni altro caso (sessione non abbastanza forte o non recente; lo stesso codice di
 //   POST /api/account/recovery-phone, 03 §Endpoint dell'account).
-// Per gli amministratori della piattaforma vale la variante di ACC-008 per la parte di ACC-T03: solo sessioni
-// `passkey` (più la sessione `enrollment` per la registrazione della passkey); il controllo della data della passkey
-// rispetto alla nomina lo aggiunge ADM-T01.
+// Per gli amministratori della piattaforma vale la variante di ACC-008: solo sessioni `passkey` (più la sessione
+// `enrollment` per la registrazione della passkey) e, da ADM-T01 (07, nota (6) del piano), per le aggiunte
+// (`add-passkey`, `add-totp`) con una sessione `passkey` recente anche la data della passkey della sessione: l'input
+// porta `platformAdminSince` (platform_admin_since dell'utente) e `passkeyCreatedAt` (createdAt della passkey indicata
+// da passkeyId, letta per id e utente; null se passkeyId è nullo o la riga manca), e senza una data della passkey
+// successiva alla nomina il rifiuto è PASSKEY_REQUIRED (anche il 403 dell'hook). Prima si controllano tipo e
+// recentezza della sessione (RECENT_STRONG_AUTH_REQUIRED), poi le date. Le rimozioni, la rigenerazione dei codici e la
+// sessione enrollment non guardano le date; per chi non è amministratore le date non contano.
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -45,8 +50,16 @@ interface RuleCase {
   session: Session;
   factors: Factors;
   admin?: boolean;
-  expected: 'ok' | 'RECENT_STRONG_AUTH_REQUIRED' | 'FACTOR_ENROLL_CONFIRMATION_REQUIRED' | 'LAST_FACTOR';
+  /** platform_admin_since e createdAt della passkey della sessione (ADM-T01); senza, i due campi non si passano. */
+  dates?: { since: Date | null; passkeyCreatedAt: Date | null };
+  expected:
+    'ok' | 'RECENT_STRONG_AUTH_REQUIRED' | 'FACTOR_ENROLL_CONFIRMATION_REQUIRED' | 'LAST_FACTOR' | 'PASSKEY_REQUIRED';
 }
+
+/** La nomina di un'ora fa e una passkey creata dopo (ADM-T01). */
+const NOMINATED = ago(HOUR);
+const PASSKEY_AFTER = { since: NOMINATED, passkeyCreatedAt: ago(30 * MINUTE) };
+const PASSKEY_BEFORE = { since: NOMINATED, passkeyCreatedAt: ago(2 * HOUR) };
 
 const FRESH = 4 * MINUTE + 59 * SECOND;
 const STALE = 5 * MINUTE + SECOND;
@@ -246,11 +259,146 @@ const CASES: RuleCase[] = [
     expected: 'RECENT_STRONG_AUTH_REQUIRED',
   },
   {
-    label: 'amministratore, TOTP, sessione passkey recente',
+    label: 'amministratore, TOTP, sessione passkey recente, passkey creata dopo la nomina',
     change: 'add-totp',
     session: session('passkey', 10 * SECOND),
     factors: ONE_PASSKEY,
     admin: true,
+    dates: PASSKEY_AFTER,
+    expected: 'ok',
+  },
+  // --- Amministratori, ADM-T01: la passkey della sessione creata dopo la nomina, per le aggiunte ---
+  {
+    label: 'amministratore, passkey, sessione passkey recente, passkey creata dopo la nomina',
+    change: 'add-passkey',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: PASSKEY_AFTER,
+    expected: 'ok',
+  },
+  {
+    label: 'amministratore, passkey, sessione passkey recente, passkey creata 1 millisecondo dopo la nomina',
+    change: 'add-passkey',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: { since: NOMINATED, passkeyCreatedAt: new Date(NOMINATED.getTime() + 1) },
+    expected: 'ok',
+  },
+  {
+    label: 'amministratore, passkey, sessione passkey recente, passkey creata prima della nomina',
+    change: 'add-passkey',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: PASSKEY_BEFORE,
+    expected: 'PASSKEY_REQUIRED',
+  },
+  {
+    label: 'amministratore, TOTP, sessione passkey recente, passkey creata prima della nomina',
+    change: 'add-totp',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: PASSKEY_BEFORE,
+    expected: 'PASSKEY_REQUIRED',
+  },
+  {
+    label: 'amministratore, passkey, sessione passkey recente, passkey creata nell’istante della nomina',
+    change: 'add-passkey',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: { since: NOMINATED, passkeyCreatedAt: NOMINATED },
+    expected: 'PASSKEY_REQUIRED',
+  },
+  {
+    label: 'amministratore, TOTP, sessione passkey recente, passkey della sessione mancante (passkeyId nullo)',
+    change: 'add-totp',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: { since: NOMINATED, passkeyCreatedAt: null },
+    expected: 'PASSKEY_REQUIRED',
+  },
+  {
+    label: 'amministratore, passkey, sessione passkey recente, data di nomina nulla',
+    change: 'add-passkey',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: { since: null, passkeyCreatedAt: ago(30 * MINUTE) },
+    expected: 'PASSKEY_REQUIRED',
+  },
+  {
+    label: 'amministratore, passkey, sessione passkey recente, senza le date',
+    change: 'add-passkey',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    admin: true,
+    expected: 'PASSKEY_REQUIRED',
+  },
+  {
+    label: 'amministratore, passkey, sessione passkey di 5 minuti e 1 secondo, passkey dopo la nomina',
+    change: 'add-passkey',
+    session: session('passkey', STALE),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: PASSKEY_AFTER,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, passkey, sessione passkey di 5 minuti e 1 secondo, passkey prima della nomina',
+    change: 'add-passkey',
+    session: session('passkey', STALE),
+    factors: ONE_PASSKEY,
+    admin: true,
+    dates: PASSKEY_BEFORE,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, passkey, sessione password_totp recente, passkey dopo la nomina',
+    change: 'add-passkey',
+    session: session('password_totp', 10 * SECOND),
+    factors: PASSKEY_AND_TOTP,
+    admin: true,
+    dates: PASSKEY_AFTER,
+    expected: 'RECENT_STRONG_AUTH_REQUIRED',
+  },
+  {
+    label: 'amministratore, passkey, sessione enrollment di 6 minuti, senza le date',
+    change: 'add-passkey',
+    session: session('enrollment', 6 * MINUTE),
+    factors: NO_FACTORS,
+    admin: true,
+    expected: 'ok',
+  },
+  {
+    label:
+      'amministratore, rimozione di una passkey, sessione passkey recente, passkey prima della nomina, due passkey',
+    change: 'remove-passkey',
+    session: session('passkey', 10 * SECOND),
+    factors: TWO_PASSKEYS,
+    admin: true,
+    dates: PASSKEY_BEFORE,
+    expected: 'ok',
+  },
+  {
+    label: 'amministratore, codici di recupero, sessione passkey recente, passkey prima della nomina',
+    change: 'regenerate-backup-codes',
+    session: session('passkey', 10 * SECOND),
+    factors: PASSKEY_AND_TOTP,
+    admin: true,
+    dates: PASSKEY_BEFORE,
+    expected: 'ok',
+  },
+  {
+    label: 'non amministratore, passkey, sessione passkey recente, date di una passkey precedente (non contano)',
+    change: 'add-passkey',
+    session: session('passkey', 10 * SECOND),
+    factors: ONE_PASSKEY,
+    dates: PASSKEY_BEFORE,
     expected: 'ok',
   },
   {
@@ -374,8 +522,13 @@ const CASES: RuleCase[] = [
 ];
 
 describe('checkFactorChange', () => {
-  it.each(CASES)('ACC-008: $label → $expected', ({ change, session: value, factors, admin, expected }) => {
-    const decision = checkFactorChange({ change, session: value, factors, isPlatformAdmin: admin ?? false, now: NOW });
+  it.each(CASES)('ACC-008: $label → $expected', ({ change, session: value, factors, admin, dates, expected }) => {
+    const input: FactorRuleInput = { change, session: value, factors, isPlatformAdmin: admin ?? false, now: NOW };
+    if (dates !== undefined) {
+      input.platformAdminSince = dates.since;
+      input.passkeyCreatedAt = dates.passkeyCreatedAt;
+    }
+    const decision = checkFactorChange(input);
     expect(decision).toEqual(expected === 'ok' ? { allowed: true } : { allowed: false, code: expected });
   });
 

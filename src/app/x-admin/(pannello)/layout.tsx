@@ -1,0 +1,18 @@
+// Il layout delle pagine del pannello (07 §Area e accesso; ADM-T01, nota (8) del piano), nel gruppo (pannello), che
+// non cambia gli indirizzi. Contiene solo il nome del pannello, il collegamento «Nuovo negozio» e il pulsante «Esci»:
+// non controlla l'accesso (in Next.js il layout non è un confine di sicurezza) e non mostra dati. Ogni pagina e azione
+// server chiama requireAdmin da sé.
+import Link from 'next/link';
+import type { ReactNode } from 'react';
+import { SignOutButton } from './sign-out-button';
+
+export default function AdminPanelLayout({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <nav aria-label="Pannello">
+        <Link href="/">Pannello amministratore</Link> <Link href="/negozi/nuovo">Nuovo negozio</Link> <SignOutButton />
+      </nav>
+      {children}
+    </>
+  );
+}

@@ -115,6 +115,10 @@ const PROJECT_CODES = new Set([
   'TERMS_REQUIRED',
   'INVALID_NAME',
   'INVITATION_IN_PROGRESS',
+  // Pannello (07 ADM-011; ADM-T01): il link di registrazione della passkey non più valido e la variante amministratore
+  // di ACC-008 (passkey registrata prima della nomina).
+  'ENROLLMENT_LINK_INVALID',
+  'PASSKEY_REQUIRED',
 ]);
 
 /** Il testo di un codice noto: un codice di Better Auth, dei plugin o del browser, o un codice del progetto. */

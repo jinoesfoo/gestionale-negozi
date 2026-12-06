@@ -18,7 +18,8 @@
 //   gli hook prima degli endpoint girano nell'ordine dei plugin, e il suo su /reset-password deve leggere la riga del
 //   token solo dopo i controlli dell'host e dell'elenco consentito di sessionPolicy (03, riga di ACC-T03, nota (t)
 //   della sesta revisione); invites (ACC-T06) dopo pwnedCheck: non ha hook, e i suoi endpoint non dipendono
-//   dall'ordine (03 §Better Auth, «e i plugin del progetto `invites` e `sessionPolicy`»).
+//   dall'ordine (03 §Better Auth, «e i plugin del progetto `invites` e `sessionPolicy`»); admin-enrollment (ADM-T01,
+//   07 nota (5) del piano) dopo invites, con il solo endpoint /admin-enrollment/start, senza hook.
 // - Limitatore per IP acceso in ogni ambiente, su database, con le regole di rate-limit.ts (ACC-004, ACC-T04); l'IP del
 //   client si legge dal solo x-forwarded-for, che Caddy sovrascrive. Telemetria spenta.
 // - Recupero della password (ACC-013, ACC-T04): link di 30 minuti, salvato come hash (verification.storeIdentifier),
@@ -42,6 +43,7 @@ import { passkey } from '@better-auth/passkey';
 import type { BetterAuthOptions } from 'better-auth';
 import { twoFactor } from 'better-auth/plugins';
 import { platform } from '@/config/platform';
+import { adminEnrollment } from './admin-enrollment';
 import { loginHosts } from './host-endpoints';
 import { invites } from './invites';
 import { describeDevice } from './new-device';
@@ -154,6 +156,7 @@ export function authOptions({ publicBaseDomain }: AuthOptionsInput) {
       sessionPolicy({ publicBaseDomain: domain }),
       pwnedCheck(),
       invites({ publicBaseDomain: domain }),
+      adminEnrollment(),
     ],
   } satisfies BetterAuthOptions;
 }

@@ -3293,7 +3293,39 @@ Rotazioni di `SHOP_SECRETS_KEY` (data, server):
 
 ### ADM-T01
 
-_Da scrivere in ADM-T01:_ nomina degli amministratori del pannello con `admin:grant`.
+Nomina e revoca degli amministratori della piattaforma, che entrano nel pannello `https://admin.<dominio>` solo con una passkey registrata dal link di nomina (07 §Area e accesso, ADM-001, ADM-011; nota (12) del piano di ADM-T01). I comandi li lancia l'utente, dal server con il suo utente amministrativo (`ssh prod-admin`, oppure `ssh test-admin` sul server di test), come `admin:reset-2fa` qui sotto: l'email e il link non passano dalla chat. Durante un rilascio o un backup `/srv/app/dc run` aspetta il blocco al più 10 minuti, poi esce con il codice 75 senza lanciare il comando, che si rilancia più tardi.
+
+**Nomina (o nuovo link di registrazione):**
+
+```bash
+sudo -u deploy /srv/app/dc run --rm migrate node dist/cli.js admin:grant <email>
+```
+
+In una sola transazione il comando:
+- crea l'utente se manca, senza password (entra solo con la passkey);
+- lo nomina: se era già amministratore la nomina resta com'è, se era stato revocato si riattiva con una data di nomina nuova (una passkey registrata prima non vale per il pannello);
+- cancella tutte le sue passkey e chiude tutte le sue sessioni, su `app` e su `admin`;
+- annulla il suo link non usato, se c'era, e ne crea uno nuovo, valido 30 minuti e usabile una volta sola;
+- scrive `admin_granted` nel registro della piattaforma.
+
+Stampa quante passkey ha cancellato e quante sessioni ha chiuso, e il link `https://admin.<dominio>/registra-passkey/<token>` su una riga sua. Codici d'uscita: `0` riuscito; `2` uso sbagliato (email mancante o non valida, un'opzione o un argomento in più), nulla è cambiato; `1` errore, si rilancia; `75` blocco di `dc` occupato.
+
+Poi:
+1. **Il link** si manda dalla casella dell'amministratore all'indirizzo della persona nominata, entro 30 minuti: è una credenziale, mai in chat né in un ticket. Non parte nessuna email automatica.
+2. **La registrazione.** La persona apre il link: la pagina mostra solo il pulsante «Conferma e registra la passkey» (aprire il link non lo consuma). Alla conferma il link si consuma e il dispositivo chiede impronta, volto o PIN; a registrazione avvenuta la pagina dice «Passkey registrata» e rimanda a `https://admin.<dominio>/accedi`, dove si entra con «Entra con la passkey». Il pannello non accetta password né app di autenticazione.
+3. **Link scaduto, già usato o registrazione non riuscita dopo la conferma:** si rilancia `admin:grant` con la stessa email, che annulla il link precedente e ne stampa uno nuovo (e cancella di nuovo le passkey). Una pagina che risponde «Su questo account è in corso il ripristino dei metodi di accesso» viene da un `admin:reset-2fa` di meno di 2 minuti prima: si riprova dopo, con lo stesso link.
+
+**Revoca:**
+
+```bash
+sudo -u deploy /srv/app/dc run --rm migrate node dist/cli.js admin:revoke <email>
+```
+
+Toglie il ruolo (la riga resta, con `active = false`), chiude tutte le sessioni dell'utente, annulla il suo link non usato e scrive `admin_revoked` nel registro; stampa quante sessioni ha chiuso. Le passkey e l'account restano: l'utente, se è anche membro di un negozio, continua a entrare su `app`. Codici d'uscita: `0` riuscita; `3` nessuna nomina attiva per quell'email (utente sconosciuto, non amministratore o già revocato), nulla è cambiato; `2` uso sbagliato; `1` errore; `75` blocco di `dc` occupato. Una nuova nomina si fa con `admin:grant`, che riattiva la riga con una data di nomina nuova.
+
+**Passkey persa:** `admin:reset-2fa` (sottosezione ACC-T04b qui sotto, compresa la verifica d'identità), poi, dopo la quarantena, `admin:grant` con la stessa email (passo 6 di quella procedura).
+
+Nessuna prova automatica di questa procedura sui server: la esercita il collaudo (09).
 
 ### ACC-T04b
 

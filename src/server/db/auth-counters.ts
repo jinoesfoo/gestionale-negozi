@@ -7,7 +7,9 @@
 // email non si accoda) e is_platform_admin. ACC-T04 vi aggiunge i contatori (login_failures e two_factor_failures,
 // ACC-004), known_logins con la riga new_device_login (ACC-005), la riserva dell'invio del link di recupero e la
 // cancellazione delle righe 2fa-* e degli altri link (ACC-013). ACC-T04b vi aggiunge la riserva del cambio del numero
-// di telefono di recupero (ACC-006, r. 122), con lo stesso aiuto della riserva del link. Ogni istruzione dei contatori
+// di telefono di recupero (ACC-006, r. 122), con lo stesso aiuto della riserva del link. ADM-T01 vi aggiunge la conferma
+// del link di registrazione della passkey del pannello (claimAdminEnrollment, in una transazione) e le date della
+// variante amministratore di ACC-008 e di requireAdmin (adminPasskeyDates). Ogni istruzione dei contatori
 // e di known_logins passa dalla funzione `query`, cioè da pool.query, una per richiesta e senza transazione (03, note
 // della fase test di ACC-T04, (j)); le due riserve sono le uniche in una transazione, perché serve loro il blocco
 // consultivo.
@@ -15,6 +17,7 @@ import type { PoolClient, QueryResultRow } from 'pg';
 import { getPool } from './client';
 import { toDbError } from './errors';
 import { validIp } from './platform-audit';
+import { ACCOUNT_RESET_LOCK_PREFIX } from './two-factor-reset';
 
 async function query<T extends QueryResultRow>(text: string, values: unknown[]): Promise<T[]> {
   try {
@@ -174,6 +177,75 @@ export async function consumeFactorEnrollRow(identifier: string, userId: string)
 export async function isPlatformAdmin(userId: string): Promise<boolean> {
   const [row] = await query<{ admin: boolean }>('SELECT public.is_platform_admin($1) AS admin', [userId]);
   return row?.admin === true;
+}
+
+// --- Pannello dell'amministratore della piattaforma (07 §Area e accesso, ADM-011; ADM-T01, note (5)-(7)) ---
+
+/** L'esito della conferma di un link di registrazione della passkey del pannello. */
+export type AdminEnrollmentClaim =
+  | { ok: true; userId: string }
+  /** Link non valido (già usato, scaduto, inesistente) o utente non più amministratore: il link resta com'era. */
+  | { ok: false; reason: 'invalid' }
+  /** Account bloccato da admin:reset-2fa: il link non è consumato. */
+  | { ok: false; reason: 'reset_lock' };
+
+/** Annulla la transazione della conferma senza un errore del database. */
+class ClaimRefused extends Error {
+  constructor(readonly reason: 'invalid' | 'reset_lock') {
+    super(`Conferma del link annullata (${reason}).`);
+  }
+}
+
+/**
+ * La conferma del link (ADM-T01, nota (5) del piano), in una sola transazione: admin_enrollment_claim(hash), poi la
+ * riga account-reset-lock:<id> valida di verification (ACC-T04b) e platform_admin_since(id). Con il blocco o con
+ * l'utente non più amministratore la transazione si annulla e il link resta non usato; un errore di lettura risale.
+ */
+export async function claimAdminEnrollment(tokenHash: string): Promise<AdminEnrollmentClaim> {
+  try {
+    return await inTransaction(async (client) => {
+      const claimed = await client.query<{ userId: string | null }>(
+        'SELECT public.admin_enrollment_claim($1) AS "userId"',
+        [tokenHash],
+      );
+      const userId = claimed.rows[0]?.userId ?? null;
+      if (userId === null) throw new ClaimRefused('invalid');
+      const lock = await client.query(
+        `SELECT 1 FROM public."verification"
+          WHERE "identifier" = $1 AND "value" = $2 AND "expiresAt" > now() LIMIT 1`,
+        [`${ACCOUNT_RESET_LOCK_PREFIX}${userId}`, userId],
+      );
+      if ((lock.rowCount ?? 0) > 0) throw new ClaimRefused('reset_lock');
+      const admin = await client.query<{ since: Date | null }>('SELECT public.platform_admin_since($1) AS since', [
+        userId,
+      ]);
+      if ((admin.rows[0]?.since ?? null) === null) throw new ClaimRefused('invalid');
+      return { ok: true, userId } as const;
+    });
+  } catch (error) {
+    if (error instanceof ClaimRefused) return { ok: false, reason: error.reason };
+    throw error;
+  }
+}
+
+export interface AdminPasskeyDates {
+  /** platform_admin_since(userId): la data di nomina, null se l'utente non è un amministratore attivo. */
+  platformAdminSince: Date | null;
+  /** passkey."createdAt" della passkey con quell'id **e** di quell'utente, null se manca (o senza passkeyId). */
+  passkeyCreatedAt: Date | null;
+}
+
+/**
+ * La data di nomina dell'amministratore e la data di creazione della passkey della sessione, in una query (ADM-T01,
+ * note (6) e (7)): la passkey si cerca per id e utente, e un passkeyId nullo non trova nessuna riga.
+ */
+export async function adminPasskeyDates(userId: string, passkeyId: string | null): Promise<AdminPasskeyDates> {
+  const [row] = await query<{ since: Date | null; createdAt: Date | null }>(
+    `SELECT public.platform_admin_since($1) AS since,
+            (SELECT p."createdAt" FROM public."passkey" AS p WHERE p."id" = $2 AND p."userId" = $1) AS "createdAt"`,
+    [userId, passkeyId],
+  );
+  return { platformAdminSince: row?.since ?? null, passkeyCreatedAt: row?.createdAt ?? null };
 }
 
 // --- Ritardo per email dei login con password (03 ACC-004, login_failures; ACC-T04) ---

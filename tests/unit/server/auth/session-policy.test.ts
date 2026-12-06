@@ -7,8 +7,8 @@ import { beforeSessionCreate, checkSessionPolicy, sessionPolicy } from '@/server
 // endpoint lancia (nessuna sessione della fase 0 nasce fuori da un endpoint; fuori da un endpoint il contesto vale
 // undefined, non null), su /sign-in/email scrive kind, originHost (dall'header Host), rememberMe (da expiresAt: più di
 // metà di session.expiresIn), authenticatedAt, fromInvite e factorEnrollUntil senza copiare nulla dalla sessione del
-// contesto; ACC-T03 aggiunge gli altri login e le rotazioni (in fondo al file), e l'hook rifiuta ancora i percorsi di
-// ACC-T06 e ADM-T01.
+// contesto; ACC-T03 aggiunge gli altri login e le rotazioni (in fondo al file), ACC-T06 /invites/accept e ADM-T01
+// /admin-enrollment/start (07, nota (5) del piano: la sessione `enrollment` creata dal plugin admin-enrollment).
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -278,8 +278,8 @@ describe('hook session.create.before', () => {
     expect((data.authenticatedAt as Date).getFullYear()).toBeGreaterThan(2000);
   });
 
-  it.each(['/admin-enrollment/start', '/passkey/verify-registration', '/sign-up/email', '/update-user'])(
-    "ACC-003: l'hook rifiuta la creazione di una sessione su %s con 403 «Questo percorso non crea sessioni.» (admin-enrollment/start arriva con ADM-T01; /passkey/verify-registration non crea sessioni)",
+  it.each(['/passkey/verify-registration', '/sign-up/email', '/update-user'])(
+    "ACC-003: l'hook rifiuta la creazione di una sessione su %s con 403 «Questo percorso non crea sessioni.» (/passkey/verify-registration non crea sessioni)",
     async (path) => {
       await expect(
         beforeSessionCreate(pendingSession(30 * DAY), endpointContext(path, 'app.localhost:3000')),
@@ -317,6 +317,91 @@ describe('hook session.create.before', () => {
   it('ACC-007: su /invites/accept rememberMe resta falso anche se la scadenza scritta da Better Auth è di 30 giorni', async () => {
     const data = await hookData(pendingSession(30 * DAY), endpointContext('/invites/accept', 'app.localhost:3000'));
     expect(data).toMatchObject({ kind: 'password', rememberMe: false, fromInvite: true });
+  });
+});
+
+// ADM-T01 (07 §Area e accesso, ADM-011; 03 §Plugin `sessionPolicy`, prima regola, r. 104 e r. 111; nota (5) del piano):
+// /admin-enrollment/start è un percorso di login. Il plugin admin-enrollment chiama createSession con i campi della
+// sessione `enrollment` (kind 'enrollment', rememberMe falso, authenticatedAt dell'istante della conferma), e l'hook li
+// tiene così come sono, senza copiare nulla dalla sessione del contesto; imposta originHost dall'header Host,
+// passkeyId, fromInvite e factorEnrollUntil nulli. Una sessione in creazione su quel percorso con un kind diverso da
+// enrollment (o senza kind) è rifiutata con il 403 dei percorsi che non creano sessioni. Il blocco di admin:reset-2fa
+// vale anche qui (409 ACCOUNT_RESET_IN_PROGRESS).
+describe('hook session.create.before su /admin-enrollment/start (ADM-T01)', () => {
+  const ENROLLMENT_PATH = '/admin-enrollment/start';
+  const ADMIN_HOST = 'admin.localhost:3000';
+
+  it('ADM-011 ACC-003: tiene kind enrollment, rememberMe falso e authenticatedAt del plugin, imposta originHost dall’header Host e azzera passkeyId, fromInvite e factorEnrollUntil', async () => {
+    const confirmedAt = new Date(Date.now() - 2 * SECOND);
+    const pending = pendingSession(DAY, {
+      kind: 'enrollment',
+      rememberMe: false,
+      authenticatedAt: confirmedAt,
+      passkeyId: 'passkey-inventata',
+      fromInvite: true,
+      factorEnrollUntil: new Date(Date.now() + HOUR),
+    });
+    const data = await hookData(pending, endpointContext(ENROLLMENT_PATH, ADMIN_HOST));
+    expect(data).toMatchObject({
+      userId: USER_ID,
+      kind: 'enrollment',
+      rememberMe: false,
+      originHost: ADMIN_HOST,
+      passkeyId: null,
+      fromInvite: null,
+      factorEnrollUntil: null,
+    });
+    expect((data.authenticatedAt as Date).getTime()).toBe(confirmedAt.getTime());
+  });
+
+  it('ADM-011 ACC-003: con una sessione passkey dello stesso utente nel contesto non copia nulla: la sessione resta enrollment', async () => {
+    const current = {
+      session: { userId: USER_ID, kind: 'passkey', authenticatedAt: new Date(0), rememberMe: true, passkeyId: 'pk-1' },
+      user: { id: USER_ID },
+    };
+    const pending = pendingSession(DAY, { kind: 'enrollment', rememberMe: false, authenticatedAt: new Date() });
+    const data = await hookData(pending, endpointContext(ENROLLMENT_PATH, ADMIN_HOST, current));
+    expect(data).toMatchObject({ kind: 'enrollment', rememberMe: false, passkeyId: null, originHost: ADMIN_HOST });
+  });
+
+  it.each([
+    ['kind passkey', { kind: 'passkey', rememberMe: false, authenticatedAt: new Date() }],
+    ['kind password', { kind: 'password', rememberMe: false, authenticatedAt: new Date() }],
+    ['senza kind', { rememberMe: false, authenticatedAt: new Date() }],
+  ])(
+    'ADM-011 ACC-003: una sessione su /admin-enrollment/start con %s è rifiutata con 403 «Questo percorso non crea sessioni.»',
+    async (_label, fields) => {
+      await expect(
+        beforeSessionCreate(pendingSession(DAY, fields), endpointContext(ENROLLMENT_PATH, ADMIN_HOST)),
+      ).rejects.toMatchObject(NOT_A_SESSION_PATH);
+    },
+  );
+
+  it('ACC-014 ADM-011: con la riga account-reset-lock: valida dell’utente la sessione enrollment non nasce, con 409 ACCOUNT_RESET_IN_PROGRESS', async () => {
+    const lookup = vi.fn(async (identifier: string) =>
+      identifier === `account-reset-lock:${USER_ID}`
+        ? {
+            id: 'riga-del-blocco',
+            identifier,
+            value: USER_ID,
+            expiresAt: new Date(Date.now() + 2 * MINUTE),
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }
+        : null,
+    );
+    const ctx = {
+      path: ENROLLMENT_PATH,
+      headers: new Headers({ host: ADMIN_HOST }),
+      body: {},
+      context: { session: null, internalAdapter: { findVerificationValue: lookup } },
+    } as unknown as HookContext;
+    const pending = pendingSession(DAY, { kind: 'enrollment', rememberMe: false, authenticatedAt: new Date() });
+    await expect(beforeSessionCreate(pending, ctx)).rejects.toMatchObject({
+      statusCode: 409,
+      body: { code: 'ACCOUNT_RESET_IN_PROGRESS' },
+    });
+    expect(lookup).toHaveBeenCalledWith(`account-reset-lock:${USER_ID}`);
   });
 });
 
