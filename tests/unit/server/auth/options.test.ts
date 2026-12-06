@@ -101,8 +101,9 @@ describe('plugin', () => {
   // sessionPolicy dopo twoFactor e passkey (i suoi hook dopo gli endpoint vedono newSession già sistemata da
   // twoFactor); pwnedCheck dopo sessionPolicy, così il suo hook prima di /reset-password gira dopo i controlli
   // dell'host e dell'elenco consentito di sessionPolicy (03, riga di ACC-T03, nota (t) della sesta revisione). Da
-  // ACC-T06 invites dopo pwnedCheck (piano, punto (4)): non ha hook, e i suoi endpoint non dipendono dall'ordine.
-  it('ACC-002 ACC-005 ACC-008 ACC-020: i plugin sono twoFactor, passkey, sessionPolicy, pwnedCheck e invites, in questo ordine', () => {
+  // ACC-T06 invites dopo pwnedCheck (piano, punto (4)): non ha hook, e i suoi endpoint non dipendono dall'ordine. Da
+  // ADM-T01 admin-enrollment dopo invites (07, nota (5) del piano): l'endpoint /admin-enrollment/start, senza hook.
+  it('ACC-002 ACC-005 ACC-008 ACC-020 ADM-011: i plugin sono twoFactor, passkey, sessionPolicy, pwnedCheck, invites e admin-enrollment, in questo ordine', () => {
     for (const options of [PRODUCTION, LOCAL]) {
       expect(pluginsOf(options).map((plugin) => plugin.id)).toEqual([
         'two-factor',
@@ -110,6 +111,7 @@ describe('plugin', () => {
         'session-policy',
         'pwned-check',
         'invites',
+        'admin-enrollment',
       ]);
     }
   });

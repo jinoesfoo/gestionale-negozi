@@ -30,6 +30,11 @@
 //   login riuscito) e, ultimo su ogni percorso di login, il browser nuovo di ACC-005 (new-device.ts): così un suo errore
 //   non salta la pulizia dei contatori. Su /list-sessions (ACC-006, ACC-T04b) la risposta, solo se è un elenco, diventa
 //   publicSessionList(sessioni, adesso): niente campo token, niente sessioni scadute per ACC-007, nessuna scrittura.
+// - ADM-T01 (07, note (5) e (6) del piano): la sessione enrollment nasce su /admin-enrollment/start (plugin
+//   admin-enrollment, con i campi del plugin tenuti dall'hook di creazione); dopo /passkey/verify-registration la
+//   sessione enrollment si cancella e i suoi cookie scadono nella risposta; per le aggiunte di fattori di un
+//   amministratore con una sessione passkey la passkey della sessione deve essere stata creata dopo la nomina
+//   (adminPasskeyDates, altrimenti 403 PASSKEY_REQUIRED).
 // - Gli endpoint factor-enroll/* (factor-enroll.ts).
 // - checkSessionPolicy(session, now), funzione pura delle durate di ACC-007, ed enforceSessionPolicy(session), che ne
 //   applica la decisione con l'adattatore interno di Better Auth: revoca la sessione scaduta o aggiorna lastActivityAt.
@@ -40,10 +45,11 @@
 import { tryGetCurrentAuthEndpointContext } from '@better-auth/core/context';
 import { APIError, type BetterAuthPlugin, type GenericEndpointContext, type Session } from 'better-auth';
 import { createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api';
-import { setSessionCookie } from 'better-auth/cookies';
+import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies';
 import { parseUserOutput } from 'better-auth/db';
 import { withoutAddress } from '@/lib/errors';
 import {
+  adminPasskeyDates,
   deletePendingVerifications,
   deleteUnverifiedTwoFactor,
   findPasskey,
@@ -226,6 +232,12 @@ const ROTATION_PATHS = new Set([
   '/change-password',
 ]);
 
+/** La conferma del link di registrazione della passkey del pannello (plugin admin-enrollment, ADM-T01). */
+const ADMIN_ENROLLMENT_PATH = '/admin-enrollment/start';
+
+/** Il 403 dei percorsi che non creano sessioni. */
+const notASessionPath = () => new APIError('FORBIDDEN', { message: 'Questo percorso non crea sessioni.' });
+
 /** La sessione precedente nel contesto, se è dello stesso utente della sessione in creazione. */
 function previousSessionOf(ctx: GenericEndpointContext, userId: string): PolicySessionRow | null {
   const current = (ctx.context as { session?: { session?: PolicySessionRow } | null }).session;
@@ -285,10 +297,16 @@ function sessionData(session: PendingSession, ctx: GenericEndpointContext, host:
   if (ctx.path === INVITE_ACCEPT_PATH) {
     return { ...base, kind: 'password', rememberMe: false, fromInvite: true, authenticatedAt: now, passkeyId: null };
   }
-  const kind = LOGIN_KINDS.get(ctx.path);
-  if (kind === undefined) {
-    throw new APIError('FORBIDDEN', { message: 'Questo percorso non crea sessioni.' });
+  // ADM-T01, nota (5) del piano: la conferma del link di registrazione della passkey del pannello. Il plugin
+  // admin-enrollment crea la sessione con kind 'enrollment', rememberMe falso e authenticatedAt della conferma: l'hook li
+  // tiene, senza copiare nulla dalla sessione del contesto, e rifiuta ogni altro kind.
+  if (ctx.path === ADMIN_ENROLLMENT_PATH) {
+    if (session.kind !== 'enrollment') throw notASessionPath();
+    const confirmedAt = session.authenticatedAt instanceof Date ? session.authenticatedAt : now;
+    return { ...base, kind: 'enrollment', rememberMe: false, authenticatedAt: confirmedAt, passkeyId: null };
   }
+  const kind = LOGIN_KINDS.get(ctx.path);
+  if (kind === undefined) throw notASessionPath();
   const remaining = new Date(session.expiresAt).getTime() - now.getTime();
   const rememberMe =
     ctx.path === '/passkey/verify-authentication'
@@ -615,7 +633,14 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
     if (factorChange !== null && session !== undefined && loaded !== null) {
       const factors = await userFactors(loaded.user.id);
       if (path === '/two-factor/disable') state.totpWasEnabled = factors.totpEnabled;
+      // Variante amministratore (ADM-T01, nota (6) del piano): per le aggiunte con una sessione passkey, la data di
+      // nomina e quella della passkey della sessione (per id e utente), lette solo in questo caso.
+      const adminDates =
+        admin && session.kind === 'passkey' && (factorChange === 'add-passkey' || factorChange === 'add-totp')
+          ? await adminPasskeyDates(loaded.user.id, session.passkeyId ?? null)
+          : {};
       const decision = checkFactorChange({
+        ...adminDates,
         change: factorChange,
         session: {
           kind: session.kind,
@@ -708,6 +733,9 @@ export function sessionPolicy(options: SessionPolicyOptions = {}) {
         } finally {
           await ctx.context.internalAdapter.deleteSession(row.token);
         }
+        // ADM-T01, nota (5) del piano: anche i cookie della sessione chiusa scadono nella risposta (dopo un errore
+        // qui sopra la risposta è comunque un errore, e la riga della sessione non c'è più).
+        deleteSessionCookie(ctx);
       } else {
         await recordAdded();
         await ctx.context.internalAdapter.updateSession(row.token, { kind: 'passkey', authenticatedAt: new Date() });
@@ -895,4 +923,6 @@ const FACTOR_MESSAGES = {
   FACTOR_ENROLL_CONFIRMATION_REQUIRED:
     'Per attivare il primo metodo di accesso conferma il link che ti mandiamo per email.',
   LAST_FACTOR: "Questo è l'ultimo metodo di accesso: aggiungine prima un altro.",
+  PASSKEY_REQUIRED:
+    'Per cambiare i metodi di accesso di un amministratore serve un accesso con una passkey registrata dopo la nomina.',
 } as const;

@@ -4,7 +4,7 @@ import { eq, sql } from 'drizzle-orm';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
-import { afterAll, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import { audit } from '@/server/audit';
 import { closeDb } from '@/server/db/client';
 import { createDbContext, type NewShopInput, type Tx, withNewShop, withShop, withUser } from '@/server/db/context';
@@ -16,19 +16,32 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 // contesto (08 §Registro, OPS-020, OPS-021), con il ruolo vero: DATABASE_URL è app_user (progetto int-app). Le prove di
 // NEG-005 usano createDbContext su un pool di una sola connessione, così la connessione riusata è sicuramente la stessa.
 // I negozi li crea il proprietario e li cancella alla fine (le righe di registro seguono con ON DELETE CASCADE);
-// withNewShop usa la admin_create_shop provvisoria della preparazione globale (tests/setup/int-app-functions.ts).
+// withNewShop usa la admin_create_shop vera della migrazione di ADM-T01, che vuole un amministratore attivo (07, nota
+// (4) del piano): l'utente ADMIN e la sua riga di platform_admins li scrive il proprietario prima delle prove e li
+// cancella alla fine (la provvisoria di NEG-T02 non controllava l'amministratore).
 
 const TEST_ACTION = 'test_neg_t02';
 const USER = 'utente-neg-t02';
-const ADMIN = 'admin-neg-t02';
+const ADMIN = `admin-neg-t02-${randomUUID().slice(0, 8)}`;
 
 const owner = () => rolePool('owner');
 const created: string[] = [];
 const pools: Pool[] = [];
 
+beforeAll(async () => {
+  await owner().query(
+    `INSERT INTO public."user" ("id", "name", "email", "emailVerified", "createdAt", "updatedAt")
+     VALUES ($1, 'Amministratore NEG-T02', $2, true, now(), now())`,
+    [ADMIN, `${ADMIN}@prove.invalid`],
+  );
+  await owner().query('INSERT INTO public.platform_admins (user_id, active) VALUES ($1, true)', [ADMIN]);
+});
+
 afterAll(async () => {
   await owner().query('DELETE FROM public.shops WHERE id = ANY($1::uuid[])', [created]);
   await owner().query('DELETE FROM public.audit_log WHERE action = $1', [TEST_ACTION]);
+  // La riga di platform_admins segue l'utente (ON DELETE CASCADE).
+  await owner().query('DELETE FROM public."user" WHERE "id" = $1', [ADMIN]);
   await Promise.all(pools.map((pool) => pool.end()));
   await closeDb();
   await closeRolePools();
@@ -670,6 +683,21 @@ describe('withNewShop', () => {
     expect(shops.rowCount).toBe(0);
     const rows = await owner().query('SELECT 1 FROM public.audit_log WHERE object_id = $1', [captured]);
     expect(rows.rowCount).toBe(0);
+  });
+
+  it('ADM-003 NEG-006: withNewShop con un utente che non è amministratore della piattaforma dà un DbError 42501 e il negozio non esiste', async () => {
+    const input = newShopInput();
+    let called = false;
+    const error = await errorOf(
+      withNewShop(input, `utente-neg-t02-${randomUUID().slice(0, 8)}`, async () => {
+        called = true;
+      }),
+    );
+    expect(error).toBeInstanceOf(DbError);
+    expect(error).toMatchObject({ code: '42501' });
+    expect(called).toBe(false);
+    const shops = await owner().query('SELECT 1 FROM public.shops WHERE subdomain = $1', [input.subdomain]);
+    expect(shops.rowCount).toBe(0);
   });
 
   it('00§4.2: withNewShop con un sottodominio già usato dà un DbError 23505 con il nome del vincolo, senza cause né i valori passati', async () => {

@@ -195,4 +195,28 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
     reason:
       "Annulla una creazione mai diventata visibile, che per questo non ha user_created: l'utente non è mai entrato.",
   },
+  // ADM-T01 (07 §Area e accesso, ADM-001, ADM-011; 03 §Registro delle azioni a livello di utente; nota (11) del piano).
+  {
+    write:
+      'user, platform_admins, passkey, session e admin_enrollment_tokens scritti da admin:grant ' +
+      '(src/server/db/admin-grants.ts, con il client del proprietario)',
+    reason:
+      "Parte della nomina, registrata con admin_granted nella stessa transazione: la riga porta l'utente creato, la " +
+      'nomina nuova, riattivata o già attiva e il numero di passkey e di sessioni cancellate.',
+  },
+  {
+    write:
+      'platform_admins.active, session e admin_enrollment_tokens scritti da admin:revoke ' +
+      '(src/server/db/admin-grants.ts, con il client del proprietario)',
+    reason:
+      'Parte della revoca, registrata con admin_revoked nella stessa transazione, con il numero di sessioni chiuse.',
+  },
+  {
+    write:
+      'admin_enrollment_tokens.used_at (admin_enrollment_claim, chiamata da /admin-enrollment/start in ' +
+      'src/server/auth/admin-enrollment.ts)',
+    reason:
+      'Il link si consuma aprendo la sessione enrollment, già registrata con session_created; la passkey registrata ' +
+      'con quella sessione si registra con passkey_added.',
+  },
 ];

@@ -5,12 +5,16 @@ import { describe, expect, it } from 'vitest';
 
 // 02 NEG-007 e 03 r. 162 (§requireShopAccess): ogni pagina, route e azione server sotto src/app/x-gestione/[slug]/
 // chiama requireShopAccess da sé, perché in Next.js il layout non è un confine di sicurezza (ACC-T05, note (9) e
-// (10)(a), (e) del piano, nella riga del compito in specs/03-accesso-ruoli.md). Il rilevatore è una funzione pura sul
-// percorso e sul testo di un file, scritta qui con l'API del compilatore TypeScript come context-params.test.ts e
-// session-state.test.ts, e fallisce su ogni forma che non riconosce. La configurazione (CONFIG) è quella che le
-// estensioni riusano: cartelle scansionate, chiamata di controllo, wrapper ammessi (vuoto; MOD-T03 moduleRoute e
-// moduleAction), opzioni con i file e le cartelle in cui possono comparire (allowClosed; OPS-T11 allowTermsPending),
-// file esenti dalle regole (b) e (c) (vuoto; ADM-T01 le sue eccezioni). Ogni violazione porta la lettera della regola:
+// (10)(a), (e) del piano, nella riga del compito in specs/03-accesso-ruoli.md); lo stesso vale per requireAdmin sotto
+// src/app/x-admin/ (07 §Area e accesso, ADM-001 e ADM-002; ADM-T01, nota (10) del piano). Il rilevatore è una funzione
+// pura sul percorso e sul testo di un file, scritta qui con l'API del compilatore TypeScript come
+// context-params.test.ts e session-state.test.ts, e fallisce su ogni forma che non riconosce. La configurazione
+// (CONFIG) è quella che le estensioni riusano: un elenco di confini, ciascuno con la cartella scansionata, la chiamata
+// di controllo e il suo modulo, la forma delle chiamate (`shop` per requireShopAccess, `admin` per requireAdmin), i
+// wrapper ammessi (vuoti; MOD-T03 moduleRoute e moduleAction nel confine del gestionale) e i file esenti dalle regole
+// (b) e (c) (nel pannello la pagina di login e quella di registrazione della passkey); poi le opzioni di
+// requireShopAccess con i file e le cartelle in cui possono comparire (allowClosed; OPS-T11 allowTermsPending). Le
+// regole (a), (e), (f) e (g) restano del gestionale. Ogni violazione porta la lettera della regola:
 // (a) nessun file in src/app/x-gestione/ fuori da [slug]/ (qualunque file: anche un'immagine può diventare un indirizzo);
 // (b) i punti d'ingresso (export predefinito di page.*, metodi HTTP di route.*, ogni export di valore di un modulo con
 //     'use server' nel prologo, ogni funzione o metodo con 'use server' nel prologo del corpo) sono funzioni scritte nel
@@ -28,9 +32,12 @@ import { describe, expect, it } from 'vitest';
 //     argomenti, sta in una const ed è seguita subito da `if (<x> instanceof Response) return <x>;` (anche con le
 //     graffe); in pagine e azioni ha uno o due argomenti. Parametri senza valori predefiniti con chiamate o await né
 //     chiavi calcolate. `import { requireShopAccess } from '@/server/auth/access'`, senza alias, solo di valore e senza
-//     ridichiarazioni nel file;
+//     ridichiarazioni nel file. Nel pannello (forma `admin`) la chiamata è `requireAdmin()` senza argomenti in pagine
+//     e azioni, e `const <x> = await requireAdmin(<primo parametro>);` seguita subito dal controllo instanceof Response
+//     nelle route.*, con `import { requireAdmin } from '@/server/auth/admin-access'` alle stesse condizioni; prima
+//     della chiamata valgono le stesse istruzioni ammesse;
 // (d) nessun 'use server' (di file, di funzione o di metodo, in qualsiasi posizione del prologo) in src/ fuori dalle
-//     cartelle scansionate;
+//     cartelle scansionate (le due dei confini);
 // (e) allowClosed, come testo (commenti compresi), solo in src/server/auth/access.ts e nelle tre cartelle (prefissi
 //     interi); in src/app/ resolveShopAccess con al più due argomenti; in tutto src/ fuori da access.ts le opzioni di
 //     requireShopAccess (secondo argomento) e di resolveShopAccess (terzo) hanno la forma letterale di (c), e perché
@@ -43,9 +50,9 @@ import { describe, expect, it } from 'vitest';
 //     template.* sotto src/app/x-gestione/; questi ultimi non importano né chiamano requireShopAccess e throwDenial
 //     (@/server/auth/access) né redirect, permanentRedirect, notFound, forbidden e unauthorized (next/navigation),
 //     alias compresi, e non li caricano con import() o require.
-// In fase test i casi del rilevatore e la scansione dell'albero di oggi sono verdi (il rilevatore sta in questo file e
-// al caricamento non manca nessun modulo); è rosso solo il controllo positivo, finché la fase codice non scrive
-// src/app/x-gestione/[slug]/page.tsx, membri/page.tsx, chiuso/page.tsx e membri/actions.ts.
+// In fase test di ADM-T01 i casi del rilevatore e la scansione dell'albero di oggi sono verdi (il rilevatore sta in
+// questo file e al caricamento non manca nessun modulo); è rosso solo il controllo positivo del pannello, finché la fase
+// codice non scrive src/app/x-admin/(pannello)/page.tsx, negozi/nuovo/page.tsx e negozi/nuovo/actions.ts.
 
 const root = join(import.meta.dirname, '..', '..');
 const SOURCE_FILES = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
@@ -55,29 +62,74 @@ const ACCESS_MODULE = '@/server/auth/access';
 const SHOP_ROOT = 'src/app/x-gestione/';
 const SHOP_FOLDER = 'src/app/x-gestione/[slug]/';
 
-/** La configurazione del rilevatore: i compiti futuri estendono questa, non le regole. */
-interface BoundaryConfig {
-  /** Cartelle scansionate (prefissi interi, con la barra finale): ogni punto d'ingresso chiama il controllo, e solo qui c'è 'use server'. */
-  readonly scannedFolders: readonly string[];
+const ADMIN_FOLDER = 'src/app/x-admin/';
+const ADMIN_ACCESS_MODULE = '@/server/auth/admin-access';
+
+/** Un confine: una cartella in cui ogni punto d'ingresso chiama da sé il suo controllo. */
+interface Boundary {
+  /** La cartella scansionata (prefisso intero, con la barra finale): solo nelle cartelle dei confini c'è 'use server'. */
+  readonly folder: string;
   /** La chiamata di controllo, importata per nome dal suo modulo, senza alias. */
   readonly guard: { readonly name: string; readonly module: string };
+  /**
+   * La forma delle chiamate: `shop` (requireShopAccess(slug, opzioni?) in pagine e azioni, con la richiesta come terzo
+   * argomento nelle route.*) oppure `admin` (requireAdmin() in pagine e azioni, requireAdmin(request) nelle route.*).
+   */
+  readonly calls: 'shop' | 'admin';
   /** Wrapper ammessi al posto di una funzione scritta nel file (vuoto; MOD-T03: moduleRoute e moduleAction). */
   readonly wrappers: readonly string[];
-  /** Opzioni del controllo (sempre il letterale true) e file o cartelle (prefissi interi) in cui possono comparire. */
-  readonly options: Readonly<Record<string, readonly string[]>>;
-  /** File esenti dalle regole (b) e (c) (vuoto; ADM-T01 le sue eccezioni). */
+  /** File esenti dalle regole (b) e (c). */
   readonly exemptFiles: readonly string[];
 }
 
-const CONFIG: BoundaryConfig = {
-  scannedFolders: [SHOP_FOLDER],
-  guard: { name: 'requireShopAccess', module: ACCESS_MODULE },
+/** La configurazione del rilevatore: i compiti futuri estendono questa, non le regole. */
+interface BoundaryConfig {
+  readonly boundaries: readonly Boundary[];
+  /** Opzioni di requireShopAccess (sempre il letterale true) e file o cartelle (prefissi interi) in cui possono comparire. */
+  readonly options: Readonly<Record<string, readonly string[]>>;
+}
+
+/** La chiamata di controllo del gestionale, anche per la regola (e). */
+const SHOP_GUARD = { name: 'requireShopAccess', module: ACCESS_MODULE } as const;
+
+const SHOP_BOUNDARY: Boundary = {
+  folder: SHOP_FOLDER,
+  guard: SHOP_GUARD,
+  calls: 'shop',
   wrappers: [],
+  exemptFiles: [],
+};
+
+const ADMIN_BOUNDARY: Boundary = {
+  folder: ADMIN_FOLDER,
+  guard: { name: 'requireAdmin', module: ADMIN_ACCESS_MODULE },
+  calls: 'admin',
+  wrappers: [],
+  // 07 §Area e accesso: le uniche eccezioni sono la pagina di login del pannello e /registra-passkey/*.
+  exemptFiles: [`${ADMIN_FOLDER}accedi/page.tsx`, `${ADMIN_FOLDER}registra-passkey/[token]/page.tsx`],
+};
+
+const CONFIG: BoundaryConfig = {
+  boundaries: [SHOP_BOUNDARY, ADMIN_BOUNDARY],
   options: {
     allowClosed: [ACCESS_FILE, `${SHOP_FOLDER}esporta/`, `${SHOP_FOLDER}api/exports/`, `${SHOP_FOLDER}chiuso/`],
   },
-  exemptFiles: [],
 };
+
+/** La configurazione con il confine del gestionale cambiato (wrapper, esenzioni). */
+function withShopBoundary(change: Partial<Pick<Boundary, 'wrappers' | 'exemptFiles'>>): BoundaryConfig {
+  return {
+    ...CONFIG,
+    boundaries: CONFIG.boundaries.map((boundary) =>
+      boundary === SHOP_BOUNDARY ? { ...boundary, ...change } : boundary,
+    ),
+  };
+}
+
+/** Il confine della cartella del file, se c'è. */
+function boundaryOf(file: string, config: BoundaryConfig): Boundary | undefined {
+  return config.boundaries.find((boundary) => file.startsWith(boundary.folder));
+}
 
 /** L'altra funzione del nucleo che riceve le opzioni, come terzo argomento. */
 const RESOLVE = 'resolveShopAccess';
@@ -126,6 +178,8 @@ interface Entry {
 interface EntryContext {
   file: string;
   config: BoundaryConfig;
+  /** Il confine della cartella del file. */
+  boundary: Boundary;
   /** Il problema dell'import della chiamata di controllo, se c'è. */
   guardProblem: string | undefined;
   responseRedeclared: boolean;
@@ -325,10 +379,10 @@ function topLevelBindings(sourceFile: ts.SourceFile): Map<string, Binding> {
   return bindings;
 }
 
-function resolveExpression(expression: ts.Expression, config: BoundaryConfig): Resolved {
+function resolveExpression(expression: ts.Expression, wrappers: readonly string[]): Resolved {
   if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression)) return { fn: expression };
   if (ts.isCallExpression(expression)) {
-    if (ts.isIdentifier(expression.expression) && config.wrappers.includes(expression.expression.text)) {
+    if (ts.isIdentifier(expression.expression) && wrappers.includes(expression.expression.text)) {
       return { wrapper: expression.expression.text };
     }
     return { problem: 'è il risultato di una chiamata, e non di un wrapper ammesso' };
@@ -336,12 +390,12 @@ function resolveExpression(expression: ts.Expression, config: BoundaryConfig): R
   return { problem: 'non è una funzione scritta nel file' };
 }
 
-function resolveLocal(name: string, bindings: Map<string, Binding>, config: BoundaryConfig): Resolved {
+function resolveLocal(name: string, bindings: Map<string, Binding>, wrappers: readonly string[]): Resolved {
   const binding = bindings.get(name);
   if (binding === undefined) return { problem: `${name} non è dichiarato nel file` };
   if (binding.kind === 'import') return { problem: `${name} è importato da un altro modulo` };
   if (binding.kind === 'function') return { fn: binding.fn };
-  if (binding.kind === 'const' && binding.init !== undefined) return resolveExpression(binding.init, config);
+  if (binding.kind === 'const' && binding.init !== undefined) return resolveExpression(binding.init, wrappers);
   return { problem: `${name} non è una funzione dichiarata con function o con const` };
 }
 
@@ -360,7 +414,11 @@ function declaredName(statement: ts.Statement): string {
 }
 
 /** Gli export del file, con il valore risolto per quelli di valore. */
-function listExports(sourceFile: ts.SourceFile, bindings: Map<string, Binding>, config: BoundaryConfig): ExportItem[] {
+function listExports(
+  sourceFile: ts.SourceFile,
+  bindings: Map<string, Binding>,
+  wrappers: readonly string[],
+): ExportItem[] {
   const items: ExportItem[] = [];
   const reexport: Resolved = { problem: 'export … from o export *: non è una funzione scritta nel file' };
   for (const statement of sourceFile.statements) {
@@ -377,7 +435,7 @@ function listExports(sourceFile: ts.SourceFile, bindings: Map<string, Binding>, 
             items.push({ name, typeOnly: true });
           } else {
             const local = (element.propertyName ?? element.name).text;
-            items.push({ name, typeOnly: false, local, value: resolveLocal(local, bindings, config) });
+            items.push({ name, typeOnly: false, local, value: resolveLocal(local, bindings, wrappers) });
           }
         }
       } else {
@@ -389,9 +447,9 @@ function listExports(sourceFile: ts.SourceFile, bindings: Map<string, Binding>, 
         items.push({ name: 'default', typeOnly: false, value: { problem: 'export = non è una forma riconosciuta' } });
       } else if (ts.isIdentifier(expression)) {
         const local = expression.text;
-        items.push({ name: 'default', typeOnly: false, local, value: resolveLocal(local, bindings, config) });
+        items.push({ name: 'default', typeOnly: false, local, value: resolveLocal(local, bindings, wrappers) });
       } else {
-        items.push({ name: 'default', typeOnly: false, value: resolveExpression(expression, config) });
+        items.push({ name: 'default', typeOnly: false, value: resolveExpression(expression, wrappers) });
       }
     } else if (hasModifier(statement, ts.SyntaxKind.ExportKeyword)) {
       const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
@@ -416,7 +474,7 @@ function listExports(sourceFile: ts.SourceFile, bindings: Map<string, Binding>, 
             ? { problem: 'dichiarato con let o var' }
             : declaration.initializer === undefined
               ? { problem: 'dichiarato senza valore' }
-              : resolveExpression(declaration.initializer, config);
+              : resolveExpression(declaration.initializer, wrappers);
           items.push({ name, typeOnly: false, local: name, value });
         }
       } else {
@@ -563,7 +621,7 @@ function isResponseCheck(statement: ts.Statement | undefined, variable: string):
 }
 
 /** Il problema dell'import della chiamata di controllo: uno solo, per nome, senza alias, di valore e mai ridichiarato. */
-function guardImportProblem(sourceFile: ts.SourceFile, guard: BoundaryConfig['guard']): string | undefined {
+function guardImportProblem(sourceFile: ts.SourceFile, guard: Boundary['guard']): string | undefined {
   const imports = sourceFile.statements
     .filter(ts.isImportDeclaration)
     .filter(
@@ -583,7 +641,7 @@ function guardImportProblem(sourceFile: ts.SourceFile, guard: BoundaryConfig['gu
 /** Le regole (c) sul corpo di un punto d'ingresso scritto nel file. */
 function bodyProblems(context: EntryContext, label: string, kind: EntryKind, fn: ts.FunctionLikeDeclaration): string[] {
   const problems: string[] = [];
-  const guard = context.config.guard.name;
+  const guard = context.boundary.guard.name;
   const fail = (why: string) => problems.push(`${context.file}: (c) ${label}: ${why}`);
   if (fn.body === undefined || !ts.isBlock(fn.body)) {
     fail('il corpo non è un blocco di istruzioni');
@@ -619,14 +677,26 @@ function bodyProblems(context: EntryContext, label: string, kind: EntryKind, fn:
     fail(`${guard} chiamata con ?. o con argomenti di tipo`);
   }
   if (args.some((arg) => ts.isSpreadElement(arg))) fail(`${guard} con argomenti con lo spread`);
-  if (kind === 'route' ? args.length !== 3 : args.length < 1 || args.length > 2) {
-    fail(`${guard} ha ${args.length} argomenti: tre nelle route.*, uno o due nelle pagine e nelle azioni`);
+  let request: ts.Expression | undefined;
+  if (context.boundary.calls === 'admin') {
+    // requireAdmin() in pagine e azioni; requireAdmin(request) nelle route.*, con il primo parametro del metodo.
+    if (kind === 'route' ? args.length !== 1 : args.length !== 0) {
+      fail(
+        `${guard} ha ${args.length} argomenti: uno (la richiesta) nelle route.*, nessuno nelle pagine e nelle azioni`,
+      );
+    }
+    request = kind === 'route' ? args[0] : undefined;
+  } else {
+    if (kind === 'route' ? args.length !== 3 : args.length < 1 || args.length > 2) {
+      fail(`${guard} ha ${args.length} argomenti: tre nelle route.*, uno o due nelle pagine e nelle azioni`);
+    }
+    const [first, options, third] = args;
+    if (first === undefined || !ts.isIdentifier(first) || !names.has(first.text)) {
+      fail('il primo argomento non è un parametro, un nome destrutturato da un parametro o una const di await params');
+    }
+    if (options !== undefined) for (const problem of optionsProblems(options, context.config)) fail(problem);
+    request = third;
   }
-  const [first, options, request] = args;
-  if (first === undefined || !ts.isIdentifier(first) || !names.has(first.text)) {
-    fail('il primo argomento non è un parametro, un nome destrutturato da un parametro o una const di await params');
-  }
-  if (options !== undefined) for (const problem of optionsProblems(options, context.config)) fail(problem);
   if (kind === 'route') {
     const firstParameter = fn.parameters[0];
     if (
@@ -635,7 +705,11 @@ function bodyProblems(context: EntryContext, label: string, kind: EntryKind, fn:
       !ts.isIdentifier(firstParameter.name) ||
       !isIdentifierNamed(request, firstParameter.name.text)
     ) {
-      fail('il terzo argomento non è il primo parametro del metodo');
+      fail(
+        context.boundary.calls === 'admin'
+          ? 'l’argomento non è il primo parametro del metodo'
+          : 'il terzo argomento non è il primo parametro del metodo',
+      );
     }
     if (variable === undefined) fail(`nelle route.* il risultato di ${guard} va in una const`);
     else if (!isResponseCheck(statements[guardIndex + 1], variable)) {
@@ -661,6 +735,7 @@ function entryPoints(
   file: string,
   sourceFile: ts.SourceFile,
   config: BoundaryConfig,
+  boundary: Boundary,
   exportItems: ExportItem[],
   fileUsesServer: boolean,
   serverFunctions: ts.FunctionLikeDeclaration[],
@@ -690,7 +765,8 @@ function entryPoints(
   const context: EntryContext = {
     file,
     config,
-    guardProblem: guardImportProblem(sourceFile, config.guard),
+    boundary,
+    guardProblem: guardImportProblem(sourceFile, boundary.guard),
     responseRedeclared: declarationsOf(sourceFile, 'Response').length > 0,
     assigned: assignedNames(sourceFile),
   };
@@ -726,12 +802,12 @@ function isRecognizedReference(node: ts.Identifier, module: string): boolean {
 /** La regola (e) sulle chiamate di requireShopAccess e resolveShopAccess (fuori da access.ts). */
 function accessCallViolations(file: string, sourceFile: ts.SourceFile, config: BoundaryConfig): string[] {
   const found: string[] = [];
-  const names = new Set([config.guard.name, RESOLVE]);
+  const names = new Set([SHOP_GUARD.name, RESOLVE]);
   walk(sourceFile, (node) => {
     if (ts.isStringLiteralLike(node) && names.has(node.text)) {
       found.push(`${file}: (e) il nome ${node.text} in un letterale`);
     }
-    if (ts.isIdentifier(node) && names.has(node.text) && !isRecognizedReference(node, config.guard.module)) {
+    if (ts.isIdentifier(node) && names.has(node.text) && !isRecognizedReference(node, SHOP_GUARD.module)) {
       found.push(`${file}: (e) ${node.text} in una forma non riconosciuta (alias, valore, export, altro modulo)`);
     }
     if (!ts.isCallExpression(node)) return;
@@ -838,8 +914,9 @@ function textViolations(file: string, text: string, config: BoundaryConfig): str
 function scanFile(file: string, text: string, config: BoundaryConfig = CONFIG): Scan {
   const violations = [...pathViolations(file), ...textViolations(file, text, config)];
   const entries: string[] = [];
-  const inScanned = isUnder(file, config.scannedFolders);
-  const checked = inScanned && !config.exemptFiles.includes(file);
+  const boundary = boundaryOf(file, config);
+  const inScanned = boundary !== undefined;
+  const checked = boundary !== undefined && !boundary.exemptFiles.includes(file);
   if (!SOURCE_FILES.test(file)) {
     if (checked && isNamed(file, 'page', 'route')) {
       violations.push(`${file}: (b) punto d'ingresso con un'estensione che il rilevatore non legge`);
@@ -853,14 +930,14 @@ function scanFile(file: string, text: string, config: BoundaryConfig = CONFIG): 
     if (isFunctionLike(node) && hasUseServer(node)) serverFunctions.push(node);
   });
   if (!inScanned) {
-    const where = config.scannedFolders.join(', ');
+    const where = config.boundaries.map((scanned) => scanned.folder).join(', ');
     if (fileUsesServer) violations.push(`${file}: (d) 'use server' nel prologo del file fuori da ${where}`);
     for (const fn of serverFunctions) {
       violations.push(`${file}: (d) 'use server' in ${functionLabel(sourceFile, fn)} fuori da ${where}`);
     }
   }
   if (file !== ACCESS_FILE) violations.push(...accessCallViolations(file, sourceFile, config));
-  const exportItems = listExports(sourceFile, topLevelBindings(sourceFile), config);
+  const exportItems = listExports(sourceFile, topLevelBindings(sourceFile), boundary?.wrappers ?? []);
   if (file.startsWith(SHOP_ROOT)) {
     for (const item of exportItems) {
       if (item.typeOnly) continue;
@@ -870,7 +947,7 @@ function scanFile(file: string, text: string, config: BoundaryConfig = CONFIG): 
     if (isNamed(file, 'layout', 'template')) violations.push(...layoutViolations(file, sourceFile));
   }
   if (checked) {
-    const result = entryPoints(file, sourceFile, config, exportItems, fileUsesServer, serverFunctions);
+    const result = entryPoints(file, sourceFile, config, boundary, exportItems, fileUsesServer, serverFunctions);
     violations.push(...result.violations);
     entries.push(...result.entries);
   }
@@ -1115,18 +1192,21 @@ describe('rilevatore: forme rifiutate', () => {
     ]);
   });
 
-  it('NEG-007: (b) (c) wrapper ed esenzioni valgono solo se sono nella configurazione (vuote in ACC-T05: MOD-T03 vi aggiunge moduleRoute e moduleAction, ADM-T01 le sue eccezioni)', () => {
+  it('NEG-007: (b) (c) wrapper ed esenzioni valgono solo se sono nella configurazione (vuote nel confine del gestionale: MOD-T03 vi aggiunge moduleRoute e moduleAction)', () => {
     const wrapped =
       "import { moduleRoute } from '@/server/modules/route';\nexport const GET = moduleRoute('catalogo', async (request: Request) => Response.json({}));\n";
     expectRejected([[ROUTE, wrapped, 'b']]);
-    expect(scanFile(ROUTE, wrapped, { ...CONFIG, wrappers: ['moduleRoute'] })).toEqual({
+    expect(scanFile(ROUTE, wrapped, withShopBoundary({ wrappers: ['moduleRoute'] }))).toEqual({
       violations: [],
       entries: [`${ROUTE}#GET`],
     });
 
     const unguarded = 'export default async function Page() {\n  return null;\n}\n';
     expectRejected([[PAGE, unguarded, 'c']]);
-    expect(scanFile(PAGE, unguarded, { ...CONFIG, exemptFiles: [PAGE] })).toEqual({ violations: [], entries: [] });
+    expect(scanFile(PAGE, unguarded, withShopBoundary({ exemptFiles: [PAGE] }))).toEqual({
+      violations: [],
+      entries: [],
+    });
   });
 
   it("NEG-007: (c) rifiuta la chiamata mancante, fuori dal primo livello del corpo, senza await diretto o preceduta da un'istruzione non ammessa", () => {
@@ -1458,6 +1538,139 @@ describe('rilevatore: forme rifiutate', () => {
   });
 });
 
+// Sorgenti finti del pannello (ADM-T01, nota (10) del piano): pagina, route e modulo di azioni corretti.
+const ADMIN_PAGE = `${ADMIN_FOLDER}(pannello)/negozi/nuovo/page.tsx`;
+const ADMIN_ROUTE = `${ADMIN_FOLDER}api/prova/route.ts`;
+const ADMIN_ACTIONS = `${ADMIN_FOLDER}(pannello)/negozi/nuovo/actions.ts`;
+const ADMIN_LOGIN = `${ADMIN_FOLDER}accedi/page.tsx`;
+const ADMIN_ENROLL = `${ADMIN_FOLDER}registra-passkey/[token]/page.tsx`;
+const ADMIN_IMPORT = "import { requireAdmin } from '@/server/auth/admin-access';\n";
+const adminPage = (body: string, signature = '', imports = ADMIN_IMPORT) =>
+  `${imports}export default async function Page(${signature}) {\n${body}\n}\n`;
+const adminRoute = (body: string, signature = 'request: Request', imports = ADMIN_IMPORT) =>
+  `${imports}export async function POST(${signature}) {\n${body}\n}\n`;
+const adminActions = (body: string, signature = 'state: unknown, formData: FormData', imports = ADMIN_IMPORT) =>
+  `'use server';\n${imports}export async function createShop(${signature}) {\n${body}\n}\n`;
+const ADMIN_PAGE_BODY = 'const admin = await requireAdmin();\nreturn admin.userId;';
+const ADMIN_ROUTE_BODY =
+  'const access = await requireAdmin(request);\nif (access instanceof Response) return access;\nreturn Response.json({ userId: access.userId });';
+const ADMIN_ACTION_BODY = 'const admin = await requireAdmin();\nreturn { ok: admin.userId.length > 0 };';
+const UNGUARDED_PAGE = 'export default async function Page() {\n  return null;\n}\n';
+
+describe('rilevatore: confine del pannello (src/app/x-admin/)', () => {
+  it('ADM-001 ADM-002: ammette requireAdmin() senza argomenti in pagine e azioni (anche dopo await params) e requireAdmin(request) seguita dal controllo instanceof Response nelle route', () => {
+    expect(scanFile(ADMIN_PAGE, adminPage(ADMIN_PAGE_BODY))).toEqual({
+      violations: [],
+      entries: [`${ADMIN_PAGE}#default`],
+    });
+    expect(scanFile(ADMIN_ROUTE, adminRoute(ADMIN_ROUTE_BODY))).toEqual({
+      violations: [],
+      entries: [`${ADMIN_ROUTE}#POST`],
+    });
+    expect(scanFile(ADMIN_ACTIONS, adminActions(ADMIN_ACTION_BODY))).toEqual({
+      violations: [],
+      entries: [`${ADMIN_ACTIONS}#createShop`],
+    });
+    expectAccepted([
+      [`${ADMIN_FOLDER}(pannello)/page.tsx`, adminPage('await requireAdmin();\nreturn null;')],
+      [
+        `${ADMIN_FOLDER}(pannello)/negozi/[id]/page.tsx`,
+        adminPage(
+          'const { id } = await params;\nconst admin = await requireAdmin();\nreturn [id, admin.userId];',
+          '{ params }: { params: Promise<{ id: string }> }',
+        ),
+      ],
+      [
+        ADMIN_ROUTE,
+        adminRoute(
+          'const access = await requireAdmin(request);\nif (access instanceof Response) {\n  return access;\n}\nreturn Response.json({});',
+        ),
+      ],
+      [
+        `${ADMIN_FOLDER}(pannello)/negozi/nuovo/modulo.tsx`,
+        `${ADMIN_IMPORT}export function Modulo() {\n  async function save() {\n    'use server';\n    await requireAdmin();\n  }\n  return save;\n}\n`,
+      ],
+    ]);
+  });
+
+  it('ADM-001 ADM-002: la pagina di login e quella di registrazione della passkey sono esenti; nessun altro file lo è', () => {
+    expect(scanFile(ADMIN_LOGIN, UNGUARDED_PAGE)).toEqual({ violations: [], entries: [] });
+    expect(scanFile(ADMIN_ENROLL, UNGUARDED_PAGE)).toEqual({ violations: [], entries: [] });
+    expectRejected([
+      [`${ADMIN_FOLDER}accedi/altro/page.tsx`, UNGUARDED_PAGE, 'c'],
+      [`${ADMIN_FOLDER}registra-passkey/page.tsx`, UNGUARDED_PAGE, 'c'],
+      [`${ADMIN_FOLDER}registra-passkey/[token]/conferma/page.tsx`, UNGUARDED_PAGE, 'c'],
+      [`${ADMIN_FOLDER}page.tsx`, UNGUARDED_PAGE, 'c'],
+      [`${ADMIN_FOLDER}(pannello)/page.tsx`, UNGUARDED_PAGE, 'c'],
+    ]);
+  });
+
+  it('ADM-001 ADM-002: (b) (c) rifiuta il controllo mancante, con argomenti sbagliati, fuori dal primo livello, preceduto da altre istruzioni, senza il controllo instanceof Response o importato male', () => {
+    expectRejected([
+      [ADMIN_PAGE, adminPage('return null;'), 'c'],
+      [ADMIN_PAGE, adminPage('if (Math.random() > 1) {\n  await requireAdmin();\n}\nreturn null;'), 'c'],
+      [ADMIN_PAGE, adminPage('requireAdmin();\nreturn null;'), 'c'],
+      [ADMIN_PAGE, adminPage('const admin = await requireAdmin(props);\nreturn admin;', 'props: unknown'), 'c'],
+      [ADMIN_PAGE, adminPage("console.log('prima');\nawait requireAdmin();\nreturn null;"), 'c'],
+      [ADMIN_ACTIONS, adminActions('const admin = await requireAdmin(formData);\nreturn admin;'), 'c'],
+      [ADMIN_ACTIONS, adminActions("const name = formData.get('name');\nawait requireAdmin();\nreturn name;"), 'c'],
+      [
+        ADMIN_ROUTE,
+        adminRoute(
+          'const access = await requireAdmin();\nif (access instanceof Response) return access;\nreturn access;',
+        ),
+        'c',
+      ],
+      [ADMIN_ROUTE, adminRoute('await requireAdmin(request);\nreturn Response.json({});'), 'c'],
+      [ADMIN_ROUTE, adminRoute('const access = await requireAdmin(request);\nreturn Response.json({ access });'), 'c'],
+      [
+        ADMIN_ROUTE,
+        adminRoute(
+          'const access = await requireAdmin(other);\nif (access instanceof Response) return access;\nreturn access;',
+          'request: Request, other: Request',
+        ),
+        'c',
+      ],
+      [ADMIN_PAGE, adminPage(ADMIN_PAGE_BODY, '', "import { requireAdmin } from '@/server/auth/access';\n"), 'c'],
+      [
+        ADMIN_PAGE,
+        adminPage(
+          'const admin = await guard();\nreturn admin;',
+          '',
+          "import { requireAdmin as guard } from '@/server/auth/admin-access';\n",
+        ),
+        'c',
+      ],
+      [
+        ADMIN_PAGE,
+        adminPage(ADMIN_PAGE_BODY, '', "import type { requireAdmin } from '@/server/auth/admin-access';\n"),
+        'c',
+      ],
+      [
+        ADMIN_PAGE,
+        adminPage(
+          'const ctx = await requireShopAccess(slug);\nreturn ctx;',
+          'slug: string',
+          "import { requireShopAccess } from '@/server/auth/access';\n",
+        ),
+        'c',
+      ],
+      [ADMIN_PAGE, `${ADMIN_IMPORT}export { default } from './altra-pagina';\n`, 'b'],
+      [ADMIN_ACTIONS, `'use server';\n${ADMIN_IMPORT}export { createShop } from './azioni-vere';\n`, 'b'],
+    ]);
+  });
+
+  it('NEG-007 ADM-002: requireAdmin non vale nel gestionale, e requireShopAccess non vale nel pannello', () => {
+    expectRejected([[PAGE, `${ADMIN_IMPORT}export default async function Page() {\n${ADMIN_PAGE_BODY}\n}\n`, 'c']]);
+    expectRejected([[ADMIN_PAGE, page(PAGE_BODY), 'c']]);
+  });
+
+  it("ADM-001: (d) 'use server' è ammesso sotto src/app/x-admin/, non in una cartella con lo stesso inizio", () => {
+    expect(scanFile(ADMIN_ACTIONS, adminActions(ADMIN_ACTION_BODY)).violations).toEqual([]);
+    expectRejected([[`src/app/x-admin-altro/azioni.ts`, "'use server';\nexport async function save() {}\n", 'd']]);
+  });
+});
+
 describe('sorgenti di src/', () => {
   it('NEG-007: nei file di src/ non c’è nessuna violazione delle regole (a)-(g)', () => {
     const files = srcFiles();
@@ -1475,6 +1688,17 @@ describe('sorgenti di src/', () => {
         `${SHOP_FOLDER}chiuso/page.tsx#default`,
         `${SHOP_FOLDER}membri/actions.ts#changeMemberRole`,
         `${SHOP_FOLDER}membri/actions.ts#deactivateMember`,
+      ]),
+    );
+  });
+
+  it('ADM-001 ADM-002 ADM-003: fra i punti d’ingresso trovati e corretti ci sono la pagina iniziale del pannello, la pagina e l’azione «Nuovo negozio» (controllo positivo)', () => {
+    const entries = srcFiles().flatMap((file) => scanFile(file, readFileSync(join(root, file), 'utf8')).entries);
+    expect(entries).toEqual(
+      expect.arrayContaining([
+        `${ADMIN_FOLDER}(pannello)/page.tsx#default`,
+        `${ADMIN_FOLDER}(pannello)/negozi/nuovo/page.tsx#default`,
+        `${ADMIN_FOLDER}(pannello)/negozi/nuovo/actions.ts#createShop`,
       ]),
     );
   });

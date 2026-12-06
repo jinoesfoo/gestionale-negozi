@@ -35,7 +35,7 @@ import { checkTermsAcceptance } from '@/config/terms';
 import { withoutAddress } from '@/lib/errors';
 import { audit } from '@/server/audit';
 import { isPlatformAdmin } from '@/server/db/auth-counters';
-import { withShop } from '@/server/db/context';
+import { type Tx, withShop } from '@/server/db/context';
 import { claimInvitation, type InvitationClaim, lookupInvitation } from '@/server/db/invitations';
 import { auditUserTx, validIp } from '@/server/db/platform-audit';
 import { enqueueEmail } from '@/server/email/enqueue';
@@ -151,31 +151,57 @@ async function createInvitationRow(
            LIMIT 1`,
     );
     if (member.rows.length > 0) return { ok: false, code: 'ALREADY_MEMBER' };
-    // Un solo link valido per email e negozio (piano (8)(b)): i precedenti non accettati scadono adesso.
-    const replaced = await tx.execute(
-      sql`UPDATE public.invitations SET expires_at = now()
-           WHERE shop_id = ${ctx.shopId}::uuid AND email = ${invite.email}
-             AND accepted_at IS NULL AND expires_at > now()`,
-    );
-    const inserted = await tx.execute<{ id: string }>(
-      sql`INSERT INTO public.invitations (shop_id, email, role, token_hash, invited_by, expires_at)
-          VALUES (${ctx.shopId}::uuid, ${invite.email}, ${invite.role}, ${invite.tokenHash}, ${ctx.userId},
-                  now() + make_interval(secs => ${platform.invitationDays * DAY_SECONDS}::double precision))
-          RETURNING id::text AS id`,
-    );
-    const id = inserted.rows[0]?.id;
-    if (id === undefined) throw new Error("invites/create: l'invito non è stato scritto.");
-    await audit(tx, {
-      actorType: 'user',
-      action: 'member_invited',
-      objectType: 'invitation',
-      objectId: id,
-      after: { email: invite.email, role: invite.role, replaced: replaced.rowCount ?? 0 },
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-    });
+    await insertInvitation(tx, { ...invite, shopId: ctx.shopId, invitedBy: ctx.userId, actorType: ctx.actor }, meta);
     return { ok: true };
   });
+}
+
+/** L'invito da scrivere con insertInvitation: solo l'hash del token, mai il token (00 §4.3). */
+export interface InvitationInsert {
+  shopId: string;
+  email: string;
+  role: ShopRole;
+  tokenHash: string;
+  /** L'utente che invita: un membro (invites/create) o l'amministratore che crea il negozio (ADM-T01). */
+  invitedBy: string;
+  /** L'actor_type della riga member_invited: il ctx.actor della transazione. */
+  actorType: 'user' | 'admin';
+}
+
+/**
+ * La riga di invitations e la riga member_invited, nella transazione di withShop o di withNewShop ricevuta: comune a
+ * invites/create e alla creazione del negozio dal pannello (07, nota (9) del piano di ADM-T01). Un solo link valido
+ * per email e negozio (piano (8)(b) di ACC-T06): i precedenti non accettati scadono adesso, e after.replaced li conta.
+ * Restituisce l'id dell'invito.
+ */
+export async function insertInvitation(
+  tx: Tx,
+  invite: InvitationInsert,
+  meta: { ip: string | null; userAgent: string | null },
+): Promise<string> {
+  const replaced = await tx.execute(
+    sql`UPDATE public.invitations SET expires_at = now()
+         WHERE shop_id = ${invite.shopId}::uuid AND email = ${invite.email}
+           AND accepted_at IS NULL AND expires_at > now()`,
+  );
+  const inserted = await tx.execute<{ id: string }>(
+    sql`INSERT INTO public.invitations (shop_id, email, role, token_hash, invited_by, expires_at)
+        VALUES (${invite.shopId}::uuid, ${invite.email}, ${invite.role}, ${invite.tokenHash}, ${invite.invitedBy},
+                now() + make_interval(secs => ${platform.invitationDays * DAY_SECONDS}::double precision))
+        RETURNING id::text AS id`,
+  );
+  const id = inserted.rows[0]?.id;
+  if (id === undefined) throw new Error("L'invito non è stato scritto.");
+  await audit(tx, {
+    actorType: invite.actorType,
+    action: 'member_invited',
+    objectType: 'invitation',
+    objectId: id,
+    after: { email: invite.email, role: invite.role, replaced: replaced.rowCount ?? 0 },
+    ip: meta.ip,
+    userAgent: meta.userAgent,
+  });
+  return id;
 }
 
 // --- invites/accept ---
