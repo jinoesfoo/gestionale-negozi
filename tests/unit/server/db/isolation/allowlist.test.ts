@@ -102,7 +102,8 @@ function allowlistViolations(allowlist: Allowlist): string[] {
     exactly(table, 'app_user', []);
     exactly(table, 'app_worker', []);
   }
-  for (const table of ['shop_modules', 'subscriptions']) {
+  // Solo SELECT ai due ruoli; MOD-T01 aggiunge modules (04 MOD-001), che scrive solo src/migrate.ts come proprietario.
+  for (const table of ['shop_modules', 'subscriptions', 'modules']) {
     if (!has(table)) continue;
     exactly(table, 'app_user', ['SELECT']);
     exactly(table, 'app_worker', ['SELECT']);
@@ -251,6 +252,14 @@ describe('elenco consentito', () => {
     }
   });
 
+  it('NEG-012 MOD-001: modules dà solo SELECT ad app_user e ad app_worker (04 MOD-001), e nient’altro (MOD-T01)', () => {
+    expect(TABLE_PRIVILEGES).toHaveProperty('modules');
+    for (const role of ROLES) {
+      const { onTable, onColumns } = grantsOf(TABLE_PRIVILEGES, 'modules', role);
+      expect({ onTable, onColumns }, role).toEqual({ onTable: role === 'app_jobs' ? [] : ['SELECT'], onColumns: {} });
+    }
+  });
+
   it('NEG-012: i permessi per colonna si confrontano senza dipendere dall’ordine dei permessi e delle colonne', () => {
     // Nota (13)(a): due permessi per colonna scritti in ordine diverso danno lo stesso confronto.
     const onColumns = (columns: RoleGrants['columns']) =>
@@ -287,6 +296,8 @@ describe('elenco consentito', () => {
         app_user: { table: ['SELECT'] },
         app_worker: { table: ['SELECT', 'DELETE', 'UPDATE'] },
       },
+      // MOD-T01: una scrittura di app_worker sul catalogo dei moduli.
+      modules: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT', 'UPDATE'] } },
       // ADM-T07: una scrittura di app_user e una lettura di app_worker sulle tabelle operative.
       ops_backup_runs: { app_user: { table: ['SELECT', 'INSERT'] } },
       ops_host_metrics: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } },
@@ -308,6 +319,7 @@ describe('elenco consentito', () => {
         'user app_worker: permessi per colonna {}',
         'login_failures app_user: permessi sulla tabella SELECT',
         'login_failures app_worker: permessi sulla tabella DELETE, SELECT, UPDATE',
+        'modules app_worker: permessi sulla tabella SELECT, UPDATE',
         'ops_backup_runs app_user: permessi sulla tabella INSERT, SELECT',
         'ops_host_metrics app_worker: permessi sulla tabella SELECT',
       ]),
