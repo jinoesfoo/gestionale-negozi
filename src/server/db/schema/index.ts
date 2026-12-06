@@ -8,6 +8,7 @@ export * from './invitations';
 export * from './known-logins';
 export * from './login-failures';
 export * from './memberships';
+export * from './modules';
 export * from './ops';
 export * from './platform-admins';
 export * from './platform-config';

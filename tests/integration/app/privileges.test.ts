@@ -200,6 +200,16 @@ describe('permessi dei ruoli di runtime', () => {
     expect(grants.filter((grant) => grant.startsWith('admin_enrollment_tokens '))).toEqual([]);
   });
 
+  it('NEG-012 MOD-001: la lettura del catalogo vede la tabella modules di MOD-T01, con il solo SELECT di app_user e di app_worker (controllo positivo)', async () => {
+    expect(await tablesOf(owner(), 'public')).toContain('modules');
+    expect(TABLE_PRIVILEGES.modules).toEqual({ app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } });
+    const grants = (await effectiveTableGrants(owner(), 'public')).map(grantKey);
+    expect(grants.filter((grant) => grant.startsWith('modules ')).sort()).toEqual([
+      'modules app_user SELECT',
+      'modules app_worker SELECT',
+    ]);
+  });
+
   it('NEG-012 ADM-009: la lettura del catalogo vede le tabelle operative ops_backup_runs e ops_host_metrics di ADM-T07, con il solo SELECT di app_user (controllo positivo)', async () => {
     const opsTables = ['ops_backup_runs', 'ops_host_metrics'];
     expect(await tablesOf(owner(), 'public')).toEqual(expect.arrayContaining(opsTables));

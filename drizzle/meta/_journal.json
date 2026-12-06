@@ -169,6 +169,20 @@
       "when": 1796562543294,
       "tag": "0023_ops_tables_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796574131803,
+      "tag": "0024_modules",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796574132601,
+      "tag": "0025_modules_privileges",
+      "breakpoints": true
     }
   ]
 }
