@@ -27,6 +27,8 @@ const SIUD = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
 const BETTER_AUTH_TABLES = ['user', 'session', 'account', 'verification', 'rateLimit', 'twoFactor', 'passkey'];
 /** Le sole colonne di "user" che app_worker legge (03 §Tabelle), in ordine. */
 const USER_WORKER_COLUMNS = ['email', 'id', 'name'];
+/** Le tabelle operative di 08 §Tabelle operative, create in ADM-T07. */
+const OPS_TABLES = ['ops_backup_runs', 'ops_host_metrics'];
 
 type ColumnGrants = Readonly<Partial<Record<string, readonly string[]>>>;
 
@@ -159,6 +161,13 @@ function allowlistViolations(allowlist: Allowlist): string[] {
     exactly(table, 'app_user', SIUD);
     exactly(table, 'app_worker', ['SELECT', 'DELETE']);
   }
+  // ADM-T07 (08 §Tabelle operative): le tabelle operative si leggono solo da app_user (pagina Sistema); scrive solo il
+  // proprietario, con i comandi della CLI.
+  for (const table of OPS_TABLES) {
+    if (!has(table)) continue;
+    exactly(table, 'app_user', ['SELECT']);
+    exactly(table, 'app_worker', []);
+  }
   return violations;
 }
 
@@ -229,6 +238,19 @@ describe('elenco consentito', () => {
     for (const table of tables) expect(exact(table, 'app_jobs'), table).toEqual({ onTable: [], onColumns: {} });
   });
 
+  it('NEG-012 ADM-009: ops_backup_runs e ops_host_metrics danno solo SELECT ad app_user (08 §Tabelle operative), e nient’altro (ADM-T07)', () => {
+    for (const table of OPS_TABLES) {
+      expect(TABLE_PRIVILEGES, table).toHaveProperty(table);
+      for (const role of ROLES) {
+        const { onTable, onColumns } = grantsOf(TABLE_PRIVILEGES, table, role);
+        expect({ onTable, onColumns }, `${table} ${role}`).toEqual({
+          onTable: role === 'app_user' ? ['SELECT'] : [],
+          onColumns: {},
+        });
+      }
+    }
+  });
+
   it('NEG-012: i permessi per colonna si confrontano senza dipendere dall’ordine dei permessi e delle colonne', () => {
     // Nota (13)(a): due permessi per colonna scritti in ordine diverso danno lo stesso confronto.
     const onColumns = (columns: RoleGrants['columns']) =>
@@ -265,6 +287,9 @@ describe('elenco consentito', () => {
         app_user: { table: ['SELECT'] },
         app_worker: { table: ['SELECT', 'DELETE', 'UPDATE'] },
       },
+      // ADM-T07: una scrittura di app_user e una lettura di app_worker sulle tabelle operative.
+      ops_backup_runs: { app_user: { table: ['SELECT', 'INSERT'] } },
+      ops_host_metrics: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } },
     };
     expect(allowlistViolations(tampered)).toEqual(
       expect.arrayContaining([
@@ -283,6 +308,8 @@ describe('elenco consentito', () => {
         'user app_worker: permessi per colonna {}',
         'login_failures app_user: permessi sulla tabella SELECT',
         'login_failures app_worker: permessi sulla tabella DELETE, SELECT, UPDATE',
+        'ops_backup_runs app_user: permessi sulla tabella INSERT, SELECT',
+        'ops_host_metrics app_worker: permessi sulla tabella SELECT',
       ]),
     );
   });

@@ -1702,4 +1702,9 @@ describe('sorgenti di src/', () => {
       ]),
     );
   });
+
+  it('ADM-009: fra i punti d’ingresso trovati e corretti c’è la pagina Sistema del pannello (controllo positivo, ADM-T07)', () => {
+    const entries = srcFiles().flatMap((file) => scanFile(file, readFileSync(join(root, file), 'utf8')).entries);
+    expect(entries).toContain(`${ADMIN_FOLDER}(pannello)/sistema/page.tsx#default`);
+  });
 });

@@ -1,5 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseEnv } from 'node:util';
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from '@playwright/test';
+import { platform } from '../../src/config/platform';
 import { createTestUser, deleteTestUsers, type TestUser } from '../fixtures/auth';
 import { deleteTestShops, sessionTokenFromCookieValue } from '../fixtures/shops';
 import { closeJobsPool, deleteQueuedEmails, queuedEmails } from './support/jobs-pool';
@@ -30,6 +34,13 @@ import { closeOwnerPool, ownerPool } from './support/owner-pool';
 //   disegna il browser dopo il caricamento di JavaScript, quindi si aspettano con un tempo più lungo.
 // In fase test le pagine del pannello non ci sono: le prove falliscono sugli stati, sui titoli e sugli esiti che
 // mancano.
+// La pagina Sistema (07 ADM-009; ADM-T07, note (4) e (5) del piano), contratto della fase test di ADM-T07: nel menu del
+// pannello il collegamento «Sistema» porta a /sistema, con un <main> che contiene <h1>Sistema</h1> e una <section> per
+// voce, ognuna con il suo <h2> («Versione», «Backup», «Code dei lavori», «Certificati», …); la riga di backup scritta
+// dalla prova (non riuscita, con un messaggio unico, finita adesso, quindi l'ultima) compare con la data gg/mm/aaaa
+// hh:mm di Europe/Rome, «non riuscita» e il messaggio; le code stanno in una tabella con la colonna «In attesa»; in
+// sviluppo Caddy non c'è, quindi i due certificati ({{DOMINIO}} = localhost e *.localhost) sono «non raggiungibile» e
+// nessuno ha «scade per prima»; il link a Sentry c'è solo se sentryProjectUrl di src/config/platform.ts ha un valore.
 
 const ADMIN = 'http://admin.localhost:3000';
 const SESSION_COOKIE = '__Host-ba.session_token';
@@ -39,6 +50,7 @@ const BOUNDARY_TIMEOUT = 15_000;
 const createdUsers: TestUser[] = [];
 const createdSubdomains: string[] = [];
 const ownerEmails: string[] = [];
+const createdBackupRuns: string[] = [];
 const openContexts: BrowserContext[] = [];
 
 test.afterEach(async () => {
@@ -54,6 +66,10 @@ test.afterAll(async () => {
     ownerPool(),
     shops.rows.map((row) => row.id),
   );
+  // Solo se la prova della pagina Sistema ha scritto righe: così la pulizia del resto non dipende dalla tabella.
+  if (createdBackupRuns.length > 0) {
+    await ownerPool().query('DELETE FROM public.ops_backup_runs WHERE id = ANY($1::uuid[])', [createdBackupRuns]);
+  }
   await deleteQueuedEmails([...ownerEmails, ...createdUsers.map((user) => user.email)]);
   await deleteTestUsers(
     ownerPool(),
@@ -319,5 +335,77 @@ test.describe('«Esci»', () => {
     expect(await sessionRows(user.id)).toBe(0);
     const response = await page.goto(`${ADMIN}/`);
     expect(response?.status()).toBe(404);
+  });
+});
+
+/**
+ * La versione che mostra il server delle prove: APP_VERSION delle righe di .env.test, che Playwright passa al server
+ * sopra il process.env del runner, oppure quella del runner, oppure `dev` (appVersion di src/config/env.ts).
+ */
+function serverVersion(): string {
+  const file = join(import.meta.dirname, '..', '..', '.env.test');
+  const present = (value: string | undefined) => (value === undefined || value.trim() === '' ? undefined : value);
+  const fromFile = existsSync(file) ? present(parseEnv(readFileSync(file, 'utf8')).APP_VERSION) : undefined;
+  return fromFile ?? present(process.env.APP_VERSION) ?? 'dev';
+}
+
+/** La sezione della pagina con il titolo <h2> dato. */
+function pageSection(page: Page, heading: string): Locator {
+  return page.locator('section').filter({ has: page.getByRole('heading', { level: 2, name: heading, exact: true }) });
+}
+
+test.describe('pagina Sistema', () => {
+  test('ADM-009: l’amministratore apre «Sistema» dal menu e vede la versione, la riga di backup scritta dalla prova con data ed esito, le code, i certificati «non raggiungibile» e il link a Sentry solo se configurato', async ({
+    browser,
+  }) => {
+    const { page } = await adminPage(browser, 'sistema');
+    const message = `prova e2e ${randomBytes(4).toString('hex')}`;
+    const inserted = await ownerPool().query<{ id: string; finished: string }>(
+      `INSERT INTO public.ops_backup_runs (kind, started_at, finished_at, ok, message)
+       VALUES ('diff', now() - interval '125 seconds', now(), false, $1)
+       RETURNING id::text AS id, to_char(finished_at AT TIME ZONE 'Europe/Rome', 'DD/MM/YYYY HH24:MI') AS finished`,
+      [message],
+    );
+    const row = inserted.rows[0]!;
+    createdBackupRuns.push(row.id);
+
+    await page.goto(`${ADMIN}/`);
+    await expect(title(page, 'Pannello amministratore')).toBeVisible();
+    await page.getByRole('link', { name: 'Sistema', exact: true }).click();
+    await page.waitForURL(`${ADMIN}/sistema`);
+    await expect(title(page, 'Sistema')).toBeVisible();
+
+    await expect(pageSection(page, 'Versione')).toContainText(serverVersion());
+
+    const backup = pageSection(page, 'Backup');
+    await expect(backup).toContainText(row.finished);
+    await expect(backup).toContainText('non riuscita');
+    await expect(backup).toContainText(message);
+
+    const queues = pageSection(page, 'Code dei lavori');
+    await expect(queues.getByRole('columnheader', { name: 'In attesa', exact: true })).toBeVisible();
+    await expect(queues.getByRole('cell', { name: 'email.send', exact: true })).toBeVisible();
+
+    const certificates = pageSection(page, 'Certificati').getByRole('listitem');
+    await expect(certificates).toHaveCount(2);
+    await expect(certificates.filter({ hasText: /^\s*localhost/ })).toContainText('non raggiungibile');
+    await expect(certificates.filter({ hasText: /^\s*\*\.localhost/ })).toContainText('non raggiungibile');
+    await expect(pageSection(page, 'Certificati')).not.toContainText('scade per prima');
+
+    const sentry = platform.sentryProjectUrl?.trim();
+    if (sentry === undefined || sentry === '') {
+      await expect(page.getByRole('heading', { level: 2, name: 'Errori recenti', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('main')).not.toContainText(/sentry/i);
+    } else {
+      await expect(pageSection(page, 'Errori recenti').locator(`a[href="${sentry}"]`)).toBeVisible();
+    }
+  });
+
+  test('ADM-009 ADM-002: senza sessione /sistema risponde 404 e non mostra la pagina', async ({ browser }) => {
+    const anonymous = await (await newContext(browser)).newPage();
+    const response = await anonymous.goto(`${ADMIN}/sistema`);
+    expect(response?.status()).toBe(404);
+    await expect(title(anonymous, 'Pagina non trovata')).toBeVisible({ timeout: BOUNDARY_TIMEOUT });
+    await expect(title(anonymous, 'Sistema')).toHaveCount(0);
   });
 });

@@ -80,6 +80,10 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
   platform_admins: {},
   // Migrazione 0021 (ADM-T01): scrive solo il proprietario; app_user consuma un link con admin_enrollment_claim.
   admin_enrollment_tokens: {},
+  // Migrazione 0023 (08 §Tabelle operative, ADM-T07): scrivono solo i comandi della CLI con le credenziali del
+  // proprietario; app_user legge per la pagina Sistema.
+  ops_backup_runs: { app_user: { table: ['SELECT'] } },
+  ops_host_metrics: { app_user: { table: ['SELECT'] } },
   // Migrazione 0010: i contatori dell'accesso; app_worker legge e cancella solo i fallimenti.
   known_logins: { app_user: { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } },
   login_failures: {

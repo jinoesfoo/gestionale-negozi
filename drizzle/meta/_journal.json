@@ -155,6 +155,20 @@
       "when": 1796493090466,
       "tag": "0021_admin_security",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796562539695,
+      "tag": "0022_ops_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796562543294,
+      "tag": "0023_ops_tables_privileges",
+      "breakpoints": true
     }
   ]
 }
