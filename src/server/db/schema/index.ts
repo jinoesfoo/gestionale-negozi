@@ -15,5 +15,7 @@ export * from './platform-config';
 export * from './shop-modules';
 export * from './shop-secrets';
 export * from './shops';
+export * from './stripe-events';
+export * from './subscriptions';
 export * from './terms-acceptances';
 export * from './two-factor-failures';

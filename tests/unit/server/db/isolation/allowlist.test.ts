@@ -268,6 +268,32 @@ describe('elenco consentito', () => {
     }
   });
 
+  // BIL-T02 (05 §Tabelle; 00 R-DATI-4 e R-DATI-5): le righe di subscriptions le scrivono solo le funzioni di
+  // piattaforma (billing_attach_checkout, billing_apply_state); stripe_events si tocca solo con le funzioni.
+  it('NEG-012 BIL-002 BIL-006: subscriptions dà solo SELECT ad app_user e ad app_worker, nessuna scrittura, e stripe_events nessun permesso ai ruoli di runtime (BIL-T02)', () => {
+    expect(TABLE_PRIVILEGES).toHaveProperty('subscriptions');
+    expect(TABLE_PRIVILEGES).toHaveProperty('stripe_events');
+    for (const role of ROLES) {
+      const subscriptions = grantsOf(TABLE_PRIVILEGES, 'subscriptions', role);
+      expect({ onTable: subscriptions.onTable, onColumns: subscriptions.onColumns }, `subscriptions ${role}`).toEqual({
+        onTable: role === 'app_jobs' ? [] : ['SELECT'],
+        onColumns: {},
+      });
+      const events = grantsOf(TABLE_PRIVILEGES, 'stripe_events', role);
+      expect({ onTable: events.onTable, onColumns: events.onColumns }, `stripe_events ${role}`).toEqual({
+        onTable: [],
+        onColumns: {},
+      });
+    }
+    expect(TABLE_PRIVILEGES.stripe_events).toEqual({});
+  });
+
+  it('NEG-012 BIL-002: le colonne di stato di shops aggiunte da BIL-T02 (suspended_at, failure_reminder_sent_at) non entrano nell’UPDATE per colonna di app_user', () => {
+    const { onColumns } = grantsOf(TABLE_PRIVILEGES, 'shops', 'app_user');
+    expect(onColumns.UPDATE ?? []).not.toContain('suspended_at');
+    expect(onColumns.UPDATE ?? []).not.toContain('failure_reminder_sent_at');
+  });
+
   it('NEG-012: i permessi per colonna si confrontano senza dipendere dall’ordine dei permessi e delle colonne', () => {
     // Nota (13)(a): due permessi per colonna scritti in ordine diverso danno lo stesso confronto.
     const onColumns = (columns: RoleGrants['columns']) =>
@@ -315,6 +341,13 @@ describe('elenco consentito', () => {
       // ADM-T07: una scrittura di app_user e una lettura di app_worker sulle tabelle operative.
       ops_backup_runs: { app_user: { table: ['SELECT', 'INSERT'] } },
       ops_host_metrics: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } },
+      // BIL-T02: l'aggiornamento diretto dell'abbonamento da parte di app_worker e il cliente scritto per colonna da
+      // app_user (R-DATI-5), e la lettura diretta degli eventi Stripe.
+      subscriptions: {
+        app_user: { table: ['SELECT'], columns: { UPDATE: ['stripe_customer_id'] } },
+        app_worker: { table: ['SELECT', 'UPDATE'] },
+      },
+      stripe_events: { app_user: { table: ['INSERT'] }, app_worker: { columns: { SELECT: ['id'] } } },
     };
     expect(allowlistViolations(tampered)).toEqual(
       expect.arrayContaining([
@@ -338,6 +371,10 @@ describe('elenco consentito', () => {
         'shop_modules app_worker: permessi per colonna {"UPDATE":["trial_reminder_sent_at"]}',
         'ops_backup_runs app_user: permessi sulla tabella INSERT, SELECT',
         'ops_host_metrics app_worker: permessi sulla tabella SELECT',
+        'subscriptions app_user: permessi per colonna {"UPDATE":["stripe_customer_id"]}',
+        'subscriptions app_worker: permessi sulla tabella SELECT, UPDATE',
+        'stripe_events app_user: permessi sulla tabella INSERT',
+        'stripe_events app_worker: permessi per colonna {"SELECT":["id"]}',
       ]),
     );
   });

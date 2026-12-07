@@ -218,7 +218,7 @@ async function runtimeGrants(table: string): Promise<string[]> {
 }
 
 describe('shops: colonne e vincoli', () => {
-  it('NEG-001: shops ha le colonne di 02 §Tabella shops (suspended_at e failure_reminder_sent_at arrivano in BIL-T02)', async () => {
+  it('NEG-001 BIL-002: shops ha le colonne di 02 §Tabella shops, comprese suspended_at e failure_reminder_sent_at di BIL-T02', async () => {
     const result = await owner().query<{ column_name: string; data_type: string; is_nullable: string }>(
       `SELECT column_name, data_type, is_nullable FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'shops' ORDER BY column_name`,
@@ -229,6 +229,7 @@ describe('shops: colonne e vincoli', () => {
         ['address', 'jsonb', 'YES'],
         ['closed_at', tz, 'YES'],
         ['created_at', tz, 'NO'],
+        ['failure_reminder_sent_at', tz, 'YES'],
         ['grace_started_at', tz, 'YES'],
         ['id', 'uuid', 'NO'],
         ['is_test', 'boolean', 'NO'],
@@ -243,6 +244,7 @@ describe('shops: colonne e vincoli', () => {
         ['status', 'text', 'NO'],
         ['status_changed_at', tz, 'NO'],
         ['subdomain', 'text', 'NO'],
+        ['suspended_at', tz, 'YES'],
         ['tax_code', 'text', 'YES'],
         ['trial_inactivity_warned_at', tz, 'YES'],
         ['vat_number', 'text', 'YES'],

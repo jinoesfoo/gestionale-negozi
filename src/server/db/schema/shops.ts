@@ -1,7 +1,8 @@
 // Negozi (02 §Tabella `shops`, NEG-001, NEG-T01). Le colonne `suspended_at` e `failure_reminder_sent_at` arrivano in
-// BIL-T02 (area 05). RLS con la policy standard su `id`, permessi (NEG-009: app_user SELECT e UPDATE delle sole colonne
-// dei dati del negozio; app_worker solo SELECT) e niente scritture dirette sulle colonne di stato (R-DATI-5) stanno
-// nella migrazione scritta a mano (00 §6). Vincoli della nota (3) del piano di NEG-T01.
+// BIL-T02 (05 §Tabelle; migrazione 0029), senza permessi per colonna: le scrivono solo le funzioni di piattaforma
+// (billing_apply_state, admin_reopen_shop). RLS con la policy standard su `id`, permessi (NEG-009: app_user SELECT e UPDATE
+// delle sole colonne dei dati del negozio; app_worker solo SELECT) e niente scritture dirette sulle colonne di stato
+// (R-DATI-5) stanno nella migrazione scritta a mano (00 §6). Vincoli della nota (3) del piano di NEG-T01.
 import { sql } from 'drizzle-orm';
 import { boolean, check, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
@@ -41,6 +42,8 @@ export const shops = pgTable(
     purgeNoticeSentAt: timestamptz('purge_notice_sent_at'),
     lastActivityAt: timestamptz('last_activity_at'),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
+    suspendedAt: timestamptz('suspended_at'),
+    failureReminderSentAt: timestamptz('failure_reminder_sent_at'),
   },
   () => [
     check('shops_name_length_check', sql`char_length(name) BETWEEN 2 AND 120`),

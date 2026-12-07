@@ -2527,7 +2527,55 @@ Id delle configurazioni del portale (non sono segreti), uno per sandbox:
 
 ### BIL-T02
 
-_Da scrivere in BIL-T02:_ `STRIPE_WEBHOOK_SECRET`.
+`STRIPE_WEBHOOK_SECRET` in `app.env`: il segreto di firma (`whsec_…`) della destinazione dei webhook che l'utente crea nella sandbox di quel server («Dashboard Stripe», BIL-T02). Prende il posto del segnaposto `placeholder-stripe-webhook` dell'avvio iniziale (E8). È un segreto: non passa in chat, nelle schermate né in git; si copia dal Dashboard nel gestore di password, nella voce della sandbox del server, e da lì nel file. Lo legge solo `app` (01 §Variabili d'ambiente), che va ricreata perché lo veda. Le sigle R1, R2, … sono le righe di `docs/verifiche/bil-t02.md`; gli esiti vanno in `docs/verifiche/bil-t02-esito.md`.
+
+**La riga (R4 sul server di test, R11 in produzione, utente).** Come `deploy`: `ssh -t test-admin sudo -iu deploy` (in produzione `prod-admin`), poi, un comando alla volta:
+
+```bash
+hostname                      # srv2155002 per il test, srv1874119 per la produzione
+whoami                        # deploy
+umask 077
+set +o history
+unset HISTFILE
+grep -v '^STRIPE_WEBHOOK_SECRET=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
+read -rs V && printf 'STRIPE_WEBHOOK_SECRET=%s\n' "${V#STRIPE_WEBHOOK_SECRET=}" >> /srv/app/env/app.env.nuovo && unset V        # il segreto whsec_ della destinazione
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20: una riga per nome dell'esempio
+mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
+```
+
+`grep -v` copia tutte le righe tranne quella del segnaposto, senza mostrarle. Dopo il `read -rs V` il terminale aspetta: incolli il segreto copiato dal gestore di password (non si vede) e premi Invio; va bene anche la riga intera `STRIPE_WEBHOOK_SECRET=whsec_…`, perché `${V#STRIPE_WEBHOOK_SECRET=}` toglie il nome. Se il conteggio non è 20 non fare il `mv`: ricomincia dal `grep -v`, che riscrive la copia da capo.
+
+**Il controllo della forma.** Subito dopo, nella stessa shell. Nessun comando stampa il segreto: le righe sbagliate dicono solo che cosa non va.
+
+```bash
+stat -c '%U %a' /srv/app/env/app.env | grep -vx 'deploy 600'
+grep -c '^STRIPE_WEBHOOK_SECRET=' /srv/app/env/app.env | grep -vx 1
+grep -qxE 'STRIPE_WEBHOOK_SECRET=whsec_[A-Za-z0-9]+' /srv/app/env/app.env || echo 'forma del segreto sbagliata'
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env | grep -vx 20
+echo 'fine del controllo'
+exit
+```
+
+Atteso: nessuna riga prima di `fine del controllo`. Detta a Claude quello che compare prima di `fine del controllo`, oppure «nessuna riga»:
+
+| Riga prima di `fine del controllo` | Che cosa vuol dire, e che cosa fai |
+|---|---|
+| proprietario e permessi diversi da `deploy 600` | la copia è nata senza `umask 077`: rifai i comandi della riga dall'inizio |
+| un numero diverso da `1` | la riga manca (`0`) o è ripetuta: rifai i comandi della riga |
+| `forma del segreto sbagliata` | il valore non è `whsec_` seguito da lettere e cifre (spazi, apici, un pezzo mancante, il segnaposto rimasto): rifai i comandi della riga, ricopiando il segreto dal gestore di password |
+| un numero diverso da `20` | il file ha perso o guadagnato righe: fermati e dillo a Claude |
+
+**Il riavvio di `app`.** `exit` ti ha riportato all'utente amministrativo. Da lì, un comando alla volta:
+
+```bash
+sudo -u deploy /srv/app/dc up -d --force-recreate app
+sudo -u deploy /srv/app/dc ps app            # app «Up» da pochi secondi: il container è nuovo
+exit
+```
+
+`dc` aspetta, fino a 600 secondi, se in quel momento c'è un rilascio o un backup. Dopo il riavvio `https://foondaco.it/api/health` (in produzione `https://foondaco.com/api/health`) risponde come prima, con lo stesso SHA. Poi l'evento di prova di «Dashboard Stripe», BIL-T02 (R5, R12).
+
+Se un giorno il segreto va cambiato, si rifà questa sottosezione con il segreto nuovo: finché `app` non è ricreata, controlla le firme con il segreto vecchio.
 
 ### BIL-T11
 
@@ -3374,7 +3422,7 @@ Le impostazioni del Dashboard di 05 §Impostazioni da fare nel Dashboard Stripe,
 Per `sviluppo-joo`, prima di BIL-T02 (`docs/due-postazioni.md`, «Stripe»); le altre tre esistono già.
 1. Nel menu in alto a sinistra, quello con il nome della sandbox: «Switch sandbox» › «Create sandbox».
 2. «Name»: il nome della sandbox. «Copy live account to sandbox» **spento**: le quattro sandbox partono vuote, tutte uguali. «Show options» › «API version»: `2026-11-18.endive`, la versione fissata nel client (`src/server/billing/stripe-client.ts`). Una schermata della finestra prima di «Create sandbox».
-3. Dentro la sandbox nuova, Settings › Business › «Account details»: l'id `acct_…` in alto a destra deve essere diverso da quelli delle altre sandbox (`sviluppo-yoo` `acct_1UigztAr21duWj62`; `server-test` e `server-prod` nella sottosezione FON-T07b di «File di ambiente dei server»).
+3. Dentro la sandbox nuova, Settings › Business › «Account details»: l'id `acct_…` del campo «Account ID» deve essere diverso da quelli delle altre sandbox (`sviluppo-yoo` `acct_1UigztAr21duWj62`; `server-test` e `server-prod` nella sottosezione FON-T07b di «File di ambiente dei server»).
 4. La chiave `sk_test_` («API keys» nella pagina iniziale, pulsante di copia di «Secret key») va in `STRIPE_SECRET_KEY` di `.env.test` e di `.env.migrate` di quel computer, e nel gestore di password. Poi la lista del punto 2.
 
 La scheda Settings › Business › «Business details» («Add business information») non si compila nelle sandbox: è l'attivazione dei pagamenti reali, con i dati dell'azienda.
@@ -3391,13 +3439,13 @@ In alto a sinistra deve esserci il nome della sandbox giusta. Le pagine con più
 | 4 | stessa pagina, sezione «Manage payments that require confirmation» | «Enable 3D Secure» spento (predefinito). «Send a Stripe-hosted link for customers to confirm their payments when required» acceso, con i promemoria che Stripe propone all'accensione («Send reminders if payment confirmation isn't completed…», 3, 5 e 7 giorni). «Subscription status»: «15 days» e «mark the subscription as unpaid» (il predefinito è «cancel the subscription»). «Invoice status»: «15 days» e «leave the invoice as-is» (predefinito). «Save» |
 | 5 | stessa pagina, sezione «Manage failed payments» | «Subscription is active when»: «its most recent invoice is settled» (predefinito). «When the first payment attempt for a renewal fails»: «leave the subscription past-due» (predefinito). «If all retries for a payment fail»: «mark the subscription as unpaid» (il predefinito è «cancel the subscription»). «Invoice status», «If all retries for a payment fail»: «leave the invoice past-due» (predefinito). «Save» |
 | 6 | stessa sezione, «Card payments» › «Manage» | pannello «Manage subscription retries»: «Cards» acceso, «Smart Retries», «Retry up to 8 times within 2 weeks» (predefinito) |
-| 7 | stessa sezione, «Local payment methods» › «Manage» | «SEPA Direct Debit», «Automatic retry», acceso (predefinito) |
+| 7 | stessa sezione, «Local payment methods» › «Manage» | «SEPA Direct Debit», «Automatic retry», acceso (predefinito): è l'ultima riga del pannello, e si raggiunge scorrendo l'elenco dentro il pannello. Gli altri addebiti bancari accesi lì (ACH, Bacs, BECS, Canadian pre-authorized debits) si lasciano: Stripe avvisa che sono spenti nei metodi di pagamento, e non contano |
 | 8 | Settings › Business › scheda «Customer emails» | «Default language»: «Italiano». «Payments»: «Successful payments» acceso, «Refunds» spento. «Send SEPA debit initiation emails» resta acceso e bloccato da Stripe (gli avvisi di addebito SEPA sono obbligatori) |
 | 9 | Settings › Billing › «Invoices», scheda «General» | «Invoice PDFs»: «Include PDF links and attachments on invoice emails and payment page» spento (la ricevuta senza il PDF della fattura Stripe, che si confonderebbe con la fattura elettronica). «Save». Nella stessa pagina, «Default payment methods» › «Active on invoices and subscriptions» mostra solo «Cards» e «SEPA Direct Debit»: è il controllo della riga 2 |
 
-Si lasciano come li propone una sandbox vuota, perché la specifica non ne fissa il valore (05, scelte del 03/12/2026): in «Subscriptions and emails», «Manage free trial messaging» (spento), «Prevent failed payments» › «Upcoming renewal events» (7 giorni), «Manage disputed payments» › «If a dispute is opened»: «leave the subscription past-due» (da riguardare con BIL-T05, che tratta le contestazioni), «Manage subscription credit prorations», «Manage invoices sent to customers» (le fatture da pagare a mano, compresa quella di recupero), «Default billing mode»; in «Invoices», tutto tranne la riga 9. Prevenzione e appelli delle contestazioni (Settings › Payments › scheda «Disputes») li fissa BIL-T02, d'accordo con joo.
+Si lasciano come li propone una sandbox vuota, perché la specifica non ne fissa il valore (05, scelte del 03/12/2026): in «Subscriptions and emails», «Manage free trial messaging» (spento), «Prevent failed payments» › «Upcoming renewal events» (7 giorni), «Manage disputed payments» › «If a dispute is opened»: «leave the subscription past-due» (da riguardare con BIL-T05, che tratta le contestazioni), «Manage subscription credit prorations», «Manage invoices sent to customers» (le fatture da pagare a mano, compresa quella di recupero), «Default billing mode»; in «Invoices», tutto tranne la riga 9. Prevenzione e appelli delle contestazioni (Settings › Payments › scheda «Disputes»): spenti, sottosezione BIL-T02, punto 1.
 
-Fatto in `sviluppo-yoo` il 03/12/2026 (`docs/verifiche/bil-t01-esito.md`, A2 e A4). `server-test`: R3. `server-prod`: R7. `sviluppo-joo`: alla sua creazione, prima di BIL-T02; l'esito lo annota il compito di joo.
+Fatto in `sviluppo-yoo` il 03/12/2026 (`docs/verifiche/bil-t01-esito.md`, A2 e A4). `server-test`: R3. `server-prod`: R7. `sviluppo-joo`: creata il 07/12/2026 (`acct_1Uk2bhAdUVkEO814`), con la lista del punto 2 in BIL-T02 (`docs/verifiche/bil-t02-esito.md`, A1 e A3).
 
 Nelle sandbox Stripe non scrive ai clienti: le scelte sulle email si vedono solo con le chiavi reali. «Support email» (in fondo a Settings › Business › «Customer emails») è l'indirizzo a cui arrivano le risposte dei clienti alle email di Stripe: oggi quello dell'account; al passaggio alle chiavi reali va messo l'indirizzo di assistenza della piattaforma (09).
 
@@ -3445,7 +3493,47 @@ L'uscita è quella del punto 3, con `modalità reale (live)`. L'id stampato va i
 
 ### BIL-T02
 
-_Da scrivere in BIL-T02:_ registrazione degli endpoint dei webhook nelle sandbox dei due server.
+Le contestazioni in tutte e quattro le sandbox, e l'endpoint dei webhook di 05 §Endpoint nelle sandbox dei due server. Nel Dashboard agisce l'utente; Claude annota l'esito (`docs/verifiche/bil-t02-esito.md`). I nomi delle voci sono quelli delle schermate del 07/12/2026: se Stripe li cambia, valgono quelli che mostra, e si correggono qui.
+
+#### 1. Contestazioni: prevenzione e appelli spenti (utente, in ogni sandbox)
+
+05 li vuole spenti, così gli stati `prevented`, `appeal_needs_response` e `appeal_under_review` non compaiono; BIL-T05 li tratta comunque come stati sconosciuti. Settings › Payments › scheda «Disputes», fino in fondo alla pagina:
+
+| Voce | Valore |
+|---|---|
+| «Dispute prevention»: le schede «Dispute deflection» e «Dispute resolution» | non attive: ciascuna mostra il pulsante «Activate», che non si preme (predefinito) |
+| gli appelli | nessuna sezione nella scheda. La documentazione di Stripe (`https://docs.stripe.com/disputes/arbitration`) la chiama «Appealing dispute decisions» › «Appeal responses»: si attiva a mano, a pagamento e solo per gli account che ne hanno diritto. Se un giorno compare, resta spenta: il suo «Enable» non si preme |
+| «Manage your evidence response»: «Manual evidence response» e «Smart Disputes», tutte e due «Enable auto-respond» | accesi (predefinito). Non sono né prevenzione né appelli: mandano in automatico le prove delle contestazioni normali. La specifica non li fissa, e restano come li propone una sandbox vuota; da riguardare al passaggio alle chiavi reali (09), perché Stripe avvisa «Fees may apply based on the outcome» |
+
+Controllato il 07/12/2026 in `sviluppo-joo`, `sviluppo-yoo`, `server-test` e `server-prod`, senza modifiche: una sandbox vuota ha già questi valori (A6 e A7). Nella modalità reale la scheda si ricontrolla al passaggio alle chiavi reali, insieme alla lista del punto 2 di BIL-T01.
+
+#### 2. L'endpoint dei webhook, nelle sandbox dei server (utente, dopo l'unione)
+
+Una destinazione per server: nella sandbox `server-test` con l'URL `https://foondaco.it/api/webhooks/stripe` (R2), nella sandbox `server-prod` con `https://foondaco.com/api/webhooks/stripe` (R9). Le sandbox di sviluppo non ne hanno: in locale e in CI i test firmano gli eventi con il segnaposto di `.env.test` (01 §CI/CD). I nomi qui sotto vengono dalle schermate della finestra percorsa senza salvarla in `sviluppo-joo` (A8).
+
+1. In alto a sinistra la sandbox del server. Nella barra «Developers» in basso si apre il Workbench: scheda «Webhooks», pulsante «+ Add destination». Si apre la finestra «Create an event destination», con tre passi.
+2. Passo «Select events»:
+   - «Event destination scope»: «Your account» (predefinito);
+   - «Payload style»: «Snapshot» (predefinito; cambiarlo toglie gli eventi già scelti);
+   - «API version»: `2026-11-18.endive`, già proposta perché è la versione predefinita della sandbox (BIL-T01, punto 2, riga 1);
+   - «Events»: nel campo «Find event by name or description…» si cerca e si spunta, uno per uno, ciascuno dei diciassette eventi di 05 §Endpoint: `checkout.session.completed`; `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`, `customer.subscription.resumed`; `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`; `payment_intent.processing`, `payment_intent.payment_failed`; `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`; `charge.refunded`, `refund.updated`, `refund.failed`. Mai «Select all». Restano spenti quelli dal nome simile: `checkout.session.expired`, `customer.subscription.trial_will_end`, `invoice.payment_succeeded`, `payment_intent.succeeded`, `refund.created`, `charge.refund.updated`. Alla fine la scheda «Selected events» dice 17. «Continue».
+3. Passo «Choose destination type»: «Webhook endpoint» (predefinito, accanto ad «Amazon EventBridge» e «Azure Event Grid»). «Continue».
+4. Passo «Configure your destination»: il riepilogo deve dire «Events from: Your account», «Payload style: Snapshot», «API version: 2026-11-18.endive», «Listening to: 17 events». «Destination name»: il nome della sandbox, `server-test` o `server-prod`, al posto di quello proposto da Stripe. «Endpoint URL»: l'URL del server, scritto per intero. «Description»: vuota. Poi «Create destination». Un indirizzo che Stripe non accetta lo segnala sotto i pulsanti con «Invalid URL: …».
+5. Si apre la pagina della destinazione: la schermata per R2 (R9) si fa qui, senza mostrare il segreto. Il segreto di firma (`whsec_…`) si legge in questa pagina: si copia nel gestore di password, nella voce della sandbox del server, e poi si scrive nel server con «File di ambiente dei server», BIL-T02 (R4, R11). Il nome esatto della voce del segreto si annota dalla schermata di R2.
+
+**L'evento di prova (R3 e R5; in produzione R10 e R12).** Stripe non ha un pulsante che mandi un evento di prova a una destinazione: si fa nascere un evento vero nella sandbox del server, che Stripe consegna alle destinazioni iscritte a quel tipo. Nel Workbench della sandbox del server, scheda «Shell» (oppure la riga `foondaco/<sandbox> $` in fondo al Workbench):
+
+```
+stripe trigger charge.refunded
+```
+
+Atteso: `✔ Set up fixture for: payment_intent`, `✔ Set up fixture for: refund`, `✔ Trigger succeeded!`. Il comando crea nella sandbox un pagamento di prova con carta, senza cliente, e lo rimborsa. Nella scheda «Events» del Workbench compaiono `payment_intent.created`, `charge.succeeded`, `payment_intent.succeeded`, `refund.created`, `charge.refunded`, `refund.updated` e `charge.refund.updated` (prova in `sviluppo-joo`, A8). Fra questi, la destinazione è iscritta solo a `charge.refunded` e `refund.updated`: arrivano al server due consegne, tutte e due senza cliente (`"customer": null`), quindi il server le registra in `stripe_events` e non accoda `billing.sync` (BIL-006).
+
+L'esito si legge nella pagina della destinazione (Workbench › «Webhooks» › la destinazione), scheda «Event deliveries»: ogni evento con «Delivered», «Pending» o «Failed»; cliccandolo, «Delivery attempts» mostra il codice HTTP di ogni tentativo. Sono i nomi della documentazione di Stripe (`https://docs.stripe.com/workbench/event-destinations`): quelli veri si annotano dalla schermata di R3.
+
+- R3, prima di scrivere il segreto (il server ha ancora il segnaposto): le due consegne ricevono 400, perché la firma non torna.
+- R5, dopo R4: di nuovo `stripe trigger charge.refunded`; le due consegne nuove ricevono 200.
+- Le consegne fallite di R3 Stripe le può riprovare da sé: una riprova che arriva dopo R4 riceve 200, ed è giusto così. R6 controlla che dopo R4 non ci siano consegne fallite.
 
 ### BIL-T11
 

@@ -226,4 +226,20 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Prenotazione tecnica del promemoria della prova, perché parta una sola volta: non è un’azione di una persona ' +
       'e non cambia i moduli del negozio.',
   },
+  // BIL-T02 (05 §Endpoint; 08 OPS-020; nota «Funzioni» del piano).
+  {
+    write:
+      'stripe_events, riga inserita da stripe_event_record (webhook di Stripe, src/app/api/webhooks/stripe/route.ts)',
+    reason:
+      'Ricevuta tecnica dell’evento di Stripe, con solo id, tipo e cliente: gli effetti sul negozio li registra ' +
+      'billing.sync con billing_state_changed.',
+  },
+  {
+    write:
+      'subscriptions, riga creata o aggiornata da billing_attach_checkout (cliente Stripe e sessione del Checkout, ' +
+      'POST /n/<slug>/api/billing/checkout)',
+    reason:
+      'Parte dell’avvio del Checkout, registrato nella stessa transazione con checkout_started (piano, moduli e id ' +
+      'della sessione).',
+  },
 ];
