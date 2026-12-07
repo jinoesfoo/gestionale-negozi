@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, posix, relative, sep } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { MODULES } from '@/modules/registry';
 
 // 02 NEG-007 e 03 r. 162 (§requireShopAccess): ogni pagina, route e azione server sotto src/app/x-gestione/[slug]/
 // chiama requireShopAccess da sé, perché in Next.js il layout non è un confine di sicurezza (ACC-T05, note (9) e
@@ -53,6 +54,19 @@ import { describe, expect, it } from 'vitest';
 // In fase test di ADM-T01 i casi del rilevatore e la scansione dell'albero di oggi sono verdi (il rilevatore sta in
 // questo file e al caricamento non manca nessun modulo); è rosso solo il controllo positivo del pannello, finché la fase
 // codice non scrive src/app/x-admin/(pannello)/page.tsx, negozi/nuovo/page.tsx e negozi/nuovo/actions.ts.
+// MOD-T03 (04 MOD-003; piano di MOD-T03, nota (8)) aggiunge al confine del gestionale i wrapper dei moduli
+// moduleRoute, moduleAction e modulePage: un wrapper vale al posto di una funzione scritta nel file solo se è importato
+// per nome, senza alias, solo di valore e senza ridichiarazioni, da '@/modules/access'; se è quello del tipo del punto
+// d'ingresso (moduleRoute nelle route.*, modulePage nelle page.*, moduleAction nei moduli 'use server'); se ha due
+// argomenti: un letterale di stringa con un codice del registro dei moduli (src/modules/registry.ts) e una funzione
+// scritta lì. Altrimenti è una violazione (c). E la regola nuova:
+// (h) un file del gestionale che importa da src/modules/<code>/ (import, export … from o import() con
+//     '@/modules/<code>' o un percorso relativo che arriva in src/modules/<code>/, per un codice del registro), oppure
+//     che sta in src/app/x-gestione/[slug]/<code>/ per un codice del registro diverso da `fatture` (la cartella
+//     fatture/ è della pagina di piattaforma /n/<slug>/fatture, 04 §Manifest; le sottopagine del modulo importano da
+//     src/modules/fatture/ e le prende la prima condizione), ha tutti i punti d'ingresso definiti con un wrapper e
+//     nessuna funzione con 'use server' nel corpo.
+// In fase test di MOD-T03 il file è verde: il rilevatore sta qui, il registro esiste e nessun modulo ha pagine.
 
 const root = join(import.meta.dirname, '..', '..');
 const SOURCE_FILES = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
@@ -76,10 +90,19 @@ interface Boundary {
    * argomento nelle route.*) oppure `admin` (requireAdmin() in pagine e azioni, requireAdmin(request) nelle route.*).
    */
   readonly calls: 'shop' | 'admin';
-  /** Wrapper ammessi al posto di una funzione scritta nel file (vuoto; MOD-T03: moduleRoute e moduleAction). */
+  /** Wrapper ammessi al posto di una funzione scritta nel file (nel gestionale quelli dei moduli, MOD-T03). */
   readonly wrappers: readonly string[];
   /** File esenti dalle regole (b) e (c). */
   readonly exemptFiles: readonly string[];
+  /**
+   * I moduli (MOD-T03): il modulo da cui si importano i wrapper, i codici del registro e le cartelle di [slug]/ con il
+   * nome di un modulo che sono della piattaforma (regola (h)). Senza, un wrapper non vale.
+   */
+  readonly modules?: {
+    readonly wrapperModule: string;
+    readonly codes: readonly string[];
+    readonly platformFolders: readonly string[];
+  };
 }
 
 /** La configurazione del rilevatore: i compiti futuri estendono questa, non le regole. */
@@ -92,12 +115,24 @@ interface BoundaryConfig {
 /** La chiamata di controllo del gestionale, anche per la regola (e). */
 const SHOP_GUARD = { name: 'requireShopAccess', module: ACCESS_MODULE } as const;
 
+/** I codici dei moduli del registro (MOD-001), per i wrapper e per la regola (h). */
+const MODULE_CODES: readonly string[] = MODULES.map((entry) => entry.code);
+/** Il modulo dei wrapper dei moduli (MOD-T03). */
+const MODULE_ACCESS_MODULE = '@/modules/access';
+/** Il tipo di punto d'ingresso di ciascun wrapper dei moduli. */
+const WRAPPER_KINDS: Readonly<Record<string, EntryKind>> = {
+  moduleRoute: 'route',
+  moduleAction: 'action',
+  modulePage: 'page',
+};
+
 const SHOP_BOUNDARY: Boundary = {
   folder: SHOP_FOLDER,
   guard: SHOP_GUARD,
   calls: 'shop',
-  wrappers: [],
+  wrappers: ['moduleRoute', 'moduleAction', 'modulePage'],
   exemptFiles: [],
+  modules: { wrapperModule: MODULE_ACCESS_MODULE, codes: MODULE_CODES, platformFolders: ['fatture'] },
 };
 
 const ADMIN_BOUNDARY: Boundary = {
@@ -116,8 +151,8 @@ const CONFIG: BoundaryConfig = {
   },
 };
 
-/** La configurazione con il confine del gestionale cambiato (wrapper, esenzioni). */
-function withShopBoundary(change: Partial<Pick<Boundary, 'wrappers' | 'exemptFiles'>>): BoundaryConfig {
+/** La configurazione con il confine del gestionale cambiato (wrapper, esenzioni, moduli). */
+function withShopBoundary(change: Partial<Pick<Boundary, 'wrappers' | 'exemptFiles' | 'modules'>>): BoundaryConfig {
   return {
     ...CONFIG,
     boundaries: CONFIG.boundaries.map((boundary) =>
@@ -162,7 +197,7 @@ interface Scan {
 
 type EntryKind = 'page' | 'route' | 'action';
 /** Il valore di un punto d'ingresso: una funzione scritta nel file, un wrapper ammesso o il motivo del rifiuto. */
-type Resolved = { fn: ts.FunctionLikeDeclaration } | { wrapper: string } | { problem: string };
+type Resolved = { fn: ts.FunctionLikeDeclaration } | { wrapper: string; call: ts.CallExpression } | { problem: string };
 type ExportItem = { name: string; typeOnly: true } | { name: string; typeOnly: false; local?: string; value: Resolved };
 type Binding =
   | { kind: 'function'; fn: ts.FunctionDeclaration }
@@ -177,6 +212,7 @@ interface Entry {
 }
 interface EntryContext {
   file: string;
+  sourceFile: ts.SourceFile;
   config: BoundaryConfig;
   /** Il confine della cartella del file. */
   boundary: Boundary;
@@ -383,7 +419,7 @@ function resolveExpression(expression: ts.Expression, wrappers: readonly string[
   if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression)) return { fn: expression };
   if (ts.isCallExpression(expression)) {
     if (ts.isIdentifier(expression.expression) && wrappers.includes(expression.expression.text)) {
-      return { wrapper: expression.expression.text };
+      return { wrapper: expression.expression.text, call: expression };
     }
     return { problem: 'è il risultato di una chiamata, e non di un wrapper ammesso' };
   }
@@ -726,8 +762,85 @@ function entryProblems(context: EntryContext, entry: Entry): string[] {
   if (entry.local !== undefined && context.assigned.has(entry.local)) {
     return [`${context.file}: (b) ${entry.label}: ${entry.local} viene riassegnato nel file`];
   }
-  if ('wrapper' in value) return [];
+  if ('wrapper' in value) return wrapperProblems(context, entry, value);
   return bodyProblems(context, entry.label, hasUseServer(value.fn) ? 'action' : entry.kind, value.fn);
+}
+
+/**
+ * Le regole (c) su un punto d'ingresso definito con un wrapper dei moduli (MOD-T03): l'import per nome, senza alias, dal
+ * modulo dei wrapper; il wrapper del tipo del punto d'ingresso; due argomenti, un codice del registro come letterale di
+ * stringa e una funzione scritta lì.
+ */
+function wrapperProblems(
+  context: EntryContext,
+  entry: Entry,
+  value: { wrapper: string; call: ts.CallExpression },
+): string[] {
+  const problems: string[] = [];
+  const fail = (why: string) => problems.push(`${context.file}: (c) ${entry.label}: ${why}`);
+  const modules = context.boundary.modules;
+  if (modules === undefined) {
+    fail(`${value.wrapper}: la configurazione non indica il modulo dei wrapper`);
+    return problems;
+  }
+  const importProblem = guardImportProblem(context.sourceFile, { name: value.wrapper, module: modules.wrapperModule });
+  if (importProblem !== undefined) fail(importProblem);
+  const kind = WRAPPER_KINDS[value.wrapper];
+  if (kind !== undefined && kind !== entry.kind) {
+    fail(`${value.wrapper} non è il wrapper di un punto d'ingresso di tipo ${entry.kind}`);
+  }
+  const args = value.call.arguments;
+  if (args.length !== 2) fail(`${value.wrapper} vuole due argomenti: il codice del modulo e la funzione`);
+  const [code, handler] = args;
+  if (code === undefined || !ts.isStringLiteral(code)) {
+    fail(`il primo argomento di ${value.wrapper} non è un letterale di stringa`);
+  } else if (!modules.codes.includes(code.text)) {
+    fail(`${code.text} non è un modulo del registro`);
+  }
+  if (handler === undefined || !(ts.isArrowFunction(handler) || ts.isFunctionExpression(handler))) {
+    fail(`il secondo argomento di ${value.wrapper} non è una funzione scritta lì`);
+  }
+  return problems;
+}
+
+/** Gli indirizzi da cui il file importa: import, export … from, import() con un letterale. */
+function importedSpecifiers(sourceFile: ts.SourceFile): string[] {
+  const found: string[] = [];
+  walk(sourceFile, (node) => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier !== undefined) {
+      if (ts.isStringLiteral(node.moduleSpecifier)) found.push(node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const [first] = node.arguments;
+      if (first !== undefined && ts.isStringLiteralLike(first)) found.push(first.text);
+    }
+  });
+  return found;
+}
+
+/** Il codice del modulo in cui arriva l'indirizzo importato dal file, se è un modulo del registro. */
+function importedModuleCode(file: string, specifier: string, codes: readonly string[]): string | undefined {
+  let path: string | undefined;
+  if (specifier.startsWith('@/')) path = `src/${specifier.slice(2)}`;
+  else if (specifier.startsWith('./') || specifier.startsWith('../')) path = posix.join(folderOf(file), specifier);
+  if (path === undefined || !path.startsWith('src/modules/')) return undefined;
+  const code = path.slice('src/modules/'.length).split('/')[0];
+  return code !== undefined && codes.includes(code) ? code : undefined;
+}
+
+/** Perché il file è un file di un modulo (regola (h)), oppure undefined. */
+function moduleFileReason(file: string, sourceFile: ts.SourceFile, boundary: Boundary): string | undefined {
+  const modules = boundary.modules;
+  if (modules === undefined) return undefined;
+  const rest = file.slice(boundary.folder.length);
+  const folder = rest.includes('/') ? rest.slice(0, rest.indexOf('/')) : undefined;
+  if (folder !== undefined && modules.codes.includes(folder) && !modules.platformFolders.includes(folder)) {
+    return `sta nella cartella del modulo ${folder}`;
+  }
+  for (const specifier of importedSpecifiers(sourceFile)) {
+    const code = importedModuleCode(file, specifier, modules.codes);
+    if (code !== undefined) return `importa dal modulo ${code} (${specifier})`;
+  }
+  return undefined;
 }
 
 /** Le regole (b) e (c): i punti d'ingresso di un file di una cartella scansionata. */
@@ -764,16 +877,28 @@ function entryPoints(
   }
   const context: EntryContext = {
     file,
+    sourceFile,
     config,
     boundary,
     guardProblem: guardImportProblem(sourceFile, boundary.guard),
     responseRedeclared: declarationsOf(sourceFile, 'Response').length > 0,
     assigned: assignedNames(sourceFile),
   };
+  const moduleFile = moduleFileReason(file, sourceFile, boundary);
   for (const entry of found) {
     const problems = entryProblems(context, entry);
+    if (moduleFile !== undefined && 'fn' in entry.value) {
+      problems.push(`${file}: (h) ${entry.label}: il file ${moduleFile}, ma il punto d'ingresso non usa un wrapper`);
+    }
     if (problems.length === 0) entries.push(`${file}#${entry.label}`);
     violations.push(...problems);
+  }
+  if (moduleFile !== undefined) {
+    for (const fn of serverFunctions) {
+      const label = functionLabel(sourceFile, fn);
+      const message = `${file}: (h) ${label}: il file ${moduleFile}, ma ha una funzione con 'use server' nel corpo`;
+      if (!violations.includes(message)) violations.push(message);
+    }
   }
   return { violations, entries };
 }
@@ -1192,11 +1317,15 @@ describe('rilevatore: forme rifiutate', () => {
     ]);
   });
 
-  it('NEG-007: (b) (c) wrapper ed esenzioni valgono solo se sono nella configurazione (vuote nel confine del gestionale: MOD-T03 vi aggiunge moduleRoute e moduleAction)', () => {
+  it('NEG-007 MOD-003: (b) (c) wrapper ed esenzioni valgono solo se sono nella configurazione (nel gestionale i tre wrapper dei moduli di MOD-T03, nessuna esenzione)', () => {
     const wrapped =
-      "import { moduleRoute } from '@/server/modules/route';\nexport const GET = moduleRoute('catalogo', async (request: Request) => Response.json({}));\n";
-    expectRejected([[ROUTE, wrapped, 'b']]);
-    expect(scanFile(ROUTE, wrapped, withShopBoundary({ wrappers: ['moduleRoute'] }))).toEqual({
+      "import { moduleRoute } from '@/modules/access';\nexport const GET = moduleRoute('magazzino', async (request: Request) => Response.json({}));\n";
+    expect(scanFile(ROUTE, wrapped)).toEqual({ violations: [], entries: [`${ROUTE}#GET`] });
+    expectRejected([[ROUTE, wrapped, 'b']], withShopBoundary({ wrappers: [] }));
+    expectRejected([[ROUTE, wrapped, 'c']], withShopBoundary({ modules: undefined }));
+    const unlisted = wrapped.replaceAll('moduleRoute', 'catalogRoute');
+    expectRejected([[ROUTE, unlisted, 'b']]);
+    expect(scanFile(ROUTE, unlisted, withShopBoundary({ wrappers: ['catalogRoute'] }))).toEqual({
       violations: [],
       entries: [`${ROUTE}#GET`],
     });
@@ -1556,6 +1685,167 @@ const ADMIN_ROUTE_BODY =
   'const access = await requireAdmin(request);\nif (access instanceof Response) return access;\nreturn Response.json({ userId: access.userId });';
 const ADMIN_ACTION_BODY = 'const admin = await requireAdmin();\nreturn { ok: admin.userId.length > 0 };';
 const UNGUARDED_PAGE = 'export default async function Page() {\n  return null;\n}\n';
+
+// Sorgenti finti dei moduli (MOD-T03): una route, una pagina e un modulo di azioni di magazzino con i wrapper.
+const MOD_ROUTE = `${SHOP_FOLDER}magazzino/api/carichi/route.ts`;
+const MOD_PAGE = `${SHOP_FOLDER}magazzino/page.tsx`;
+const MOD_ACTIONS = `${SHOP_FOLDER}magazzino/actions.ts`;
+const wrapImport = (names: string) => `import { ${names} } from '@/modules/access';\n`;
+const MOD_ROUTE_SOURCE = `${wrapImport('moduleRoute')}export const GET = moduleRoute('magazzino', async (request: Request) => Response.json({ url: request.url }));\n`;
+const MOD_PAGE_SOURCE = `${wrapImport('modulePage')}export default modulePage('magazzino', async ({ ctx }) => ctx.role);\n`;
+const MOD_ACTIONS_SOURCE = `'use server';\n${wrapImport('moduleAction')}export const save = moduleAction('magazzino', async (ctx, formData: FormData) => ({ ok: formData.has(ctx.role) }));\n`;
+
+describe('rilevatore: wrapper dei moduli e file dei moduli (MOD-003)', () => {
+  it('MOD-003: ammette route, pagine e azioni dei moduli definite con il wrapper del loro tipo, importato da @/modules/access, con un codice del registro e una funzione scritta lì', () => {
+    const routes =
+      `${MOD_ROUTE_SOURCE}const save = moduleRoute('magazzino', async function (request: Request) {\n` +
+      "  return new Response(request.body);\n});\nexport { save as POST };\nexport const dynamic = 'force-dynamic';\n";
+    expect(scanFile(MOD_ROUTE, routes)).toEqual({ violations: [], entries: [`${MOD_ROUTE}#GET`, `${MOD_ROUTE}#POST`] });
+    expect(scanFile(MOD_PAGE, MOD_PAGE_SOURCE)).toEqual({ violations: [], entries: [`${MOD_PAGE}#default`] });
+    const actions = `${MOD_ACTIONS_SOURCE}export const remove = moduleAction('report', async () => null);\n`;
+    expect(scanFile(MOD_ACTIONS, actions)).toEqual({
+      violations: [],
+      entries: [`${MOD_ACTIONS}#save`, `${MOD_ACTIONS}#remove`],
+    });
+    const withData = `import type { ModuleState } from '@/modules/state';\nimport { righe } from '@/modules/magazzino/dati';\n${wrapImport('modulePage')}export default modulePage('magazzino', async ({ module }: { module: ModuleState }) => (module.active ? righe : null));\n`;
+    expectAccepted([
+      [`${SHOP_FOLDER}magazzino/carichi/page.tsx`, withData],
+      [
+        `${SHOP_FOLDER}api/carichi/route.ts`,
+        `import { leggi } from '../../../../../modules/magazzino/dati';\n${MOD_ROUTE_SOURCE.replace('request.url', 'leggi()')}`,
+      ],
+    ]);
+  });
+
+  it('MOD-003: le pagine della piattaforma che leggono il registro e la pagina /n/<slug>/fatture chiamano requireShopAccess direttamente', () => {
+    const registry = "import { MODULES } from '@/modules/registry';\n";
+    expectAccepted([
+      [
+        `${SHOP_FOLDER}abbonamento/page.tsx`,
+        page(
+          `${PAGE_BODY.replace('return ctx.role;', 'return MODULES.length + ctx.role;')}`,
+          PAGE_PARAMS,
+          IMPORT + registry,
+        ),
+      ],
+      [`${SHOP_FOLDER}fatture/page.tsx`, page(PAGE_BODY.replace('members.view', 'invoices.view'))],
+      [
+        `${SHOP_FOLDER}moduli/page.tsx`,
+        page(PAGE_BODY, PAGE_PARAMS, `${IMPORT}import { hasModule } from '@/modules/access';\n`),
+      ],
+    ]);
+  });
+
+  it('MOD-003: (c) rifiuta un wrapper importato da un altro modulo, con alias, solo di tipo, non importato o dichiarato di nuovo', () => {
+    const body = "export const GET = moduleRoute('magazzino', async () => new Response(null));\n";
+    expectRejected([
+      [MOD_ROUTE, `import { moduleRoute } from '@/server/modules/route';\n${body}`, 'c'],
+      [MOD_ROUTE, `import { moduleRoute as wrap } from '@/modules/access';\n${body}`, 'c'],
+      [MOD_ROUTE, `import type { moduleRoute } from '@/modules/access';\n${body}`, 'c'],
+      [MOD_ROUTE, `import { type moduleRoute } from '@/modules/access';\n${body}`, 'c'],
+      [MOD_ROUTE, body, 'c'],
+      [MOD_ROUTE, `const moduleRoute = (code: string, fn: unknown) => fn;\n${body}`, 'c'],
+      [MOD_ROUTE, `${wrapImport('moduleRoute')}function moduleRoute() {}\n${body}`, 'c'],
+    ]);
+  });
+
+  it("MOD-003: (c) rifiuta il wrapper di un altro tipo di punto d'ingresso", () => {
+    expectRejected([
+      [MOD_ROUTE, `${wrapImport('modulePage')}export const GET = modulePage('magazzino', async () => null);\n`, 'c'],
+      [
+        MOD_ROUTE,
+        `${wrapImport('moduleAction')}export const POST = moduleAction('magazzino', async () => null);\n`,
+        'c',
+      ],
+      [
+        MOD_PAGE,
+        `${wrapImport('moduleRoute')}export default moduleRoute('magazzino', async () => new Response(null));\n`,
+        'c',
+      ],
+      [MOD_PAGE, `${wrapImport('moduleAction')}export default moduleAction('magazzino', async () => null);\n`, 'c'],
+      [
+        MOD_ACTIONS,
+        `'use server';\n${wrapImport('moduleRoute')}export const save = moduleRoute('magazzino', async () => new Response(null));\n`,
+        'c',
+      ],
+      [
+        MOD_ACTIONS,
+        `'use server';\n${wrapImport('modulePage')}export const save = modulePage('magazzino', async () => null);\n`,
+        'c',
+      ],
+    ]);
+  });
+
+  it('MOD-003: (c) rifiuta un codice che non è un letterale del registro, argomenti in più o in meno e una funzione non scritta lì', () => {
+    const wrap = (args: string) => `${wrapImport('moduleRoute')}export const GET = moduleRoute(${args});\n`;
+    const handler = 'async () => new Response(null)';
+    expectRejected([
+      [MOD_ROUTE, `const CODE = 'magazzino';\n${wrap(`CODE, ${handler}`)}`, 'c'],
+      [MOD_ROUTE, wrap(`\`magazzino\`, ${handler}`), 'c'],
+      [MOD_ROUTE, wrap(`'catalogo', ${handler}`), 'c'],
+      [MOD_ROUTE, wrap(`'Magazzino', ${handler}`), 'c'],
+      [MOD_ROUTE, wrap("'magazzino'"), 'c'],
+      [MOD_ROUTE, wrap(`'magazzino', ${handler}, {}`), 'c'],
+      [MOD_ROUTE, `const handler = ${handler};\n${wrap("'magazzino', handler")}`, 'c'],
+      [MOD_ROUTE, `import { handler } from './handler';\n${wrap("'magazzino', handler")}`, 'c'],
+    ]);
+  });
+
+  it('MOD-003: (h) rifiuta nei file dei moduli i punti d’ingresso che chiamano requireShopAccess direttamente', () => {
+    expectRejected([
+      [MOD_PAGE, page(PAGE_BODY), 'h'],
+      [MOD_ROUTE, route(ROUTE_BODY), 'h'],
+      [MOD_ACTIONS, action(ACTION_BODY), 'h'],
+      [`${SHOP_FOLDER}cassa/api/vendite/route.ts`, route(ROUTE_BODY), 'h'],
+      [`${SHOP_FOLDER}operatori_extra/page.tsx`, page(PAGE_BODY), 'h'],
+      [
+        `${SHOP_FOLDER}api/carichi/route.ts`,
+        route(ROUTE_BODY, ROUTE_PARAMS, `${IMPORT}import { leggi } from '@/modules/magazzino/dati';\n`),
+        'h',
+      ],
+      [
+        `${SHOP_FOLDER}api/carichi/route.ts`,
+        route(ROUTE_BODY, ROUTE_PARAMS, `${IMPORT}import '@/modules/magazzino';\n`),
+        'h',
+      ],
+      [
+        `${SHOP_FOLDER}prova/page.tsx`,
+        page(PAGE_BODY, PAGE_PARAMS, `${IMPORT}import { righe } from '../../../../modules/magazzino/dati';\n`),
+        'h',
+      ],
+      [
+        `${SHOP_FOLDER}prova/page.tsx`,
+        page(PAGE_BODY, PAGE_PARAMS, `${IMPORT}export type { Riga } from '@/modules/magazzino/dati';\n`),
+        'h',
+      ],
+      [
+        `${SHOP_FOLDER}prova/page.tsx`,
+        page(
+          PAGE_BODY.replace(
+            'return ctx.role;',
+            "const dati = await import('@/modules/magazzino/dati');\nreturn [ctx.role, dati];",
+          ),
+        ),
+        'h',
+      ],
+      [
+        `${SHOP_FOLDER}fatture/acquisti/page.tsx`,
+        page(PAGE_BODY, PAGE_PARAMS, `${IMPORT}import { elenco } from '@/modules/fatture/elenco';\n`),
+        'h',
+      ],
+    ]);
+  });
+
+  it("MOD-003: (h) rifiuta nei file dei moduli le funzioni con 'use server' nel corpo, anche dentro un wrapper", () => {
+    const inline =
+      `${wrapImport('modulePage')}export default modulePage('magazzino', async () => {\n` +
+      "  async function save() {\n    'use server';\n    return null;\n  }\n  return save.name;\n});\n";
+    expectRejected([
+      [MOD_PAGE, inline, 'h'],
+      [`${SHOP_FOLDER}prova/page.tsx`, `import { righe } from '@/modules/magazzino/dati';\n${inline}`, 'h'],
+    ]);
+  });
+});
 
 describe('rilevatore: confine del pannello (src/app/x-admin/)', () => {
   it('ADM-001 ADM-002: ammette requireAdmin() senza argomenti in pagine e azioni (anche dopo await params) e requireAdmin(request) seguita dal controllo instanceof Response nelle route', () => {
