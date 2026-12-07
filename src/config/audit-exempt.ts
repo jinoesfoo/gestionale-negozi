@@ -219,4 +219,11 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Il link si consuma aprendo la sessione enrollment, già registrata con session_created; la passkey registrata ' +
       'con quella sessione si registra con passkey_added.',
   },
+  // MOD-T02 (04 MOD-008; 02 trials_ending; nota (2) del piano).
+  {
+    write: 'shop_modules.trial_reminder_sent_at (trials_ending, lavoro modules.trialReminders)',
+    reason:
+      'Prenotazione tecnica del promemoria della prova, perché parta una sola volta: non è un’azione di una persona ' +
+      'e non cambia i moduli del negozio.',
+  },
 ];

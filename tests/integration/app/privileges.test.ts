@@ -210,6 +210,19 @@ describe('permessi dei ruoli di runtime', () => {
     ]);
   });
 
+  it('NEG-012 MOD-009: la lettura del catalogo vede la tabella shop_modules di MOD-T02, con il solo SELECT di app_user e di app_worker, nessuna scrittura (controllo positivo)', async () => {
+    expect(await tablesOf(owner(), 'public')).toContain('shop_modules');
+    expect(TABLE_PRIVILEGES.shop_modules).toEqual({
+      app_user: { table: ['SELECT'] },
+      app_worker: { table: ['SELECT'] },
+    });
+    const grants = (await effectiveTableGrants(owner(), 'public')).map(grantKey);
+    expect(grants.filter((grant) => grant.startsWith('shop_modules ')).sort()).toEqual([
+      'shop_modules app_user SELECT',
+      'shop_modules app_worker SELECT',
+    ]);
+  });
+
   it('NEG-012 ADM-009: la lettura del catalogo vede le tabelle operative ops_backup_runs e ops_host_metrics di ADM-T07, con il solo SELECT di app_user (controllo positivo)', async () => {
     const opsTables = ['ops_backup_runs', 'ops_host_metrics'];
     expect(await tablesOf(owner(), 'public')).toEqual(expect.arrayContaining(opsTables));

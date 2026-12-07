@@ -260,6 +260,14 @@ describe('elenco consentito', () => {
     }
   });
 
+  it('NEG-012 MOD-009: shop_modules dà solo SELECT ad app_user e ad app_worker, nessuna scrittura (04 §Tabella `shop_modules`, R-DATI-5), e nient’altro (MOD-T02)', () => {
+    expect(TABLE_PRIVILEGES).toHaveProperty('shop_modules');
+    for (const role of ROLES) {
+      const { onTable, onColumns } = grantsOf(TABLE_PRIVILEGES, 'shop_modules', role);
+      expect({ onTable, onColumns }, role).toEqual({ onTable: role === 'app_jobs' ? [] : ['SELECT'], onColumns: {} });
+    }
+  });
+
   it('NEG-012: i permessi per colonna si confrontano senza dipendere dall’ordine dei permessi e delle colonne', () => {
     // Nota (13)(a): due permessi per colonna scritti in ordine diverso danno lo stesso confronto.
     const onColumns = (columns: RoleGrants['columns']) =>
@@ -298,6 +306,12 @@ describe('elenco consentito', () => {
       },
       // MOD-T01: una scrittura di app_worker sul catalogo dei moduli.
       modules: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT', 'UPDATE'] } },
+      // MOD-T02: la prenotazione dei promemoria scritta direttamente da app_worker, e un inserimento per colonna di
+      // app_user (R-DATI-5: le righe si scrivono solo con le funzioni di piattaforma).
+      shop_modules: {
+        app_user: { table: ['SELECT'], columns: { INSERT: ['shop_id', 'module_code'] } },
+        app_worker: { table: ['SELECT'], columns: { UPDATE: ['trial_reminder_sent_at'] } },
+      },
       // ADM-T07: una scrittura di app_user e una lettura di app_worker sulle tabelle operative.
       ops_backup_runs: { app_user: { table: ['SELECT', 'INSERT'] } },
       ops_host_metrics: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } },
@@ -320,6 +334,8 @@ describe('elenco consentito', () => {
         'login_failures app_user: permessi sulla tabella SELECT',
         'login_failures app_worker: permessi sulla tabella DELETE, SELECT, UPDATE',
         'modules app_worker: permessi sulla tabella SELECT, UPDATE',
+        'shop_modules app_user: permessi per colonna {"INSERT":["module_code","shop_id"]}',
+        'shop_modules app_worker: permessi per colonna {"UPDATE":["trial_reminder_sent_at"]}',
         'ops_backup_runs app_user: permessi sulla tabella INSERT, SELECT',
         'ops_host_metrics app_worker: permessi sulla tabella SELECT',
       ]),

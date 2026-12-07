@@ -89,6 +89,16 @@ export const SHOP_DATA_FIXTURES: Readonly<Record<string, ShopDataFixture>> = {
       [shop.id, shop.userId],
     );
   },
+  // MOD-T02, nota (3) del piano: un omaggio di `cassa` già finito (dall'altro ieri a ieri), inerte: non attiva il modulo
+  // e trials_ending non lo prenota (prende solo le prove). Il codice esiste in `modules`, che src/migrate.ts allinea
+  // al registro prima di isolation-check.
+  shop_modules: async (owner, shop) => {
+    await owner.query(
+      `INSERT INTO public.shop_modules (shop_id, module_code, source, starts_at, ends_at, created_by)
+       VALUES ($1::uuid, 'cassa', 'gift', now() - interval '2 days', now() - interval '1 day', $2)`,
+      [shop.id, shop.userId],
+    );
+  },
   // NEG-T09, nota (3): 28 byte a zero, inerti e non cifrati. isolation-check usa questa fixture nel servizio migrate,
   // che non ha SHOP_SECRETS_KEY, e nessun codice li decifra; 28 byte rispettano il vincolo sulla lunghezza minima.
   shop_secrets: async (owner, shop) => {

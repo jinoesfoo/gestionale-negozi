@@ -7,7 +7,7 @@ import { TEMPLATE_NAMES, renderEmail } from '@/server/email/templates';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b e quello dell’invito di ACC-T06', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06 e il promemoria della prova di MOD-T02', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
@@ -21,6 +21,7 @@ describe('modelli delle email', () => {
         'password-reset-done',
         'prova',
         'recovery-phone-changed',
+        'trial-ending',
         'two-factor-failures',
       ].sort(),
     );
@@ -333,6 +334,62 @@ describe('modelli delle email', () => {
       data: { shopName: 'Ferramenta Rossi', roleLabel: 'Contabile' },
       secrets: { link: 'https://app.esempio.it/invito/abc_DEF-123' },
     });
+    for (const [part, value] of Object.entries(email)) {
+      // Con i confini di parola: «nulla» o «annullare» non sono valori vuoti.
+      expect(value, part).not.toMatch(/\b(undefined|null|NaN)\b/);
+    }
+    expect(email.text).not.toMatch(/<[a-z/][^>]*>/i);
+    expect(email.html).toMatch(/<[a-z][^>]*>/i);
+  });
+
+  // MOD-T02 (04 MOD-008, MOD-005; note (4) e (5) del piano): il promemoria della prova che sta per finire, a ciascun
+  // titolare. I dati sono { shopName, moduleName, endsAt, billingUrl }: il nome del negozio, il nome del modulo dal
+  // registro, la fine della prova (ISO) e il link alla pagina Abbonamento del negozio. Nessun segreto.
+  const TRIAL = {
+    shopName: 'Ferramenta Rossi',
+    moduleName: 'Magazzino AI',
+    // 14:00 UTC del 9/12/2026 = 15:00 a Roma (ora solare).
+    endsAt: '2026-12-09T14:00:00.000Z',
+    billingUrl: 'https://app.esempio.it/n/ferramenta-rossi/abbonamento',
+  };
+
+  it('MOD-008: l’oggetto del promemoria della prova nomina il modulo e dice che la prova sta per finire', () => {
+    const email = renderEmail('trial-ending', { data: TRIAL });
+    expect(email.subject).toBe('La prova di Magazzino AI sta per finire');
+  });
+
+  it('MOD-008 MOD-005: il promemoria della prova nomina modulo e negozio, dice data e ora di Roma della fine, ha il link alla pagina Abbonamento e dice che, se non si attiva il modulo, i dati restano leggibili ed esportabili', () => {
+    const email = renderEmail('trial-ending', { data: TRIAL });
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Magazzino AI');
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain('il 09/12/2026 alle 15:00');
+      expect(value, part).toContain(TRIAL.billingUrl);
+      expect(value, part).toContain('Abbonamento');
+      expect(value, part).toMatch(/leggibili ed esportabili/);
+    }
+  });
+
+  it('MOD-008: nell’HTML del promemoria della prova il nome del negozio, il nome del modulo e il link hanno i caratteri speciali sostituiti', () => {
+    const shopName = 'Bottega <b>"Rossi"</b> & figli';
+    const billingUrl = 'https://app.esempio.it/n/bottega/abbonamento?x=1&y="2"<3>';
+    const email = renderEmail('trial-ending', { data: { ...TRIAL, shopName, moduleName: 'Modulo <i>', billingUrl } });
+    expect(email.text).toContain(shopName);
+    expect(email.text).toContain(billingUrl);
+    expect(email.html).not.toContain(shopName);
+    expect(email.html).not.toContain('<b>');
+    expect(email.html).not.toContain('<i>');
+    expect(email.html).not.toContain('<3>');
+    expect(email.html).toContain('Bottega &lt;b&gt;&quot;Rossi&quot;&lt;/b&gt; &amp; figli');
+    expect(email.html).toContain('Modulo &lt;i&gt;');
+    expect(email.html).toContain('&lt;3&gt;');
+  });
+
+  it('MOD-008: il promemoria della prova non scrive undefined, null né NaN, e il suo testo semplice non ha marcatori HTML', () => {
+    const email = renderEmail('trial-ending', { data: TRIAL });
     for (const [part, value] of Object.entries(email)) {
       // Con i confini di parola: «nulla» o «annullare» non sono valori vuoti.
       expect(value, part).not.toMatch(/\b(undefined|null|NaN)\b/);
