@@ -12,6 +12,7 @@ export * from './modules';
 export * from './ops';
 export * from './platform-admins';
 export * from './platform-config';
+export * from './shop-modules';
 export * from './shop-secrets';
 export * from './shops';
 export * from './terms-acceptances';

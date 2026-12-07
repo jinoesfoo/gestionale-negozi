@@ -138,7 +138,7 @@ describe('avvio del worker (src/worker.ts)', () => {
     expect(createWorkerBoss).not.toHaveBeenCalled();
   });
 
-  it('FON-003 ACC-004: con un ambiente valido si collega come app_jobs, crea le code, registra email.send e auth.cleanupLoginFailures, pianifica la pulizia alle 4:30 di Roma e non termina', async () => {
+  it('FON-003 ACC-004 MOD-008: con un ambiente valido si collega come app_jobs, crea le code, registra email.send, auth.cleanupLoginFailures e modules.trialReminders, pianifica la pulizia alle 4:30 e i promemoria delle prove alle 9:00 di Roma e non termina', async () => {
     const env = validWorkerEnv();
     const { worker, exit } = await start(env);
     expect(exit).toBeUndefined();
@@ -151,13 +151,19 @@ describe('avvio del worker (src/worker.ts)', () => {
     expect(created).toEqual(QUEUES.map((queue) => queue.name).sort());
     expect(boss.start.mock.invocationCallOrder[0]).toBeLessThan(boss.createQueue.mock.invocationCallOrder[0]!);
 
-    // I gestori dei lavori dopo le code; l'unica pianificazione è quella della pulizia degli accessi (ACC-T04), anche
-    // lei dopo le code.
-    expect(boss.work.mock.calls.map(([name]) => name)).toEqual(['email.send', 'auth.cleanupLoginFailures']);
+    // I gestori dei lavori dopo le code; le pianificazioni sono quella della pulizia degli accessi (ACC-T04) e quella
+    // dei promemoria delle prove (MOD-T02, 04 MOD-008), anche loro dopo le code.
+    expect(boss.work.mock.calls.map(([name]) => name)).toEqual([
+      'email.send',
+      'auth.cleanupLoginFailures',
+      'modules.trialReminders',
+    ]);
     expect(boss.createQueue.mock.invocationCallOrder.at(-1)!).toBeLessThan(boss.work.mock.invocationCallOrder[0]!);
-    expect(boss.schedule).toHaveBeenCalledExactlyOnceWith('auth.cleanupLoginFailures', '30 4 * * *', null, {
-      tz: 'Europe/Rome',
-    });
+    expect(boss.schedule.mock.calls).toEqual([
+      ['auth.cleanupLoginFailures', '30 4 * * *', null, { tz: 'Europe/Rome' }],
+      // Senza nuovi tentativi (revisione di MOD-T02): un lavoro fallito resta fallito.
+      ['modules.trialReminders', '0 9 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }],
+    ]);
     expect(boss.createQueue.mock.invocationCallOrder.at(-1)!).toBeLessThan(boss.schedule.mock.invocationCallOrder[0]!);
 
     // Un errore di pg-boss non fa cadere il processo: c'è un ascoltatore, che scrive senza valori.

@@ -18,11 +18,14 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 // Da ACC-T04 registerJobs registra anche il gestore di auth.cleanupLoginFailures e ne scrive la pianificazione (03,
 // nota (7) del piano di ACC-T04): qui riceve un boss con i gestori veri e uno schedule che non fa nulla, perché una
 // pianificazione vera resterebbe in pgboss.schedule del database di sviluppo, che i test condividono con `pnpm worker`;
-// i gestori registrati si fermano tutti alla fine di ogni test.
+// i gestori registrati si fermano tutti alla fine di ogni test. Da MOD-T02 registerJobs registra anche il gestore di
+// modules.trialReminders (04 MOD-008): si ferma con gli altri, perché sul database condiviso potrebbe prendere il lavoro
+// vero delle 9:00 dello sviluppo e, senza send() nel boss di questo file, farlo fallire (revisione di MOD-T02).
 
 const DOMAIN = 'fon-t10-worker.example.com';
 const TEST_QUEUE = `test.fon-t10.${randomUUID()}`;
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
+const TRIAL_REMINDERS_QUEUE = 'modules.trialReminders';
 const address = (tag: string) => `${tag}-${randomUUID()}@${DOMAIN}`;
 
 let boss: PgBoss;
@@ -49,6 +52,7 @@ function urgent(): { send: PgBoss['send'] } {
 async function stopRegisteredWorkers(): Promise<void> {
   await boss.offWork('email.send');
   await boss.offWork(CLEANUP_QUEUE);
+  await boss.offWork(TRIAL_REMINDERS_QUEUE);
 }
 
 /** Aspetta che il lavoro arrivi a uno stato finale; restituisce il lavoro. */

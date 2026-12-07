@@ -83,6 +83,9 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
   // Migrazione 0025 (04 MOD-001, MOD-T01): il catalogo dei moduli si legge e basta; lo scrive src/migrate.ts come
   // proprietario.
   modules: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } },
+  // Migrazione 0027 (04 §Tabella `shop_modules`, MOD-009, MOD-T02; 00 R-DATI-5): i moduli dei negozi si leggono e
+  // basta; le righe le scrivono solo le funzioni di piattaforma.
+  shop_modules: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } },
   // Migrazione 0023 (08 §Tabelle operative, ADM-T07): scrivono solo i comandi della CLI con le credenziali del
   // proprietario; app_user legge per la pagina Sistema.
   ops_backup_runs: { app_user: { table: ['SELECT'] } },

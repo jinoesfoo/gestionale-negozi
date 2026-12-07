@@ -9,33 +9,50 @@ import { registerJobs } from '@/server/jobs/registry';
 // gestore senza pianificazione. FON-T10 registra `email.send`, senza pianificazioni; ACC-T04 aggiunge, dopo,
 // `auth.cleanupLoginFailures` (03 ACC-004 e ACC-008; note (7) del piano e (a) della fase test di ACC-T04), pianificato
 // ogni giorno alle 4:30 di Roma, dopo il backup delle 3:30: schedule('auth.cleanupLoginFailures', '30 4 * * *', null,
-// { tz: 'Europe/Rome' }). Il gestore della pulizia qui è finto (vi.mock con importOriginal: le altre esportazioni del
-// modulo restano vere): conta che il lavoro registrato lo chiami; le cancellazioni le prova
-// tests/integration/worker/cleanup-login-failures.test.ts.
+// { tz: 'Europe/Rome' }). MOD-T02 aggiunge, dopo, `modules.trialReminders` (04 MOD-008; nota (4) del piano), ogni giorno
+// alle 9:00 di Roma, senza nuovi tentativi: schedule('modules.trialReminders', '0 9 * * *', null, { tz: 'Europe/Rome',
+// retryLimit: 0 }) (nota dalla revisione di MOD-T02); il suo gestore accoda le email con send() della stessa istanza
+// pg-boss, che registerJobs riceve. I gestori della pulizia e dei promemoria
+// qui sono finti (vi.mock con importOriginal: le altre esportazioni dei moduli restano vere): conta che il lavoro
+// registrato li chiami; le cancellazioni e i promemoria li provano i test di integrazione del worker.
 
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
+const TRIAL_QUEUE = 'modules.trialReminders';
 
 const cleanupLoginFailures = vi.hoisted(() => vi.fn(async () => ({})));
-// vi.mock sale in cima al file, prima degli import: il registro riceve il gestore finto.
+const sendTrialReminders = vi.hoisted(() => vi.fn(async () => ({ trials: 0, emails: 0 })));
+// vi.mock sale in cima al file, prima degli import: il registro riceve i gestori finti.
 vi.mock('@/server/jobs/cleanup-login-failures', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   cleanupLoginFailures,
+}));
+vi.mock('@/server/jobs/trial-reminders', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  sendTrialReminders,
 }));
 
 function fakeBoss() {
   return {
     work: vi.fn<(name: string, ...rest: unknown[]) => Promise<string>>(async () => 'id-del-gestore'),
     schedule: vi.fn<(name: string, ...rest: unknown[]) => Promise<void>>(async () => undefined),
+    send: vi.fn<(name: string, ...rest: unknown[]) => Promise<string | null>>(async () => 'id-del-lavoro'),
   };
 }
 
 const deps = { sender: new FakeEmailSender(), isSuppressed: async () => false };
 
+/** Il gestore registrato per la coda, come lo chiama pg-boss 12 (con l'elenco dei lavori presi dalla coda). */
+function handlerOf(boss: ReturnType<typeof fakeBoss>, queue: string) {
+  const handler = boss.work.mock.calls.find(([name]) => name === queue)?.at(-1);
+  expect(handler, `gestore di ${queue}`).toBeTypeOf('function');
+  return handler as (jobs: unknown[]) => Promise<unknown>;
+}
+
 describe('registro dei lavori', () => {
-  it('FON-011 ACC-004: registra il gestore di email.send, con un esito per lavoro (perJobResults), e dopo quello di auth.cleanupLoginFailures', async () => {
+  it('FON-011 ACC-004 MOD-008: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quello di auth.cleanupLoginFailures e quello di modules.trialReminders', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
-    expect(boss.work.mock.calls.map(([name]) => name)).toEqual(['email.send', CLEANUP_QUEUE]);
+    expect(boss.work.mock.calls.map(([name]) => name)).toEqual(['email.send', CLEANUP_QUEUE, TRIAL_QUEUE]);
     expect(boss.work).toHaveBeenCalledWith(
       'email.send',
       expect.objectContaining({ perJobResults: true }),
@@ -53,27 +70,49 @@ describe('registro dei lavori', () => {
   it('ACC-004: pianifica una sola volta auth.cleanupLoginFailures, ogni giorno alle 4:30 di Roma (cron 30 4 * * *, tz Europe/Rome)', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
-    expect(boss.schedule).toHaveBeenCalledExactlyOnceWith(CLEANUP_QUEUE, '30 4 * * *', null, { tz: 'Europe/Rome' });
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === CLEANUP_QUEUE);
+    expect(calls).toEqual([[CLEANUP_QUEUE, '30 4 * * *', null, { tz: 'Europe/Rome' }]]);
   });
 
-  it('FON-003 ACC-004: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore)', async () => {
+  // Dalla revisione di MOD-T02: senza nuovi tentativi (retryLimit 0, che prevale sui 2 predefiniti della coda). Un
+  // secondo tentativo richiamerebbe trials_ending, che non restituisce più le prove già prenotate, e finirebbe bene: il
+  // lavoro fallito risulterebbe completato, e il conteggio dei lavori falliti (pagina Sistema, /api/health/deep) non lo
+  // vedrebbe mai.
+  it('MOD-008: pianifica una sola volta modules.trialReminders, ogni giorno alle 9:00 di Roma (cron 0 9 * * *, tz Europe/Rome), senza nuovi tentativi (retryLimit 0), così un lavoro fallito resta fallito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === TRIAL_QUEUE);
+    expect(calls).toEqual([[TRIAL_QUEUE, '0 9 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
+  });
+
+  it('FON-003 ACC-004 MOD-008: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures e modules.trialReminders', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     const workers = new Set(boss.work.mock.calls.map(([name]) => name));
-    expect(boss.schedule.mock.calls.length, 'pianificazioni registrate').toBeGreaterThan(0);
+    expect(boss.schedule.mock.calls.map(([name]) => name).sort()).toEqual([CLEANUP_QUEUE, TRIAL_QUEUE].sort());
     for (const [name] of boss.schedule.mock.calls) expect(workers.has(name), name).toBe(true);
   });
 
   it('ACC-004 ACC-008: il gestore registrato per auth.cleanupLoginFailures esegue la pulizia (cleanupLoginFailures), una volta per il lavoro pianificato', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
-    const handler = boss.work.mock.calls.find(([name]) => name === CLEANUP_QUEUE)?.at(-1);
-    expect(handler, `gestore di ${CLEANUP_QUEUE}`).toBeTypeOf('function');
+    const handler = handlerOf(boss, CLEANUP_QUEUE);
     cleanupLoginFailures.mockClear();
     // pg-boss 12 passa al gestore l'elenco dei lavori presi dalla coda; il lavoro pianificato non ha dati.
-    await (handler as (jobs: unknown[]) => Promise<unknown>)([
-      { id: 'lavoro-di-prova', name: CLEANUP_QUEUE, data: null },
-    ]);
+    await handler([{ id: 'lavoro-di-prova', name: CLEANUP_QUEUE, data: null }]);
     expect(cleanupLoginFailures).toHaveBeenCalledTimes(1);
+  });
+
+  it('MOD-008: il gestore registrato per modules.trialReminders invia i promemoria (sendTrialReminders) una volta per il lavoro pianificato, accodando le email con la stessa istanza pg-boss, e restituisce il suo esito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, TRIAL_QUEUE);
+    sendTrialReminders.mockClear();
+    sendTrialReminders.mockResolvedValueOnce({ trials: 2, emails: 3 });
+    const result = await handler([{ id: 'lavoro-di-prova', name: TRIAL_QUEUE, data: null }]);
+    expect(sendTrialReminders).toHaveBeenCalledTimes(1);
+    const [args] = sendTrialReminders.mock.calls[0] as unknown as [{ boss: unknown }];
+    expect(args.boss).toBe(boss);
+    expect(result).toEqual({ trials: 2, emails: 3 });
   });
 });

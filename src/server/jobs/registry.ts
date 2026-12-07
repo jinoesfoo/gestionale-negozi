@@ -3,26 +3,49 @@
 // work() la sua pianificazione (schedule() con tz 'Europe/Rome' e l'orario di 05 §Lavori periodici), così non esiste mai
 // una pianificazione senza gestore né un gestore senza pianificazione. Le code le crea prima ensureQueues(): pg-boss 12
 // pianifica solo su una coda che esiste. FON-T10 registra `email.send`, senza pianificazione; ACC-T04 registra dopo
-// `auth.cleanupLoginFailures`, ogni giorno alle 4:30 (03 ACC-004 e ACC-008).
+// `auth.cleanupLoginFailures`, ogni giorno alle 4:30 (03 ACC-004 e ACC-008); MOD-T02 registra dopo
+// `modules.trialReminders`, ogni giorno alle 9:00 (04 MOD-008), che accoda le email con send() della stessa istanza.
 import type { PgBoss } from 'pg-boss';
-import { EMAIL_SEND_QUEUE, type EmailJobData } from '@/server/email/enqueue';
+import { EMAIL_SEND_QUEUE, type EmailJobData, type JobSender } from '@/server/email/enqueue';
 import {
   CLEANUP_LOGIN_FAILURES_CRON,
   CLEANUP_LOGIN_FAILURES_QUEUE,
   cleanupLoginFailures,
 } from './cleanup-login-failures';
 import { createEmailSendHandler, type EmailSendDeps } from './email-send';
+import { TRIAL_REMINDERS_CRON, TRIAL_REMINDERS_QUEUE, sendTrialReminders } from './trial-reminders';
 
 export type JobDeps = EmailSendDeps;
 
 /** Il fuso di tutte le pianificazioni (05 §Lavori periodici). */
 export const JOBS_TIME_ZONE = 'Europe/Rome';
 
-/** Registra i gestori dei lavori sull'istanza pg-boss del worker, con le pianificazioni dei lavori periodici. */
-export async function registerJobs(boss: Pick<PgBoss, 'work' | 'schedule'>, deps: JobDeps): Promise<void> {
+/** L'istanza pg-boss che registerJobs riceve: nel worker quella vera, che ha anche send(). */
+export type JobsBoss = Pick<PgBoss, 'work' | 'schedule'> & Partial<JobSender>;
+
+/** Vero se l'istanza può accodare lavori (send). */
+function canSend(boss: JobsBoss): boss is JobsBoss & JobSender {
+  return typeof boss.send === 'function';
+}
+
+/**
+ * Registra i gestori dei lavori sull'istanza pg-boss del worker, con le pianificazioni dei lavori periodici. send() è
+ * facoltativo nel tipo perché i test che provano solo email.send passano un'istanza ridotta; il gestore dei promemoria
+ * lo richiede quando gira.
+ */
+export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void> {
   await boss.work<EmailJobData>(EMAIL_SEND_QUEUE, { perJobResults: true }, createEmailSendHandler(deps));
   // Una pulizia per ogni consegna di lavori (il lavoro pianificato è uno al giorno, senza dati); i conteggi delle righe
   // cancellate restano come esito in pgboss.job.
   await boss.work(CLEANUP_LOGIN_FAILURES_QUEUE, async () => cleanupLoginFailures());
   await boss.schedule(CLEANUP_LOGIN_FAILURES_QUEUE, CLEANUP_LOGIN_FAILURES_CRON, null, { tz: JOBS_TIME_ZONE });
+  // I promemoria delle prove, uno al giorno, senza dati; l'esito (conteggi) resta in pgboss.job. Senza nuovi tentativi
+  // (retryLimit 0, che in pg-boss 12 prevale sui 2 predefiniti della coda): un secondo tentativo richiamerebbe
+  // trials_ending, che non restituisce più le prove già prenotate, e finirebbe bene, nascondendo il fallimento al
+  // conteggio dei lavori falliti (pagina Sistema, /api/health/deep). Revisione di MOD-T02.
+  await boss.work(TRIAL_REMINDERS_QUEUE, async () => {
+    if (!canSend(boss)) throw new Error(`Lavoro ${TRIAL_REMINDERS_QUEUE}: l'istanza pg-boss non può accodare email.`);
+    return sendTrialReminders({ boss });
+  });
+  await boss.schedule(TRIAL_REMINDERS_QUEUE, TRIAL_REMINDERS_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
 }

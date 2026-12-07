@@ -183,6 +183,27 @@
       "when": 1796574132601,
       "tag": "0025_modules_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796590802320,
+      "tag": "0026_shop_modules",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796590806839,
+      "tag": "0027_shop_modules_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796594023992,
+      "tag": "0028_trials_ending_coverage",
+      "breakpoints": true
     }
   ]
 }
