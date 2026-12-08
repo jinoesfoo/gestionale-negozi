@@ -338,7 +338,8 @@ describe('ops:row-counts', () => {
                    (SELECT count(*) FROM public.subscriptions)::int AS subscriptions,
                    (SELECT count(*) FROM public.audit_log)::int AS audit_log`);
           const expected = raw.rows[0]!;
-          expect(result.at.getTime()).toBe((expected.at as Date).getTime());
+          // La sessione node-postgres di drizzle restituisce timestamptz come testo anche con execute: lo si converte.
+          expect(result.at.getTime()).toBe(new Date(String(expected.at)).getTime());
           expect(result.counts).toEqual({
             shops: expected.shops,
             user: expected.user,
