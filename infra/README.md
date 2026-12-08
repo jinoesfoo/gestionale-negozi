@@ -2914,18 +2914,23 @@ Tre file, **solo sul server di test**, per la copia specchio dei backup di produ
    ```bash
    printf '%s\n' 'MIRROR_SRC_ENDPOINT=fsn1.your-objectstorage.com' 'MIRROR_SRC_BUCKET=foondaco-backup' 'MIRROR_SRC_REGION=fsn1' > /srv/app/env/backup-mirror.env.nuovo
    ```
-   Poi le due parti della chiave `specchio-lettura`, una riga alla volta: dopo ogni `read -rs V` il terminale aspetta; incolli la parte dalla voce `Hetzner S3 · lettura-backup-prod · specchio-lettura` (prima la Access key, poi la Secret key) e premi Invio. Il valore non si vede.
+   Poi le due parti della chiave `specchio-lettura`, una riga alla volta: dopo ogni `read -rs V` il terminale aspetta; incolli la parte dalla voce `Hetzner S3 · lettura-backup-prod · specchio-lettura` (prima la Access key, poi la Secret key) e premi Invio. Il valore non si vede. **Ogni `read` si incolla da solo**: se si incollano due righe insieme, `read` prende la seconda riga (il comando dopo) come valore, e la chiave non entra nel file (è successo nella prima esecuzione, 8/12/2026). Dopo ogni `read` un `grep -c` conferma la riga, senza stamparla: deve rispondere `1`.
    ```bash
    read -rs V && printf 'MIRROR_SRC_ACCESS_KEY_ID=%s\n' "$V" >> /srv/app/env/backup-mirror.env.nuovo; unset V
+   grep -cE '^MIRROR_SRC_ACCESS_KEY_ID=[A-Z0-9]{16,}$' /srv/app/env/backup-mirror.env.nuovo                     # 1
    read -rs V && printf 'MIRROR_SRC_SECRET_ACCESS_KEY=%s\n' "$V" >> /srv/app/env/backup-mirror.env.nuovo; unset V
+   grep -cE '^MIRROR_SRC_SECRET_ACCESS_KEY=[A-Za-z0-9._~:/?@+=,-]{30,}$' /srv/app/env/backup-mirror.env.nuovo   # 1
    printf '%s\n' 'MIRROR_DST_ENDPOINT=nbg1.your-objectstorage.com' 'MIRROR_DST_BUCKET=foondaco-specchio' 'MIRROR_DST_REGION=nbg1' >> /srv/app/env/backup-mirror.env.nuovo
    ```
    Poi la chiave `specchio-scrittura`, nello stesso modo, dalla voce `Hetzner S3 · specchio · specchio-scrittura`:
    ```bash
    read -rs V && printf 'MIRROR_DST_ACCESS_KEY_ID=%s\n' "$V" >> /srv/app/env/backup-mirror.env.nuovo; unset V
+   grep -cE '^MIRROR_DST_ACCESS_KEY_ID=[A-Z0-9]{16,}$' /srv/app/env/backup-mirror.env.nuovo                     # 1
    read -rs V && printf 'MIRROR_DST_SECRET_ACCESS_KEY=%s\n' "$V" >> /srv/app/env/backup-mirror.env.nuovo; unset V
+   grep -cE '^MIRROR_DST_SECRET_ACCESS_KEY=[A-Za-z0-9._~:/?@+=,-]{30,}$' /srv/app/env/backup-mirror.env.nuovo   # 1
    printf '%s\n' 'MIRROR_RECORD_SSH_HOST=91.108.122.251' 'MIRROR_RECORD_SSH_KEY=/srv/app/env/backup-mirror.key' >> /srv/app/env/backup-mirror.env.nuovo
    ```
+   Se un `grep -c` risponde `0`, si ricomincia dal primo `printf` del passo 4.
 5. **Controlli sulla copia.** Rispondono con numeri o con proprietario e permessi, e non stampano i valori:
    ```bash
    stat -c '%U %a %n' /srv/app/env/backup-mirror.env.nuovo                                        # deploy 600 …
@@ -2945,7 +2950,7 @@ Tre file, **solo sul server di test**, per la copia specchio dei backup di produ
    exit
    ```
    L'utente risponde a Claude «fatto» (C4). Il file lo controlla da sé `check-mirror-sync.sh` (D6): un errore nomina la variabile o la riga, mai un valore.
-7. **C5, copia fuori linea (OPS-009).** Nel gestore di password e nella copia sigillata: una nota `backup-mirror · test` con quali voci usa il file (`specchio-lettura`, `specchio-scrittura`) e la chiave privata dedicata. La chiave privata si legge sul server con `cat /srv/app/env/backup-mirror.key`, solo per copiarla nella nota, poi `clear`; non va mai in chat né in una schermata. L'utente risponde «fatto», e Claude annota qui la data.
+7. **C5, copia fuori linea (OPS-009).** Nel gestore di password e nella copia sigillata: una nota `backup-mirror · test` con quali voci usa il file (`specchio-lettura`, `specchio-scrittura`) e la chiave privata dedicata. La chiave privata si legge sul server con `cat /srv/app/env/backup-mirror.key`, solo per copiarla nella nota, poi `clear`; non va mai in chat né in una schermata. L'utente risponde «fatto», e Claude annota qui la data. Fatto il 9/12/2026.
 
 Per cambiare una riga (per esempio dopo la rotazione di una chiave S3) si rifà il file intero dal passo 4, come copia e `mv`: il timer legge sempre un file intero. Se il server di test viene ricreato, si rifanno C1–C6.
 
