@@ -2036,7 +2036,293 @@ Prima il server di test, poi la produzione: lì si scrive `prod` al posto di `te
 
 ### OPS-T01b
 
-_Da scrivere in OPS-T01b:_ copia specchio (`backup-mirror`), chiave dedicata con comando forzato in produzione, `backup-mirror.known_hosts`, versione di `rclone`, prova di ripristino mensile.
+La registrazione dei backup in `ops_backup_runs`, la copia specchio dei backup di produzione sul server di test e la prova di ripristino mensile (08 §pgBackRest, «Pianificazione», «Copia specchio» e «Prova di ripristino mensile»; OPS-003, OPS-004, OPS-008; note del piano di OPS-T01b). La lista di controllo è `docs/verifiche/ops-t01b.md`: le sigle C1, D5, F4, … sono le sue righe. Gli esiti sono in `docs/verifiche/ops-t01b-esito.md`. I file del server di test (`backup-mirror.env`, la chiave dedicata, `backup-mirror.known_hosts`) stanno in «File di ambiente dei server», OPS-T01b; l'installazione di `rclone` in «Strumenti sull'host», OPS-T01b.
+
+#### I comandi `ops:*`
+
+Tre comandi del CLI, con le credenziali del proprietario di `migrate.env`. Sui server si lanciano con `/srv/app/dc run --rm -T migrate node dist/cli.js <comando>`, in sviluppo con `pnpm cli <comando>`.
+
+| Comando | Chi lo lancia | Che cosa fa |
+|---|---|---|
+| `ops:record-backup --kind full\|diff --ok\|--failed [--duration-s <n>] [--size-bytes <n>] [--message <testo>]` | `backup.sh`, ogni notte | scrive una riga `full` o `diff` |
+| `ops:record-backup --kind mirror_check --ok\|--failed --message <testo>` | Claude, nella prova mensile (M12) | scrive una riga `mirror_check` |
+| `ops:record-backup --kind mirror --args-from-env SSH_ORIGINAL_COMMAND` | solo il comando forzato della chiave dello specchio, in produzione | scrive una riga `mirror`; gli argomenti, solo numerici, li manda `backup-mirror.sh` nella variabile |
+| `ops:record-restore-test --ok\|--failed --note <testo>` | Claude, alla fine della prova mensile (M17) | scrive una riga `restore_test`, con la nota nel messaggio |
+| `ops:row-counts` | Claude, nella prova mensile (M9) | stampa l'ora e i conteggi di `shops`, `user`, `memberships`, `subscriptions` e `audit_log`, letti dalla stessa istantanea; non scrive niente |
+
+- `finished_at` è l'ora della scrittura, `started_at` la stessa meno `--duration-s` (senza durata, le due ore coincidono).
+- Il messaggio si pulisce (i caratteri di controllo diventano spazi) e oltre 500 caratteri si tronca con «…». La nota ha al più 2000 caratteri: una più lunga è rifiutata, e la si accorcia.
+- Codici d'uscita: 0 riuscito, con la riga `Registrato: <kind> riuscito.` o `… fallito.`; 2 argomenti sbagliati, senza scrivere niente, con il motivo e la riga `Uso:`; 1 errore, per esempio il database non raggiungibile.
+- Dal rilascio `v*` di OPS-T01b `backup.sh` registra ogni backup e non scrive più l'avviso del codice 64.
+
+Lettura delle righe (Claude; in produzione `ssh prod`, ogni comando confermato dall'utente). La prima stampa le ultime righe, la seconda quante righe ci sono per tipo:
+
+```bash
+ssh test '/srv/app/dc exec -T -u postgres postgres psql -d app -c "select kind, ok, started_at, finished_at, finished_at - started_at as durata, size_bytes, message from public.ops_backup_runs order by finished_at desc limit 8"'
+ssh test '/srv/app/dc exec -T -u postgres postgres psql -d app -c "select kind, count(*) from public.ops_backup_runs group by kind order by kind"'
+```
+
+#### La copia specchio (`backup-mirror`)
+
+Ogni notte alle 5:30 di Roma il timer `backup-mirror` dell'utente `deploy`, **solo sul server di test**, lancia `infra/scripts/backup-mirror.sh`:
+
+1. prende il blocco di `/srv/app/dc`, come `backup.sh`, aspettando al più 20 minuti: così un rilascio non sostituisce gli script mentre la copia gira;
+2. legge `/srv/app/env/backup-mirror.env` senza eseguirlo, con `infra/scripts/mirror-env.sh`, e controlla che `rclone` sia la 1.75.1 o successiva;
+3. copia con `rclone sync` il bucket dei backup di produzione (`foondaco-backup`, chiave di sola lettura `specchio-lettura`) sullo specchio (`foondaco-specchio`, chiave `specchio-scrittura`), al più per 3 ore. Lo specchio è versionato: una cancellazione nell'origine diventa un delete marker, e la versione precedente resta 45 giorni;
+4. registra l'esito in produzione con la chiave dedicata: `ssh … deploy@91.108.122.251 -- --ok true --duration-s <n> --bytes <n> --objects <n>`, oppure `-- --ok false --duration-s <n>`.
+
+Le chiavi S3 stanno solo nell'ambiente di `rclone`, mai sulla riga di comando né nel journal. Le statistiche di `rclone` e gli errori restano nel journal del server di test; in produzione arrivano solo i numeri.
+
+| Riga del journal | Che cosa vuol dire |
+|---|---|
+| `backup-mirror.sh: copia riuscita: <n> oggetti, <n> byte copiati, <n> s` | copia riuscita e registrata |
+| `backup-mirror.sh: avviso: ops:record-backup non ancora disponibile in produzione (codice 64): registrazione saltata` | in produzione risponde ancora il segnaposto di FON-T06 (prima del `v*` di OPS-T01b): chiave dedicata, `known_hosts` e `from=` hanno funzionato |
+| `backup-mirror.sh: errore: registrazione in produzione non riuscita: ssh terminato con codice 255` | collegamento rifiutato: chiave dell'host diversa da `backup-mirror.known_hosts`, chiave dedicata non accettata, rete. La riga di `ssh` subito sopra dice quale |
+| `… ssh terminato con codice 2` | la produzione ha rifiutato gli argomenti (non deve succedere): la riga `Uso:` sopra dice perché |
+| `… ssh terminato con codice 75` | in produzione il blocco di `dc` è rimasto occupato (un rilascio lungo): la copia della notte dopo registra di nuovo |
+| `backup-mirror.sh: errore: rclone sync terminato con codice <n>`, o `interrotto dopo 3 ore (codice 124)` | copia non riuscita, registrata come fallita: le righe JSON di `rclone` sopra dicono perché |
+| `backup-mirror.sh: errore: copia riuscita, ma statistiche di rclone non lette` | copia riuscita ma registrata come fallita: va guardata la versione di `rclone` |
+| `backup-mirror.sh: errore: …backup-mirror.env…`, oppure `…: serve rclone 1.75.1 o successivo` | nessuna copia e nessuna registrazione: si corregge il file («File di ambiente dei server», OPS-T01b) o `rclone` («Strumenti sull'host», OPS-T01b) |
+
+Una copia che manca da più di 2 giorni la segnala `/api/health/deep` in produzione (OPS-010).
+
+**Installazione del timer (D5, Claude).** Solo sul server di test, dopo i passi C1–C6 della lista e con `infra/` del commit rilasciato, come i timer dei backup (OPS-T01a, passo 6 della preparazione):
+
+```bash
+ssh test install -d -m 755 .config/systemd/user
+ssh test install -m 644 /srv/app/infra/systemd/backup-mirror.service /srv/app/infra/systemd/backup-mirror.timer .config/systemd/user/
+ssh test systemctl --user daemon-reload
+ssh test systemctl --user enable --now backup-mirror.timer
+```
+
+Controlli:
+- `ssh test cmp /srv/app/infra/systemd/backup-mirror.service .config/systemd/user/backup-mirror.service`, e lo stesso per il timer: nessuna uscita;
+- `ssh test systemctl --user is-enabled backup-mirror.timer`: `enabled`;
+- `ssh test systemctl --user list-timers backup-mirror.timer`: la prossima scadenza alle 5:30 di Roma (4:30 UTC con l'ora solare, 3:30 UTC con l'ora legale);
+- `ssh test loginctl show-user deploy --property=Linger`: `Linger=yes`.
+
+Un compito che cambia `backup-mirror.service` o `backup-mirror.timer` li reinstalla con gli stessi comandi: `deploy.sh` copia `infra/`, ma non tocca i timer. In produzione il timer non si installa mai.
+
+**Copia a mano e journal (D7–D11, F5, F6, Claude).**
+
+```bash
+ssh test systemctl --user start backup-mirror.service
+ssh test journalctl --user -u backup-mirror.service -n 80 --no-pager
+ssh test systemctl --user status backup-mirror.service --no-pager
+```
+
+- Il servizio è `oneshot`: `start` aspetta la fine della copia, e termina con un errore («Job for backup-mirror.service failed») quando lo script esce con 1. La prima copia porta tutto il bucket e può durare qualche minuto.
+- Le righe JSON di `rclone` hanno le statistiche: nell'ultima, `"bytes"` e `"transfers"` sono byte e oggetti copiati, cioè i numeri registrati in produzione.
+- Nel journal non deve comparire nessuna chiave: `ssh test journalctl --user -u backup-mirror.service -n 400 --no-pager -o cat | grep -ciE 'secret|access_key'` risponde `0`.
+
+**Controllo dello specchio (D6, D8, M11, Claude).** `ssh test bash /srv/app/infra/scripts/check-mirror-sync.sh` stampa `riuscito` se ogni file del bucket dei backup c'è nello specchio, con la stessa dimensione e lo stesso hash (`rclone check --one-way`), altrimenti `fallito`. Le righe dello standard error, se ci sono, nominano una variabile di `backup-mirror.env`, la versione di `rclone` o il codice di `rclone check`, mai un valore.
+
+**Prova del comando forzato (F3, Claude, dopo il `v*`).** In produzione si contano le righe per tipo (comandi qui sopra, con `ssh prod`), poi:
+
+```bash
+ssh test bash /srv/app/infra/scripts/check-mirror-record.sh
+```
+
+- Lo script fa, con la chiave dedicata, quattro chiamate che la produzione deve rifiutare con il codice 2 (`--kind full --ok true`, `--ok true --message prova`, `--ok true --sconosciuta 1`, `--ok true --bytes abc`), poi una chiamata valida, `--ok true --duration-s 0 --bytes 0 --objects 0`, che scrive una riga `mirror` vera.
+- Stampa `riuscito` o `fallito`; con `fallito`, lo standard error dice quale chiamata e con quale codice. Si ferma alla prima chiamata con un codice diverso da quello atteso.
+- Dopo, le righe `mirror` sono una in più, e l'ultima ha `size_bytes` 0, messaggio `oggetti: 0` e durata 0.
+- Prima del `v*` la produzione risponde 64 (il segnaposto) e lo script risponde `fallito`: non si lancia.
+
+#### La chiave dedicata in produzione (C6, utente)
+
+La chiave pubblica di C2 («File di ambiente dei server», OPS-T01b) entra in `authorized_keys` di `deploy` in produzione con il comando forzato. Con quella chiave, qualunque comando chieda chi si collega, la produzione esegue solo `ops:record-backup --kind mirror` e gli passa il comando chiesto nella variabile `SSH_ORIGINAL_COMMAND`, che il comando accetta solo se è fatto delle opzioni numeriche dello specchio. `restrict` toglie terminale, inoltri e `~/.ssh/rc`; `from=` accetta il collegamento solo dall'indirizzo del server di test. La riga:
+
+```text
+restrict,from="145.14.158.72",command="/srv/app/dc run --rm -T -e SSH_ORIGINAL_COMMAND migrate node dist/cli.js ops:record-backup --kind mirror --args-from-env SSH_ORIGINAL_COMMAND" <chiave pubblica>
+```
+
+1. `ssh -t prod-admin sudo -iu deploy`, poi, **un comando alla volta**:
+   ```bash
+   hostname                      # srv1874119
+   whoami                        # deploy
+   cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.prima-ops-t01b
+   ```
+2. Il comando che Claude ti scrive in chat, con la riga intera e la chiave pubblica di C2 al posto di `<chiave pubblica>` (una chiave pubblica non è segreta), della forma `printf '%s\n' '<la riga intera>' >> ~/.ssh/authorized_keys`: lo copi e lo incolli così com'è.
+3. I controlli, poi l'uscita. Le risposte le detti a Claude, una per comando:
+   ```bash
+   grep -c 'ops:record-backup --kind mirror --args-from-env' ~/.ssh/authorized_keys    # 1
+   ssh-keygen -lf ~/.ssh/authorized_keys                                               # una riga per chiave: c'è l'impronta di C2
+   diff ~/.ssh/authorized_keys.prima-ops-t01b ~/.ssh/authorized_keys                   # una sola riga, che comincia con «> restrict,from=»
+   stat -c '%U %a' ~/.ssh/authorized_keys                                              # deploy 600
+   rm ~/.ssh/authorized_keys.prima-ops-t01b
+   exit
+   ```
+   Se `diff` mostra altro, o un numero è diverso, prima del `rm` rimetti il file com'era con `cp -p ~/.ssh/authorized_keys.prima-ops-t01b ~/.ssh/authorized_keys` e lo dici a Claude.
+
+Se la chiave dedicata cambia (server di test ricreato, chiave esposta), si rifanno C2 e questa sottosezione, e la riga vecchia si toglie come al punto 4 della prova del `from=`, qui sotto, con il commento della chiave vecchia.
+
+#### La prova del `from=` (F4, utente, dopo il `v*`)
+
+Una seconda coppia di chiavi, temporanea, sul tuo computer, con la stessa riga di `authorized_keys`: il collegamento parte dal tuo indirizzo, quindi la produzione lo deve rifiutare. Claude conta le righe `mirror` prima del punto 1 e dopo il punto 4.
+
+1. Sul tuo computer, in una finestra nuova del Terminale, un comando alla volta:
+   ```bash
+   cd "$(mktemp -d)"
+   ssh-keygen -t ed25519 -N '' -C prova-from-ops-t01b -f ./chiave-prova
+   cat ./chiave-prova.pub                                 # la chiave pubblica temporanea: la mandi a Claude
+   ```
+   La finestra resta aperta in quella cartella fino al punto 5.
+2. In produzione, come ai punti 1 e 2 della chiave dedicata, con il comando che Claude ti scrive per la chiave temporanea (stessa riga, commento `prova-from-ops-t01b`); poi `exit`.
+3. Di nuovo sul tuo computer, nella finestra del punto 1:
+   ```bash
+   ssh -i ./chiave-prova -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes deploy@91.108.122.251 -- --ok true
+   ```
+   Atteso: `deploy@91.108.122.251: Permission denied (publickey).` La chiave dell'host di produzione il tuo computer la conosce già dai collegamenti con `prod-admin`: se `ssh` dice di non conoscerla, ti fermi e lo dici a Claude.
+4. In produzione, come `deploy` (`ssh -t prod-admin sudo -iu deploy`), un comando alla volta:
+   ```bash
+   umask 077
+   grep -v 'prova-from-ops-t01b' ~/.ssh/authorized_keys > ~/.ssh/authorized_keys.nuovo
+   diff ~/.ssh/authorized_keys ~/.ssh/authorized_keys.nuovo        # una sola riga, «< restrict,from=… prova-from-ops-t01b»
+   mv ~/.ssh/authorized_keys.nuovo ~/.ssh/authorized_keys
+   grep -c 'ops:record-backup --kind mirror --args-from-env' ~/.ssh/authorized_keys    # 1: resta solo la riga di C6
+   stat -c '%U %a' ~/.ssh/authorized_keys                          # deploy 600
+   exit
+   ```
+5. Sul tuo computer, nella finestra del punto 1: `rm ./chiave-prova ./chiave-prova.pub`, poi `exit`.
+
+#### Delete marker nello specchio (F5, F6, utente e Claude, dopo il `v*`)
+
+In un terminale delle chiavi («Archivi S3 (OPS-T03)», passo 4), aperto da F5 alla fine di F6. Claude ti scrive i blocchi con la data di oggi al posto di `AAAAMMGG`. Le domande sono quelle di `load_key`: Access key e Secret key delle voci `Hetzner S3 · backup-prod · pgbackrest-prod` e `Hetzner S3 · specchio · specchio-scrittura`. L'uscita intera di ogni blocco va a Claude, con la regola degli appunti.
+
+**F5, scrittura nell'origine**, fuori da `/pgbackrest`, dove pgBackRest non guarda:
+
+```bash
+load_key pgbackrest-prod
+load_key specchio-scrittura
+use_key pgbackrest-prod
+printf 'prova della copia specchio (OPS-T01b, F5), %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$WORK/prova-specchio.txt"
+s3 fsn1 put-object --bucket foondaco-backup --key prova-specchio/oggetto-AAAAMMGG.txt --body "$WORK/prova-specchio.txt" &&
+  echo "prova: il file scritto contiene «$(cat "$WORK/prova-specchio.txt")»"
+```
+
+Poi Claude avvia la copia a mano e legge il journal: riuscita, senza l'avviso del codice 64. Poi, nello stesso terminale:
+
+```bash
+use_key specchio-scrittura
+s3 nbg1 list-object-versions --bucket foondaco-specchio --prefix prova-specchio/
+```
+
+Atteso: una sola versione, con `"IsLatest": true`. Claude ne annota il `VersionId`.
+
+**F6, cancellazione nell'origine:**
+
+```bash
+use_key pgbackrest-prod
+s3 fsn1 delete-object --bucket foondaco-backup --key prova-specchio/oggetto-AAAAMMGG.txt
+```
+
+Poi Claude avvia di nuovo la copia. Poi, nello stesso terminale, con il `VersionId` di F5 che Claude scrive al posto di `<VersionId>`:
+
+```bash
+use_key specchio-scrittura
+s3 nbg1 list-object-versions --bucket foondaco-specchio --prefix prova-specchio/
+s3 nbg1 get-object --bucket foondaco-specchio --key prova-specchio/oggetto-AAAAMMGG.txt --version-id <VersionId> "$WORK/prova-letta.txt" &&
+  echo "prova: la versione letta contiene «$(head -c 300 "$WORK/prova-letta.txt" | LC_ALL=C tr -cd '[:print:]')»"
+s3 nbg1 get-bucket-lifecycle-configuration --bucket foondaco-specchio
+```
+
+Atteso: un delete marker con `"IsLatest": true` e la versione di F5, non più corrente; la versione di F5 letta, con il testo scritto in F5; il ciclo di vita con le versioni precedenti e i delete marker tolti dopo 45 giorni. L'oggetto di prova resta nello specchio fino a quella scadenza (la conservazione COMPLIANCE non lo lascia cancellare prima) e non si tocca. Poi `exit`, e lo si dice a Claude.
+
+#### Prova di ripristino mensile (OPS-T01b)
+
+I comandi dei passi di `docs/verifiche/ripristino-mensile.md` (M1–M18). La lista dice chi fa che cosa e l'esito atteso; qui ci sono i comandi, che si possono correggere. L'esito di ogni prova va in `docs/verifiche/ripristino-mensile-AAAA-MM.md` (la prima: `docs/verifiche/ops-t01b-esito.md`, F8). `IMG` sta per `ghcr.io/jinoesfoo/gestionale-negozi-postgres:<tag di M2>`, scritto per intero nei comandi.
+
+La VPS usa e getta tratta per poco tempo i dati reali: si crea il giorno della prova, serve solo a questo, e si distrugge alla fine (M16), anche se la prova si interrompe.
+
+1. **M1 (utente).** La chiave temporanea `prova-ripristino-AAAAMMGG`, come J1 di «Archivi S3 (OPS-T03)», passo 11. La policy di `foondaco-backup` è nella forma per progetto («Valori letti»): la chiave nuova legge il bucket senza cambiare la policy.
+2. **M2 (Claude).** In produzione, con la conferma dell'utente:
+   ```bash
+   ssh prod grep '^POSTGRES_TAG=' /srv/app/.env
+   ssh prod /srv/app/dc exec -T -u postgres postgres pgbackrest --stanza=main info
+   ```
+   Il tag e l'etichetta dell'ultimo backup (completo o differenziale, finito nelle ultime 26 ore) vanno nell'esito.
+3. **M3 (utente).**
+   - Nella console del fornitore, per esempio Hetzner Cloud: un server nuovo in un data center dell'UE (Falkenstein, Norimberga o Helsinki), con Ubuntu 26.04, almeno 2 GB di memoria, un disco più grande del database e la tua chiave SSH personale.
+   - Prima di collegarti, leggi l'impronta della sua chiave dell'host nella console web del fornitore: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+   - Dal tuo Terminale, `ssh root@<indirizzo della VPS>`: accetti la chiave dell'host solo se l'impronta è la stessa.
+
+   Sulla VPS, un comando alla volta:
+   ```bash
+   apt-get update && apt-get install -y docker.io
+   useradd -m -s /bin/bash -G docker deploy
+   env | grep -c '^PGBACKREST'                  # 0
+   ls /srv/app/env                               # No such file or directory
+   su - deploy
+   read -rs T && printf '%s' "$T" | docker login ghcr.io -u jinoesfoo --password-stdin; unset T
+   ```
+   Dopo il `read -rs T` il terminale aspetta: incolli il token GHCR di **sola lettura** (quello dei server, «Accesso a GHCR dai server») e premi Invio. Atteso `Login Succeeded`.
+4. **M4 (utente).** Ancora come `deploy`, poi di nuovo come `root` dopo `exit`:
+   ```bash
+   docker pull IMG
+   exit
+   docker volume create prova-pgdata
+   docker run --rm -v prova-pgdata:/var/lib/postgresql --entrypoint sh IMG -c 'mkdir -p /var/lib/postgresql/18/docker && chown postgres:postgres /var/lib/postgresql/18/docker && chmod 700 /var/lib/postgresql/18/docker'
+   docker run --rm -v prova-pgdata:/var/lib/postgresql --entrypoint ls IMG -la /var/lib/postgresql/18/docker
+   ```
+   L'ultimo comando mostra solo `.` e `..`, la prima con `drwx------` e proprietario `postgres`.
+5. **M5 (utente), come `root`.** La cartella `tmpfs` e il file di configurazione. `/run` è già un `tmpfs`; cartella e file vanno all'utente `postgres` del container (uid 999). Un comando alla volta:
+   ```bash
+   umask 077
+   mkdir /run/prova-pgbackrest
+   findmnt -T /run/prova-pgbackrest -o TARGET,FSTYPE         # /run tmpfs
+   printf '%s\n' '[global]' 'repo1-type=s3' 'repo1-path=/pgbackrest' 'repo1-cipher-type=aes-256-cbc' 'repo1-s3-endpoint=fsn1.your-objectstorage.com' 'repo1-s3-bucket=foondaco-backup' 'repo1-s3-region=fsn1' 'log-level-file=off' > /run/prova-pgbackrest/pgbackrest.conf
+   ```
+   Poi le tre righe segrete, una alla volta: dopo ogni `read -rs V` incolli il valore e premi Invio (non si vede). Prima Access key e Secret key della voce `Hetzner S3 · lettura-backup-prod · prova-ripristino-AAAAMMGG` di M1, poi `PGBACKREST_REPO1_CIPHER_PASS` della nota `postgres.env · prod`:
+   ```bash
+   read -rs V && printf 'repo1-s3-key=%s\n' "$V" >> /run/prova-pgbackrest/pgbackrest.conf; unset V
+   read -rs V && printf 'repo1-s3-key-secret=%s\n' "$V" >> /run/prova-pgbackrest/pgbackrest.conf; unset V
+   read -rs V && printf 'repo1-cipher-pass=%s\n' "$V" >> /run/prova-pgbackrest/pgbackrest.conf; unset V
+   printf '%s\n' '' '[main]' 'pg1-path=/var/lib/postgresql/18/docker' >> /run/prova-pgbackrest/pgbackrest.conf
+   chown -R 999:999 /run/prova-pgbackrest
+   grep -c '=' /run/prova-pgbackrest/pgbackrest.conf          # 11
+   stat -c '%u %a' /run/prova-pgbackrest/pgbackrest.conf      # 999 600
+   ```
+6. **M6 (utente), come `root`.** Il ripristino, con l'entrypoint sostituito:
+   ```bash
+   docker run --rm -u postgres --entrypoint pgbackrest -v prova-pgdata:/var/lib/postgresql -v /run/prova-pgbackrest:/etc/pgbackrest-prova:ro IMG --config=/etc/pgbackrest-prova/pgbackrest.conf --stanza=main --log-level-console=info restore --type=default --archive-mode=off
+   ```
+   L'ultima riga dice `restore command end: completed successfully`. Se compare `ChecksumError` ci si ferma («Configurazione di pgBackRest», OPS-T01a).
+7. **M7 (utente), come `root`.**
+   ```bash
+   grep restore_command /var/lib/docker/volumes/prova-pgdata/_data/18/docker/postgresql.auto.conf
+   ```
+   La riga la mandi a Claude: contiene solo percorsi. Se non contiene `--config=/etc/pgbackrest-prova/pgbackrest.conf`, prima di M8 aggiungi la riga giusta in fondo al file (l'ultima vince):
+   ```bash
+   printf '%s\n' "restore_command = 'pgbackrest --config=/etc/pgbackrest-prova/pgbackrest.conf --stanza=main archive-get %f \"%p\"'" >> /var/lib/docker/volumes/prova-pgdata/_data/18/docker/postgresql.auto.conf
+   ```
+8. **M8 (utente), come `root`.** PostgreSQL con l'entrypoint normale, sullo stesso volume e con la stessa cartella:
+   ```bash
+   docker run -d --name prova-postgres -v prova-pgdata:/var/lib/postgresql -v /run/prova-pgbackrest:/etc/pgbackrest-prova:ro IMG
+   docker logs prova-postgres 2>&1 | grep -E 'archive recovery complete|selected new timeline|ready to accept connections'
+   docker exec -u postgres prova-postgres psql -d app -tAc 'select pg_is_in_recovery()'          # f
+   ```
+   Se le righe del log non ci sono ancora, si aspetta un minuto e si rilancia `docker logs …`.
+9. **M9 (Claude).** In produzione, lo stesso giorno: `ssh prod /srv/app/dc run --rm -T migrate node dist/cli.js ops:row-counts`.
+10. **M10 (utente), come `root` sulla VPS.**
+    ```bash
+    docker exec -u postgres prova-postgres psql -d app -c 'select (select count(*) from public.shops) as shops, (select count(*) from public."user") as "user", (select count(*) from public.memberships) as memberships, (select count(*) from public.subscriptions) as subscriptions, (select count(*) from public.audit_log) as audit_log, (select max(created_at) from public.audit_log) as ultima_riga_audit_log'
+    ```
+11. **M11 (Claude).** `ssh test bash /srv/app/infra/scripts/check-mirror-sync.sh`.
+12. **M12 (Claude).** In produzione, con la data e l'esito di M11 nel messaggio, per esempio:
+    ```bash
+    ssh prod "/srv/app/dc run --rm -T migrate node dist/cli.js ops:record-backup --kind mirror_check --ok --message 'check-mirror-sync.sh del 15/12/2026: riuscito'"
+    ```
+    Con `fallito` in M11: `--failed` al posto di `--ok`, e `fallito` nel messaggio.
+13. **M13 (utente).** La data dell'ultimo aggiornamento della copia fuori linea (gestore di password e copia sigillata) è successiva all'ultimo cambio di un segreto annotato in questo README. Se no, la si aggiorna prima di M16.
+14. **M14 (utente), dal 31/12/2026.** Il blocco «Verifica» del passo 14 di «Archivi S3 (OPS-T03)», in un terminale delle chiavi. Prima di quella data il passo si salta.
+15. **M15 (utente).** Il secondo blocco di J2 di «Archivi S3 (OPS-T03)», passo 11, con la chiave di M1: la lista riesce, la scrittura è rifiutata con `AccessDenied`.
+16. **M16 (utente).** Nella console del fornitore la VPS si distrugge, con il suo disco. Poi J3 e J5 di «Archivi S3 (OPS-T03)», passo 11: la chiave `prova-ripristino-AAAAMMGG` si cancella dalla console e dal gestore di password. Il token GHCR resta valido, perché è quello dei server: la sua copia sulla VPS se ne va con la VPS.
+17. **M17 (Claude).** In produzione, per esempio:
+    ```bash
+    ssh prod "/srv/app/dc run --rm -T migrate node dist/cli.js ops:record-restore-test --ok --note 'Prova del 15/12/2026: backup 20261213-033001F; conteggi uguali (shops 3, user 5, memberships 6, subscriptions 3, audit_log 120); da M3 a M16 45 minuti; utente e Claude'"
+    ```
+    Con un passo da M2 a M16 (tranne M14) non come atteso: `--failed`. Nella nota niente apici singoli.
+18. **M18 (utente).** Nel pannello di amministrazione di produzione, pagina Sistema: la prova di ripristino e la verifica dello specchio di oggi, con il loro esito.
 
 ## File di ambiente dei server
 
@@ -2580,6 +2866,88 @@ Se un giorno il segreto va cambiato, si rifà questa sottosezione con il segreto
 ### BIL-T11
 
 _Da scrivere in BIL-T11:_ variabili del fornitore SDI.
+
+### OPS-T01b
+
+Tre file, **solo sul server di test**, per la copia specchio dei backup di produzione («PostgreSQL e backup», OPS-T01b): la chiave SSH dedicata, `backup-mirror.known_hosts` e `backup-mirror.env`. Li scrive l'utente come `deploy`, ai passi C2–C5 di `docs/verifiche/ops-t01b.md`, dopo l'installazione di `rclone` (C1, «Strumenti sull'host», OPS-T01b). In produzione non c'è nessuno di questi file: c'è solo la riga della chiave pubblica in `authorized_keys` (C6). `deploy.sh` non legge questi file; li legge solo `infra/scripts/mirror-env.sh`, con la grammatica di `check-env-app.sh`: per `backup-mirror.env`, righe `NOME=valore` senza spazi, apici o commenti in coda, permessi 600, i dodici nomi una volta sola, nessun altro nome.
+
+`backup-mirror.env` ha dodici righe:
+
+| Nome | Valore |
+|---|---|
+| `MIRROR_SRC_ENDPOINT` | `fsn1.your-objectstorage.com` |
+| `MIRROR_SRC_BUCKET` | `foondaco-backup` |
+| `MIRROR_SRC_REGION` | `fsn1` |
+| `MIRROR_SRC_ACCESS_KEY_ID`, `MIRROR_SRC_SECRET_ACCESS_KEY` | Access key e Secret key della voce `Hetzner S3 · lettura-backup-prod · specchio-lettura` (sola lettura sul bucket dei backup di produzione) |
+| `MIRROR_DST_ENDPOINT` | `nbg1.your-objectstorage.com` |
+| `MIRROR_DST_BUCKET` | `foondaco-specchio` |
+| `MIRROR_DST_REGION` | `nbg1` |
+| `MIRROR_DST_ACCESS_KEY_ID`, `MIRROR_DST_SECRET_ACCESS_KEY` | Access key e Secret key della voce `Hetzner S3 · specchio · specchio-scrittura` (l'unica chiave di scrittura dello specchio) |
+| `MIRROR_RECORD_SSH_HOST` | `91.108.122.251`, l'IPv4 della produzione: lo stesso nome della riga della produzione in «Chiavi degli host» |
+| `MIRROR_RECORD_SSH_KEY` | `/srv/app/env/backup-mirror.key`, la chiave privata di C2 |
+
+`ssh -t test-admin sudo -iu deploy`, poi, **un comando alla volta**, i passi qui sotto. Le risposte le detti a Claude, una per comando.
+
+1. **Controllo e preparazione:**
+   ```bash
+   hostname                      # srv2155002: solo il server di test
+   whoami                        # deploy
+   umask 077
+   set +o history
+   ```
+2. **C2, la chiave dedicata** (ed25519, senza passphrase: la usa il timer, senza nessuno davanti):
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C backup-mirror-test -f /srv/app/env/backup-mirror.key
+   stat -c '%U %a %n' /srv/app/env/backup-mirror.key        # deploy 600 /srv/app/env/backup-mirror.key
+   ssh-keygen -lf /srv/app/env/backup-mirror.key.pub        # 256 SHA256:… backup-mirror-test (ED25519): l'impronta, a Claude
+   cat /srv/app/env/backup-mirror.key.pub                   # una riga «ssh-ed25519 AAAA… backup-mirror-test»: a Claude, per C6
+   ```
+   La chiave pubblica e l'impronta non sono segrete; la chiave privata (`backup-mirror.key`, senza `.pub`) non si mostra mai. Se `ssh-keygen` chiede «Overwrite (y/n)?», la chiave c'è già: rispondi `n` e lo dici a Claude.
+3. **C3, `backup-mirror.known_hosts`**, con la riga della produzione di «Chiavi degli host»:
+   ```bash
+   printf '%s\n' '91.108.122.251 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKjfOtQsGJERxtXqy8zra/KKPHWs/c8EFi+NTHyUDzWo' > /srv/app/env/backup-mirror.known_hosts.nuovo
+   mv /srv/app/env/backup-mirror.known_hosts.nuovo /srv/app/env/backup-mirror.known_hosts
+   stat -c '%U %a %n' /srv/app/env/backup-mirror.known_hosts                 # deploy 600 …
+   ssh-keygen -lF 91.108.122.251 -f /srv/app/env/backup-mirror.known_hosts  # … ED25519 SHA256:i1i1PW6cBBzVEO8cn2KQNSlvCmDCssCr+RFZiMyBpcE
+   ```
+4. **C4, `backup-mirror.env`**, in una copia. Prima le righe senza segreti dell'origine:
+   ```bash
+   printf '%s\n' 'MIRROR_SRC_ENDPOINT=fsn1.your-objectstorage.com' 'MIRROR_SRC_BUCKET=foondaco-backup' 'MIRROR_SRC_REGION=fsn1' > /srv/app/env/backup-mirror.env.nuovo
+   ```
+   Poi le due parti della chiave `specchio-lettura`, una riga alla volta: dopo ogni `read -rs V` il terminale aspetta; incolli la parte dalla voce `Hetzner S3 · lettura-backup-prod · specchio-lettura` (prima la Access key, poi la Secret key) e premi Invio. Il valore non si vede.
+   ```bash
+   read -rs V && printf 'MIRROR_SRC_ACCESS_KEY_ID=%s\n' "$V" >> /srv/app/env/backup-mirror.env.nuovo; unset V
+   read -rs V && printf 'MIRROR_SRC_SECRET_ACCESS_KEY=%s\n' "$V" >> /srv/app/env/backup-mirror.env.nuovo; unset V
+   printf '%s\n' 'MIRROR_DST_ENDPOINT=nbg1.your-objectstorage.com' 'MIRROR_DST_BUCKET=foondaco-specchio' 'MIRROR_DST_REGION=nbg1' >> /srv/app/env/backup-mirror.env.nuovo
+   ```
+   Poi la chiave `specchio-scrittura`, nello stesso modo, dalla voce `Hetzner S3 · specchio · specchio-scrittura`:
+   ```bash
+   read -rs V && printf 'MIRROR_DST_ACCESS_KEY_ID=%s\n' "$V" >> /srv/app/env/backup-mirror.env.nuovo; unset V
+   read -rs V && printf 'MIRROR_DST_SECRET_ACCESS_KEY=%s\n' "$V" >> /srv/app/env/backup-mirror.env.nuovo; unset V
+   printf '%s\n' 'MIRROR_RECORD_SSH_HOST=91.108.122.251' 'MIRROR_RECORD_SSH_KEY=/srv/app/env/backup-mirror.key' >> /srv/app/env/backup-mirror.env.nuovo
+   ```
+5. **Controlli sulla copia.** Rispondono con numeri o con proprietario e permessi, e non stampano i valori:
+   ```bash
+   stat -c '%U %a %n' /srv/app/env/backup-mirror.env.nuovo                                        # deploy 600 …
+   grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/backup-mirror.env.nuovo                            # 12
+   grep -cE '^[A-Z][A-Z0-9_]*=[A-Za-z0-9._~:/?@+=,-]+$' /srv/app/env/backup-mirror.env.nuovo     # 12: tutte nella forma ammessa
+   grep -c CAMBIA /srv/app/env/backup-mirror.env.nuovo                                            # 0
+   grep -cE '^MIRROR_(SRC|DST)_ACCESS_KEY_ID=[A-Z0-9]{16,}$' /srv/app/env/backup-mirror.env.nuovo                # 2
+   grep -cE '^MIRROR_(SRC|DST)_SECRET_ACCESS_KEY=[A-Za-z0-9._~:/?@+=,-]{30,}$' /srv/app/env/backup-mirror.env.nuovo   # 2
+   cut -d= -f1 /srv/app/env/backup-mirror.env.nuovo | sort | uniq -d | wc -l                      # 0: nessun nome ripetuto
+   cut -d= -f2- /srv/app/env/backup-mirror.env.nuovo | sort | uniq -d | wc -l                     # 0: nessun valore ripetuto
+   ```
+   Se un numero è diverso, si riscrive la copia dal primo `printf` del passo 4, che la ricomincia da capo (`>`).
+6. **Il file vero**, poi l'uscita:
+   ```bash
+   mv /srv/app/env/backup-mirror.env.nuovo /srv/app/env/backup-mirror.env
+   stat -c '%U %a %n' /srv/app/env/backup-mirror.env       # deploy 600 /srv/app/env/backup-mirror.env
+   exit
+   ```
+   L'utente risponde a Claude «fatto» (C4). Il file lo controlla da sé `check-mirror-sync.sh` (D6): un errore nomina la variabile o la riga, mai un valore.
+7. **C5, copia fuori linea (OPS-009).** Nel gestore di password e nella copia sigillata: una nota `backup-mirror · test` con quali voci usa il file (`specchio-lettura`, `specchio-scrittura`) e la chiave privata dedicata. La chiave privata si legge sul server con `cat /srv/app/env/backup-mirror.key`, solo per copiarla nella nota, poi `clear`; non va mai in chat né in una schermata. L'utente risponde «fatto», e Claude annota qui la data.
+
+Per cambiare una riga (per esempio dopo la rotazione di una chiave S3) si rifà il file intero dal passo 4, come copia e `mv`: il timer legge sempre un file intero. Se il server di test viene ricreato, si rifanno C1–C6.
 
 ### OPS-T04
 
@@ -3547,7 +3915,31 @@ _Da scrivere in OPS-T04:_ Sentry, servizio di controllo esterno (sottodominio `<
 
 ### OPS-T01b
 
-_Da scrivere in OPS-T01b:_ versione di `rclone` da installare (utente, con `admin-personale`).
+`rclone`, **solo sul server di test**, per la copia specchio dei backup («PostgreSQL e backup», OPS-T01b). La versione è la **1.76.0**, dal pacchetto `.deb` ufficiale di rclone.org: Ubuntu 26.04 ha la 1.60.1, e serve la 1.75.1 o successiva (08, OPS-008, «Versione di `rclone` e regioni»). Gli script dello specchio si fermano con una versione più vecchia. Impronta SHA-256 del pacchetto `rclone-v1.76.0-linux-amd64.deb`, letta l'8/12/2026 nel file `SHA256SUMS` del rilascio: `9db7ee9b725bce7cdd195b9183449a4c6fb93cad3e6578e70b87c0bc7f6062e9`.
+
+**Installazione (C1, utente, con `admin-personale`).** `ssh test-admin`, poi, un comando alla volta:
+
+```bash
+hostname                                       # srv2155002
+cd "$(mktemp -d)"
+curl -fsSLO https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.deb
+curl -fsSLO https://downloads.rclone.org/v1.76.0/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS  # rclone-v1.76.0-linux-amd64.deb: OK
+sha256sum rclone-v1.76.0-linux-amd64.deb       # 9db7ee9b…62e9, la stessa impronta di qui sopra
+sudo dpkg -i rclone-v1.76.0-linux-amd64.deb
+sudo apt-mark hold rclone
+rclone version                                 # prima riga: rclone v1.76.0
+rm rclone-v1.76.0-linux-amd64.deb SHA256SUMS
+cd && exit
+```
+
+- `sha256sum --check` scrive anche un avviso sulle righe «improperly formatted»: sono le righe della firma PGP del file, e non contano. Conta solo la riga `rclone-v1.76.0-linux-amd64.deb: OK`. Se dice `FAILED`, o le due impronte sono diverse, non si installa: lo si dice a Claude.
+- `sudo` chiede la password di `admin-personale`.
+- `apt-mark hold` impedisce ad `apt` di sostituire il pacchetto con quello di Ubuntu.
+
+Poi, come `deploy` (C1, ultima parte): `ssh -t test-admin sudo -iu deploy`, `rclone version` (prima riga `rclone v1.76.0`), `exit`. Schermata a Claude.
+
+**Aggiornamento.** Una versione nuova la decide un compito di yoo: legge il registro delle modifiche di `rclone` dalla versione installata, cambia la versione e l'impronta qui, e l'utente rifà l'installazione con il pacchetto nuovo, togliendo prima il blocco con `sudo apt-mark unhold rclone`.
 
 ### COL-T01
 
