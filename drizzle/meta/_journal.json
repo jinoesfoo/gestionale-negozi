@@ -204,6 +204,20 @@
       "when": 1796594023992,
       "tag": "0028_trials_ending_coverage",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796648002693,
+      "tag": "0029_billing_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796648010082,
+      "tag": "0030_billing_security",
+      "breakpoints": true
     }
   ]
 }

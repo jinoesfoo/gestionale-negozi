@@ -223,6 +223,24 @@ describe('permessi dei ruoli di runtime', () => {
     ]);
   });
 
+  it('NEG-012 BIL-002 BIL-006: la lettura del catalogo vede le tabelle subscriptions e stripe_events di BIL-T02: subscriptions con il solo SELECT di app_user e di app_worker, stripe_events con la voce vuota e nessun permesso, e nessun permesso per colonna sulle colonne di stato di shops aggiunte da BIL-T02 (controllo positivo)', async () => {
+    expect(await tablesOf(owner(), 'public')).toEqual(expect.arrayContaining(['subscriptions', 'stripe_events']));
+    expect(TABLE_PRIVILEGES.subscriptions).toEqual({
+      app_user: { table: ['SELECT'] },
+      app_worker: { table: ['SELECT'] },
+    });
+    expect(TABLE_PRIVILEGES.stripe_events).toEqual({});
+    const grants = (await effectiveTableGrants(owner(), 'public')).map(grantKey);
+    expect(grants.filter((grant) => grant.startsWith('subscriptions ')).sort()).toEqual([
+      'subscriptions app_user SELECT',
+      'subscriptions app_worker SELECT',
+    ]);
+    expect(grants.filter((grant) => grant.startsWith('stripe_events '))).toEqual([]);
+    expect(
+      grants.filter((grant) => grant.includes('(suspended_at)') || grant.includes('(failure_reminder_sent_at)')),
+    ).toEqual([]);
+  });
+
   it('NEG-012 ADM-009: la lettura del catalogo vede le tabelle operative ops_backup_runs e ops_host_metrics di ADM-T07, con il solo SELECT di app_user (controllo positivo)', async () => {
     const opsTables = ['ops_backup_runs', 'ops_host_metrics'];
     expect(await tablesOf(owner(), 'public')).toEqual(expect.arrayContaining(opsTables));

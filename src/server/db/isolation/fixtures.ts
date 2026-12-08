@@ -99,6 +99,11 @@ export const SHOP_DATA_FIXTURES: Readonly<Record<string, ShopDataFixture>> = {
       [shop.id, shop.userId],
     );
   },
+  // BIL-T02: la riga dell'abbonamento senza nessun id Stripe (né cliente, né sessione, né abbonamento), inerte:
+  // shop_id_for_stripe_customer non la trova, e per i lavori di fatturazione vale come un negozio senza abbonamento.
+  subscriptions: async (owner, shop) => {
+    await owner.query(`INSERT INTO public.subscriptions (shop_id) VALUES ($1::uuid)`, [shop.id]);
+  },
   // NEG-T09, nota (3): 28 byte a zero, inerti e non cifrati. isolation-check usa questa fixture nel servizio migrate,
   // che non ha SHOP_SECRETS_KEY, e nessun codice li decifra; 28 byte rispettano il vincolo sulla lunghezza minima.
   shop_secrets: async (owner, shop) => {

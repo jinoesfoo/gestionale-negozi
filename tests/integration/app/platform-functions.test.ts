@@ -88,6 +88,13 @@ const MUST_EXIST = [
   'admin_create_shop(text, text, text, text, text, text, text, jsonb, boolean)',
   // MOD-T02: la prenotazione dei promemoria delle prove (04 MOD-008; nota (2) del piano).
   'trials_ending(int)',
+  // BIL-T02: il negozio del cliente Stripe, il cliente del negozio con il blocco del Checkout, il salvataggio di
+  // cliente e sessione del Checkout e la registrazione degli eventi del webhook (05 §Endpoint; nota «Funzioni» del
+  // piano).
+  'shop_id_for_stripe_customer(text)',
+  'billing_customer_for_shop(uuid)',
+  'billing_attach_checkout(uuid, text, text)',
+  'stripe_event_record(text, text, text)',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -222,7 +229,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006 ACC-020 ADM-011 MOD-008: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01 e di MOD-T02 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending)', async () => {
+  it('NEG-006 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02 e di BIL-T02 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

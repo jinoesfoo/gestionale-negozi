@@ -86,6 +86,12 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
   // Migrazione 0027 (04 §Tabella `shop_modules`, MOD-009, MOD-T02; 00 R-DATI-5): i moduli dei negozi si leggono e
   // basta; le righe le scrivono solo le funzioni di piattaforma.
   shop_modules: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } },
+  // Migrazione 0030 (05 §Tabelle, BIL-T02; 00 R-DATI-4 e R-DATI-5): l'abbonamento del negozio si legge e basta; le
+  // righe le scrivono solo billing_attach_checkout e billing_apply_state.
+  subscriptions: { app_user: { table: ['SELECT'] }, app_worker: { table: ['SELECT'] } },
+  // Migrazione 0030: gli eventi Stripe si toccano solo con le funzioni di piattaforma (stripe_event_record e quelle di
+  // BIL-T05).
+  stripe_events: {},
   // Migrazione 0023 (08 §Tabelle operative, ADM-T07): scrivono solo i comandi della CLI con le credenziali del
   // proprietario; app_user legge per la pagina Sistema.
   ops_backup_runs: { app_user: { table: ['SELECT'] } },
