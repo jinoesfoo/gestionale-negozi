@@ -20,19 +20,32 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 // pianificazione vera resterebbe in pgboss.schedule del database di sviluppo, che i test condividono con `pnpm worker`;
 // i gestori registrati si fermano tutti alla fine di ogni test. Da MOD-T02 registerJobs registra anche il gestore di
 // modules.trialReminders (04 MOD-008): si ferma con gli altri, perché sul database condiviso potrebbe prendere il lavoro
-// vero delle 9:00 dello sviluppo e, senza send() nel boss di questo file, farlo fallire (revisione di MOD-T02).
+// vero delle 9:00 dello sviluppo e, senza send() nel boss di questo file, farlo fallire (revisione di MOD-T02). Da
+// BIL-T05 registerJobs registra anche i gestori di billing.sync e billing.events.retry (05 §Lavoro `billing.sync`): qui
+// non si registrano davvero (il boss di questo file li salta), perché sul database condiviso prenderebbero i lavori
+// billing.sync accodati dai test del webhook (int-app, stripe-webhook.test.ts) e li eseguirebbero con la chiave Stripe
+// dei test, cambiando le righe di stripe_events che quei test controllano. La sincronizzazione la provano i test di
+// billing-sync*.test.ts e billing-events-retry.test.ts, con un client Stripe finto.
 
 const DOMAIN = 'fon-t10-worker.example.com';
 const TEST_QUEUE = `test.fon-t10.${randomUUID()}`;
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_REMINDERS_QUEUE = 'modules.trialReminders';
+/** Le code dei lavori di Stripe, che questo file non registra davvero (vedi sopra). */
+const BILLING_QUEUES: ReadonlySet<string> = new Set(['billing.sync', 'billing.events.retry']);
 const address = (tag: string) => `${tag}-${randomUUID()}@${DOMAIN}`;
 
 let boss: PgBoss;
 
-/** Il boss del worker per registerJobs: work() vero, schedule() che non scrive nulla nel database condiviso. */
+/**
+ * Il boss del worker per registerJobs: work() vero, tranne per le code di Stripe (BIL-T05), e schedule() che non scrive
+ * nulla nel database condiviso.
+ */
 function withoutSchedules(): Pick<PgBoss, 'work' | 'schedule'> {
-  return { work: boss.work.bind(boss), schedule: async () => undefined };
+  const realWork = boss.work.bind(boss) as (name: string, ...rest: unknown[]) => Promise<string>;
+  const work = ((name: string, ...rest: unknown[]) =>
+    BILLING_QUEUES.has(name) ? Promise.resolve('gestore-non-registrato') : realWork(name, ...rest)) as PgBoss['work'];
+  return { work, schedule: async () => undefined };
 }
 
 /**

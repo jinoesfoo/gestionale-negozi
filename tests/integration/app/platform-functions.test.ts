@@ -39,6 +39,8 @@ const PLATFORM_FUNCTIONS: readonly (readonly [signature: string, roles: Role[]])
   ['stripe_events_exhausted()', W],
   ['stripe_events_pending(text)', W],
   ['stripe_events_mark(jsonb)', W],
+  ['stripe_disputes_with_failure(text[])', W],
+  ['billing_state_for_update(uuid)', W],
   ['platform_config_get()', UW],
   ['shops_in_billing_sweep()', W],
   ['shops_close_inactive_trials(int)', W],
@@ -95,6 +97,18 @@ const MUST_EXIST = [
   'billing_customer_for_shop(uuid)',
   'billing_attach_checkout(uuid, text, text)',
   'stripe_event_record(text, text, text)',
+  // BIL-T05: lo stato di fatturazione, i moduli dalle voci Stripe e gli eventi del worker (05 §Lavoro `billing.sync` e
+  // §Lavori periodici; nota «Funzioni» del piano, con stripe_disputes_with_failure, decisione 2, e
+  // billing_state_for_update, correzione 7 della revisione).
+  'billing_apply_state(uuid, jsonb, text, jsonb)',
+  'billing_sync_modules(uuid, jsonb)',
+  'stripe_events_pending(text)',
+  'stripe_events_mark(jsonb)',
+  'stripe_events_pending_customers(interval)',
+  'stripe_events_set_customer(text, text)',
+  'stripe_events_exhausted()',
+  'stripe_disputes_with_failure(text[])',
+  'billing_state_for_update(uuid)',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -181,8 +195,8 @@ async function checkPlatformFunctions(client: OwnerClient): Promise<string[]> {
 }
 
 describe('funzioni di piattaforma', () => {
-  it('NEG-006: l’elenco trascritto ha 41 firme distinte, con tipi che esistono in PostgreSQL', async () => {
-    expect(new Set(SIGNATURES).size).toBe(41);
+  it('NEG-006: l’elenco trascritto ha 43 firme distinte (BIL-T05 aggiunge stripe_disputes_with_failure e billing_state_for_update), con tipi che esistono in PostgreSQL', async () => {
+    expect(new Set(SIGNATURES).size).toBe(43);
     const types = [
       ...new Set(
         SIGNATURES.flatMap((signature) =>
@@ -229,7 +243,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02 e di BIL-T02 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record)', async () => {
+  it('NEG-006 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006 BIL-008 BIL-009 BIL-018: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02, di BIL-T02 e di BIL-T05 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record, billing_apply_state, billing_sync_modules, stripe_events_pending, stripe_events_mark, stripe_events_pending_customers, stripe_events_set_customer, stripe_events_exhausted, stripe_disputes_with_failure, billing_state_for_update)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

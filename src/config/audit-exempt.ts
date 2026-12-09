@@ -242,4 +242,27 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Parte dell’avvio del Checkout, registrato nella stessa transazione con checkout_started (piano, moduli e id ' +
       'della sessione).',
   },
+  // BIL-T05 (05 §Lavoro `billing.sync`; 08 OPS-020; nota «Funzioni» del piano).
+  {
+    write:
+      'subscriptions e colonne di stato di shops, aggiornate da billing_apply_state (lavoro billing.sync, ' +
+      'src/server/billing/sync.ts)',
+    reason:
+      'Copia dello stato letto da Stripe: un cambio di stato del negozio si registra nella stessa transazione con ' +
+      'billing_state_changed; gli altri campi (date, piano, periodo) sono la rilettura di Stripe.',
+  },
+  {
+    write: 'shop_modules, righe plan e purchase scritte da billing_sync_modules (lavoro billing.sync)',
+    reason:
+      'Conseguenza delle voci dell’abbonamento Stripe, che le azioni del titolare o dell’amministratore cambiano e ' +
+      'registrano a parte (Checkout, moduli, cambio di piano); la sincronizzazione le copia soltanto.',
+  },
+  {
+    write:
+      'stripe_events, campi ricavati, tentativi e segni scritti da stripe_events_mark, stripe_events_set_customer e ' +
+      'stripe_events_exhausted (lavori billing.sync e billing.events.retry)',
+    reason:
+      'Stato tecnico dell’elaborazione degli eventi di Stripe, in una tabella di piattaforma senza dati dei negozi: ' +
+      'gli effetti sul negozio li registra billing.sync con billing_state_changed.',
+  },
 ];

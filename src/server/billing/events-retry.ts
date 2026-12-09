@@ -1,0 +1,131 @@
+// Il controllo periodico billing.events.retry, ogni 5 minuti (05 §Lavori periodici e §Endpoint «Eventi senza
+// cliente»; BIL-006, BIL-018; note del piano di BIL-T05, decisione 7 e nota «Funzioni»). Riprende gli eventi rimasti
+// non elaborati da più di 5 minuti (un arresto dopo la registrazione, un lavoro fallito):
+// - per ogni cliente con eventi da riprendere accoda billing.sync { customerId } (singletonKey = cliente);
+// - per gli eventi senza cliente rilegge l'evento e ne ricava il cliente dalla charge (contestazioni: dispute.charge;
+//   charge.refunded: la charge stessa; refund.*: il rimborso, poi la sua charge), lo salva con
+//   stripe_events_set_customer e accoda billing.sync; chiude con no_customer solo quelli che restano senza, e con
+//   resource_missing quelli che Stripe non ha più; un errore di Stripe nella rilettura vale un tentativo, con l'errore;
+// - accoda un avviso ad ADMIN_ALERT_EMAIL per gli eventi esauriti (attempts >= 10), una volta sola per evento
+//   (stripe_events_exhausted li segna). Il worker non legge platform_admins.
+// La segnalazione giornaliera delle fatture la aggiunge BIL-T11. Nei log solo conteggi e codici (00 §4.2).
+import { errorMessage } from '@/lib/errors';
+import {
+  markStripeEvents,
+  pendingStripeCustomers,
+  setStripeEventCustomer,
+  takeExhaustedStripeEvents,
+} from '@/server/db/billing-sync';
+import { enqueueEmail } from '@/server/email/enqueue';
+import { type BillingStripe, idOf, isResourceMissing } from './billing-stripe';
+import type { BillingJobSender } from './sync';
+import { enqueueBillingSync } from './sync-queue';
+
+/** L'attesa prima di riprendere un evento: il lavoro accodato dal webhook ha avuto il tempo di elaborarlo. */
+export const RETRY_AFTER_MINUTES = 5;
+
+export interface BillingEventsRetryDeps {
+  stripe: BillingStripe;
+  boss: BillingJobSender;
+  adminAlertEmail: string;
+}
+
+export interface BillingEventsRetryResult {
+  /** Sincronizzazioni accodate. */
+  enqueued: number;
+  /** Eventi senza cliente a cui il cliente è stato ricavato. */
+  resolved: number;
+  /** Eventi chiusi con no_customer. */
+  noCustomer: number;
+  /** Eventi esauriti segnalati. */
+  exhausted: number;
+}
+
+/** Il cliente di un evento senza cliente, dalla charge riletta; `missing` se Stripe non ha più l'evento. */
+async function customerOfEvent(stripe: BillingStripe, id: string): Promise<string | null | 'missing'> {
+  let event;
+  try {
+    event = await stripe.events.retrieve(id);
+  } catch (error) {
+    if (isResourceMissing(error)) return 'missing';
+    throw error;
+  }
+  const object = event.data.object as unknown as Record<string, unknown>;
+  const type = event.type as string;
+  const direct = idOf(object.customer);
+  if (type.startsWith('charge.dispute.')) {
+    // La Dispute non ha customer: si rilegge la charge contestata.
+    const chargeId = idOf(object.charge);
+    return chargeId === null ? null : idOf((await stripe.charges.retrieve(chargeId)).customer);
+  }
+  if (direct !== null) return direct;
+  if (type === 'charge.refunded') {
+    const chargeId = idOf(object.id);
+    return chargeId === null ? null : idOf((await stripe.charges.retrieve(chargeId)).customer);
+  }
+  if (type.startsWith('refund.')) {
+    const chargeId = idOf(object.charge);
+    return chargeId === null ? null : idOf((await stripe.charges.retrieve(chargeId)).customer);
+  }
+  return null;
+}
+
+/** Il codice dell'errore da scrivere sull'evento: mai il messaggio. */
+function failureCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Za-z0-9_]+$/.test(code) ? `retry_error:${code}` : 'retry_error';
+}
+
+/** Un giro del controllo. */
+export async function runBillingEventsRetry(deps: BillingEventsRetryDeps): Promise<BillingEventsRetryResult> {
+  const result: BillingEventsRetryResult = { enqueued: 0, resolved: 0, noCustomer: 0, exhausted: 0 };
+  const customers = new Set<string>();
+  for (const group of await pendingStripeCustomers(RETRY_AFTER_MINUTES)) {
+    if (group.customerId !== null) {
+      customers.add(group.customerId);
+      continue;
+    }
+    for (const id of group.eventIds) {
+      try {
+        const customer = await customerOfEvent(deps.stripe, id);
+        if (customer === 'missing') {
+          await markStripeEvents({ [id]: { processed: true, error: 'resource_missing' } });
+        } else if (customer === null) {
+          await markStripeEvents({ [id]: { processed: true, error: 'no_customer' } });
+          result.noCustomer += 1;
+        } else {
+          await setStripeEventCustomer(id, customer);
+          customers.add(customer);
+          result.resolved += 1;
+        }
+      } catch (error) {
+        const code = failureCode(error);
+        console.error(`billing.events.retry: cliente di un evento non ricavato (${code}).`);
+        await markStripeEvents({ [id]: { processed: false, error: code } }).catch((markError: unknown) => {
+          console.error(`billing.events.retry: tentativo non registrato (${errorMessage(markError)}).`);
+        });
+      }
+    }
+  }
+
+  for (const customerId of customers) {
+    await enqueueBillingSync(deps.boss, customerId);
+    result.enqueued += 1;
+  }
+
+  const exhausted = await takeExhaustedStripeEvents();
+  if (exhausted.length > 0) {
+    result.exhausted = exhausted.length;
+    try {
+      await enqueueEmail(deps.boss, {
+        to: deps.adminAlertEmail,
+        template: 'billing-alert',
+        data: { kind: 'events_exhausted', eventIds: exhausted.map((event) => event.id) },
+      });
+    } catch (error) {
+      // Gli eventi sono già segnati: l'avviso perso si vede nel log e negli eventi esauriti del database.
+      console.error(`billing.events.retry: avviso degli eventi esauriti non accodato (${errorMessage(error)}).`);
+    }
+  }
+  return result;
+}
