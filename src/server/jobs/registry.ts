@@ -5,8 +5,16 @@
 // pianifica solo su una coda che esiste. FON-T10 registra `email.send`, senza pianificazione; ACC-T04 registra dopo
 // `auth.cleanupLoginFailures`, ogni giorno alle 4:30 (03 ACC-004 e ACC-008); MOD-T02 registra dopo
 // `modules.trialReminders`, ogni giorno alle 9:00 (04 MOD-008), che accoda le email con send() della stessa istanza.
+// BIL-T05 registra dopo `billing.sync` (senza pianificazione: lo accodano il webhook, billing.events.retry e le azioni
+// che cambiano l'abbonamento) e `billing.events.retry`, ogni 5 minuti (05 §Lavori periodici); tutti e due accodano avvisi
+// e sincronizzazioni con send() della stessa istanza. billing.sync usa i predefiniti di work() (batchSize 1,
+// localConcurrency 1): con un solo processo worker due sincronizzazioni dello stesso cliente non girano mai insieme
+// (05, nota della riga 120; decisione 5 del piano di BIL-T05).
 import type { PgBoss } from 'pg-boss';
+import type { BillingSyncJobData } from '@/server/billing/sync-queue';
 import { EMAIL_SEND_QUEUE, type EmailJobData, type JobSender } from '@/server/email/enqueue';
+import { BILLING_EVENTS_RETRY_CRON, BILLING_EVENTS_RETRY_QUEUE, billingEventsRetryJob } from './billing-events-retry';
+import { BILLING_SYNC_QUEUE, billingSyncJob } from './billing-sync';
 import {
   CLEANUP_LOGIN_FAILURES_CRON,
   CLEANUP_LOGIN_FAILURES_QUEUE,
@@ -48,4 +56,17 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
     return sendTrialReminders({ boss });
   });
   await boss.schedule(TRIAL_REMINDERS_QUEUE, TRIAL_REMINDERS_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
+  // La sincronizzazione con Stripe, una per ogni lavoro preso dalla coda (con i predefiniti, uno alla volta).
+  await boss.work<BillingSyncJobData>(BILLING_SYNC_QUEUE, async (jobs) => {
+    if (!canSend(boss)) throw new Error(`Lavoro ${BILLING_SYNC_QUEUE}: l'istanza pg-boss non può accodare.`);
+    const results = [];
+    for (const job of jobs) results.push(await billingSyncJob(job.data, { boss }));
+    return results;
+  });
+  // Il controllo degli eventi Stripe non elaborati, ogni 5 minuti; l'esito (conteggi) resta in pgboss.job.
+  await boss.work(BILLING_EVENTS_RETRY_QUEUE, async () => {
+    if (!canSend(boss)) throw new Error(`Lavoro ${BILLING_EVENTS_RETRY_QUEUE}: l'istanza pg-boss non può accodare.`);
+    return billingEventsRetryJob({ boss });
+  });
+  await boss.schedule(BILLING_EVENTS_RETRY_QUEUE, BILLING_EVENTS_RETRY_CRON, null, { tz: JOBS_TIME_ZONE });
 }

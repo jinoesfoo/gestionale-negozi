@@ -1,0 +1,126 @@
+// Avviso di fatturazione ad ADMIN_ALERT_EMAIL (05 BIL-018, §Lavoro `billing.sync` e §Lavori periodici; nota «Codice»
+// del piano di BIL-T05): lo accodano billing.sync e billing.events.retry, dopo il commit. Un modello per tutti i tipi di
+// avviso: dice che cosa è successo e che cosa controllare, con gli id di eventi, cliente, abbonamento e contestazione,
+// e per una contestazione o un abbonamento il link nel Dashboard di Stripe. Mai importi né dati personali (00 §4.2):
+// gli id di Stripe non lo sono, e il dettaglio si legge nel Dashboard.
+import { composeEmail, type Paragraph } from './compose';
+
+/** I tipi di avviso di fatturazione. */
+export const BILLING_ALERT_KINDS = [
+  'dispute_opened',
+  'dispute_unexpected_status',
+  'dispute_late_win',
+  'multiple_subscriptions',
+  'event_expired',
+  'customer_metadata_mismatch',
+  'closed_shop_canceled',
+  'closed_shop_cancel_failed',
+  'events_exhausted',
+] as const;
+
+export type BillingAlertKind = (typeof BILLING_ALERT_KINDS)[number];
+
+// Un tipo letterale, non un'interfaccia: i dati dei modelli devono valere come Record<string, unknown> (enqueue.ts).
+export type BillingAlertData = {
+  kind: BillingAlertKind;
+  customerId?: string;
+  subscriptionId?: string;
+  disputeId?: string;
+  disputeStatus?: string;
+  eventIds?: readonly string[];
+};
+
+export interface BillingAlertInput {
+  data: BillingAlertData;
+  secrets?: undefined;
+}
+
+const MESSAGES: Record<BillingAlertKind, { subject: string; body: string; action: string }> = {
+  dispute_opened: {
+    subject: 'Stripe: nuova contestazione di un pagamento',
+    body: 'Un cliente ha contestato un pagamento: il negozio è passato in pagamento non riuscito, con la tolleranza.',
+    action: 'Rispondi alla contestazione dal Dashboard di Stripe entro la scadenza indicata lì.',
+  },
+  dispute_unexpected_status: {
+    subject: 'Stripe: contestazione in uno stato inatteso',
+    body:
+      'Una contestazione è in uno stato che la piattaforma non tratta (per esempio prevenzione o appello, che ' +
+      'dovrebbero essere spenti nelle impostazioni delle contestazioni): lo stato del negozio non è cambiato.',
+    action: 'Controlla la contestazione e le impostazioni delle contestazioni nel Dashboard di Stripe.',
+  },
+  dispute_late_win: {
+    subject: 'Stripe: contestazione vinta dopo la chiusura',
+    body: 'Una contestazione chiusa come persa risulta ora vinta: il pagamento conta come riuscito.',
+    action: 'Controlla nel Dashboard di Stripe che i fondi siano tornati e che lo stato del negozio sia giusto.',
+  },
+  multiple_subscriptions: {
+    subject: 'Stripe: un cliente ha più abbonamenti attivi',
+    body:
+      'Il cliente ha più di un abbonamento non terminato: gli eventi restano in attesa e lo stato del negozio non ' +
+      'cambia finché ne resta uno solo.',
+    action: 'Termina nel Dashboard di Stripe l’abbonamento in più: la sincronizzazione successiva riprende gli eventi.',
+  },
+  event_expired: {
+    subject: 'Stripe: evento in attesa non più disponibile',
+    body:
+      'Un evento rimasto in attesa non si può più rileggere da Stripe (gli eventi restano disponibili 30 giorni) e ' +
+      'non aveva gli id salvati: è stato chiuso senza effetti.',
+    action: 'Controlla a mano nel Dashboard di Stripe che fatture e note di credito di quel cliente siano a posto.',
+  },
+  customer_metadata_mismatch: {
+    subject: 'Stripe: cliente collegato a un altro negozio',
+    body:
+      'Il cliente Stripe di un negozio ha nei metadati (shop_id) un negozio diverso: la sincronizzazione non ha ' +
+      'cambiato niente.',
+    action: 'Controlla il cliente nel Dashboard di Stripe e il negozio a cui appartiene davvero.',
+  },
+  closed_shop_canceled: {
+    subject: 'Stripe: abbonamento terminato per un negozio chiuso',
+    body:
+      'Un negozio chiuso aveva su Stripe un abbonamento ancora in corso (per esempio un Checkout completato dopo la ' +
+      'chiusura): l’abbonamento è stato terminato su Stripe.',
+    action: 'Controlla nel Dashboard di Stripe se serve un rimborso.',
+  },
+  // Dopo l'ultimo nuovo tentativo di terminarlo (05 passo 6; correzione 5 della revisione di BIL-T05).
+  closed_shop_cancel_failed: {
+    subject: 'Stripe: abbonamento di un negozio chiuso ancora in corso',
+    body:
+      'Un negozio chiuso ha su Stripe un abbonamento ancora in corso e la piattaforma non è riuscita a terminarlo, ' +
+      'nemmeno con i nuovi tentativi dei 45 minuti successivi: senza un intervento Stripe lo rinnoverà.',
+    action: 'Termina a mano l’abbonamento dal Dashboard di Stripe e controlla se serve un rimborso.',
+  },
+  events_exhausted: {
+    subject: 'Stripe: eventi non elaborati dopo 10 tentativi',
+    body: 'Alcuni eventi di Stripe non sono stati elaborati dopo 10 tentativi e non verranno più ripresi da soli.',
+    action: 'Controlla l’errore degli eventi e lo stato dei clienti nel Dashboard di Stripe.',
+  },
+};
+
+export function billingAlert({ data }: BillingAlertInput) {
+  const message = MESSAGES[data.kind];
+  const parts: Paragraph[] = [message.body];
+  if (data.customerId !== undefined) parts.push(`Cliente Stripe: ${data.customerId}.`);
+  if (data.subscriptionId !== undefined) {
+    parts.push(`Abbonamento Stripe: ${data.subscriptionId}.`);
+    parts.push({
+      text: 'L’abbonamento nel Dashboard di Stripe:',
+      url: `https://dashboard.stripe.com/subscriptions/${encodeURIComponent(data.subscriptionId)}`,
+    });
+  }
+  if (data.disputeId !== undefined) {
+    parts.push(
+      data.disputeStatus === undefined
+        ? `Contestazione: ${data.disputeId}.`
+        : `Contestazione: ${data.disputeId}, stato ${data.disputeStatus}.`,
+    );
+    parts.push({
+      text: 'La contestazione nel Dashboard di Stripe:',
+      url: `https://dashboard.stripe.com/disputes/${encodeURIComponent(data.disputeId)}`,
+    });
+  }
+  if (data.eventIds !== undefined && data.eventIds.length > 0) {
+    parts.push(`Eventi: ${data.eventIds.join(', ')}.`);
+  }
+  parts.push(message.action);
+  return composeEmail(message.subject, parts);
+}
