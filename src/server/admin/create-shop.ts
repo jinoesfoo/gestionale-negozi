@@ -17,6 +17,7 @@ import { audit } from '@/server/audit';
 import { loginHosts } from '@/server/auth/host-endpoints';
 import { insertInvitation, invitationTokenHash, newInvitationToken, normalizeInviteEmail } from '@/server/auth/invites';
 import { ROLE_LABELS } from '@/server/auth/permissions';
+import { checkFiscalData, type FiscalAddress } from '@/server/billing/fiscal-data';
 import { withNewShop } from '@/server/db/context';
 import { DbError, dbErrorCode } from '@/server/db/errors';
 import { enqueueEmail } from '@/server/email/enqueue';
@@ -28,13 +29,7 @@ export function testShopsAllowed(stripeSecretKey: string | undefined): boolean {
 }
 
 /** L'indirizzo del negozio: i quattro campi del modulo (anche vuoti) e il paese. */
-export interface CreateShopAddress {
-  street: string;
-  city: string;
-  zip: string;
-  province: string;
-  country: 'IT';
-}
+export type CreateShopAddress = FiscalAddress;
 
 /** I dati controllati del negozio nuovo. */
 export interface CreateShopInput {
@@ -61,10 +56,6 @@ const NAME_MIN = 2;
 const NAME_MAX = 120;
 /** NEG-001: [a-z0-9-]{3,40}, senza trattino iniziale o finale; lo stesso vincolo CHECK di shops.subdomain. */
 const SUBDOMAIN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
-const VAT_NUMBER = /^[0-9]{11}$/;
-const TAX_CODE = /^(?:[A-Z0-9]{16}|[0-9]{11})$/;
-const SDI_CODE = /^[A-Z0-9]{7}$/;
-const PEC = /^[^@\s]+@[^@\s]+$/;
 
 /** Il campo come stringa senza spazi intorno ('' se manca o non è una stringa). */
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
@@ -94,41 +85,22 @@ export function checkCreateShopInput(
   const ownerEmail = normalizeInviteEmail(raw.ownerEmail);
   if (ownerEmail === null) errors.ownerEmail = "L'email del titolare non è valida.";
 
-  const optional = (value: unknown, transform: (value: string) => string = (value) => value) => {
-    const trimmed = text(value);
-    return trimmed === '' ? null : transform(trimmed);
-  };
-  const legalName = optional(raw.legalName);
-  const vatNumber = optional(raw.vatNumber);
-  if (vatNumber !== null && !VAT_NUMBER.test(vatNumber)) errors.vatNumber = 'La partita IVA ha 11 cifre.';
-  const taxCode = optional(raw.taxCode, (value) => value.toUpperCase());
-  if (taxCode !== null && !TAX_CODE.test(taxCode)) {
-    errors.taxCode = 'Il codice fiscale ha 16 caratteri fra lettere e cifre, oppure 11 cifre.';
+  // I dati fiscali con le stesse regole delle impostazioni del negozio (BIL-T06, src/server/billing/fiscal-data.ts).
+  const fiscal = checkFiscalData(raw);
+  if (!fiscal.ok) {
+    for (const field of ['legalName', 'vatNumber', 'taxCode', 'sdiCode', 'pec'] as const) {
+      const message = fiscal.errors[field];
+      if (message !== undefined) errors[field] = message;
+    }
   }
-  const sdiCode = optional(raw.sdiCode, (value) => value.toUpperCase());
-  if (sdiCode !== null && !SDI_CODE.test(sdiCode)) errors.sdiCode = 'Il codice SDI ha 7 caratteri fra lettere e cifre.';
-  const pec = optional(raw.pec, (value) => value.toLowerCase());
-  if (pec !== null && !PEC.test(pec)) errors.pec = "L'indirizzo PEC non è valido.";
-
-  const street = text(raw.street);
-  const city = text(raw.city);
-  const zip = text(raw.zip);
-  const province = text(raw.province);
-  const address: CreateShopAddress | null =
-    street === '' && city === '' && zip === '' && province === ''
-      ? null
-      : { street, city, zip, province, country: 'IT' };
 
   const isTest = raw.isTest === 'on' || raw.isTest === true;
   if (isTest && !options.testShopsAllowed) {
     errors.isTest = 'Un negozio di prova si crea solo finché la piattaforma usa le chiavi Stripe di prova.';
   }
 
-  if (Object.keys(errors).length > 0 || ownerEmail === null) return { ok: false, errors };
-  return {
-    ok: true,
-    input: { name, subdomain, ownerEmail, legalName, vatNumber, taxCode, sdiCode, pec, address, isTest },
-  };
+  if (Object.keys(errors).length > 0 || ownerEmail === null || !fiscal.ok) return { ok: false, errors };
+  return { ok: true, input: { name, subdomain, ownerEmail, ...fiscal.data, isTest } };
 }
 
 export type CreateShopResult =
