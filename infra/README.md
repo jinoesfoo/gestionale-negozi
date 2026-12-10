@@ -2113,7 +2113,8 @@ ssh test systemctl --user status backup-mirror.service --no-pager
 
 - Il servizio è `oneshot`: `start` aspetta la fine della copia, e termina con un errore («Job for backup-mirror.service failed») quando lo script esce con 1. La prima copia porta tutto il bucket e può durare qualche minuto.
 - Le righe JSON di `rclone` hanno le statistiche: nell'ultima, `"bytes"` e `"transfers"` sono byte e oggetti copiati, cioè i numeri registrati in produzione.
-- Nel journal non deve comparire nessuna chiave: `ssh test journalctl --user -u backup-mirror.service -n 400 --no-pager -o cat | grep -ciE 'secret|access_key'` risponde `0`.
+- Le righe di `ssh` (per esempio l'errore della chiave dell'host, `Host key verification failed.`) di solito **non** compaiono con `-u backup-mirror.service`: `ssh` termina subito, e journald non fa in tempo ad attribuire le sue righe all'unità (le salva senza `_SYSTEMD_USER_UNIT`). Hanno però l'identificatore del servizio (`SyslogIdentifier=backup-mirror`), quindi si leggono con `-t`: `ssh test journalctl --user -t backup-mirror -n 80 --no-pager` (verificato in D9 di OPS-T01b, 10/12/2026). Con `-t` mancano invece le righe di systemd (avvio, fine, esito), che restano in `-u` e in `status`.
+- Nel journal non deve comparire nessuna chiave: `ssh test 'journalctl --user -t backup-mirror -n 400 --no-pager -o cat | grep -ciE "secret|access_key"'` risponde `0` (con `-t`, per contare anche le righe di `ssh`).
 
 **Controllo dello specchio (D6, D8, M11, Claude).** `ssh test bash /srv/app/infra/scripts/check-mirror-sync.sh` stampa `riuscito` se ogni file del bucket dei backup c'è nello specchio, con la stessa dimensione e lo stesso hash (`rclone check --one-way`), altrimenti `fallito`. Le righe dello standard error, se ci sono, nominano una variabile di `backup-mirror.env`, la versione di `rclone` o il codice di `rclone check`, mai un valore.
 
