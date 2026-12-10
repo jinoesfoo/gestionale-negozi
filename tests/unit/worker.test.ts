@@ -138,7 +138,7 @@ describe('avvio del worker (src/worker.ts)', () => {
     expect(createWorkerBoss).not.toHaveBeenCalled();
   });
 
-  it('FON-003 ACC-004 MOD-008: con un ambiente valido si collega come app_jobs, crea le code, registra email.send, auth.cleanupLoginFailures e modules.trialReminders, pianifica la pulizia alle 4:30 e i promemoria delle prove alle 9:00 di Roma e non termina', async () => {
+  it('FON-003 ACC-004 MOD-008 BIL-006: con un ambiente valido si collega come app_jobs, crea le code, registra email.send, auth.cleanupLoginFailures, modules.trialReminders, billing.sync e billing.events.retry, pianifica la pulizia alle 4:30, i promemoria delle prove alle 9:00 di Roma e il controllo degli eventi Stripe ogni 5 minuti e non termina', async () => {
     const env = validWorkerEnv();
     const { worker, exit } = await start(env);
     expect(exit).toBeUndefined();
@@ -157,12 +157,16 @@ describe('avvio del worker (src/worker.ts)', () => {
       'email.send',
       'auth.cleanupLoginFailures',
       'modules.trialReminders',
+      'billing.sync',
+      'billing.events.retry',
     ]);
     expect(boss.createQueue.mock.invocationCallOrder.at(-1)!).toBeLessThan(boss.work.mock.invocationCallOrder[0]!);
     expect(boss.schedule.mock.calls).toEqual([
       ['auth.cleanupLoginFailures', '30 4 * * *', null, { tz: 'Europe/Rome' }],
       // Senza nuovi tentativi (revisione di MOD-T02): un lavoro fallito resta fallito.
       ['modules.trialReminders', '0 9 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }],
+      // BIL-T05: il controllo degli eventi Stripe non elaborati (05 §Lavori periodici).
+      ['billing.events.retry', '*/5 * * * *', null, { tz: 'Europe/Rome' }],
     ]);
     expect(boss.createQueue.mock.invocationCallOrder.at(-1)!).toBeLessThan(boss.schedule.mock.invocationCallOrder[0]!);
 

@@ -5,6 +5,8 @@
 // tentativi falliti sul secondo fattore (ACC-004), il link di recupero della password e la conferma del recupero
 // (ACC-013). ACC-T04b aggiunge l'avviso del numero di telefono di recupero cambiato (ACC-006). ACC-T06 aggiunge l'invito
 // di un membro nel negozio (ACC-020). MOD-T02 aggiunge il promemoria della prova che sta per finire (04 MOD-008).
+// BIL-T05 aggiunge l'avviso di fatturazione ad ADMIN_ALERT_EMAIL (05 BIL-018, §Lavoro `billing.sync`).
+import { billingAlert, type BillingAlertInput } from './billing-alert';
 import { emailSuppressed, type EmailSuppressedInput } from './email-suppressed';
 import {
   backupCodesRegenerated,
@@ -32,6 +34,7 @@ export interface RenderedEmail {
 /** I dati (e i segreti) di ciascun modello. */
 export interface TemplateInputs {
   'backup-codes-regenerated': BackupCodesRegeneratedInput;
+  'billing-alert': BillingAlertInput;
   'email-suppressed': EmailSuppressedInput;
   'factor-added': FactorChangeInput;
   'factor-enroll-confirm': FactorEnrollConfirmInput;
@@ -50,6 +53,7 @@ export type TemplateName = keyof TemplateInputs;
 
 const TEMPLATES: { [K in TemplateName]: (input: TemplateInputs[K]) => RenderedEmail } = {
   'backup-codes-regenerated': backupCodesRegenerated,
+  'billing-alert': billingAlert,
   'email-suppressed': emailSuppressed,
   'factor-added': factorAdded,
   'factor-enroll-confirm': factorEnrollConfirm,

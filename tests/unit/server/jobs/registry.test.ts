@@ -14,13 +14,26 @@ import { registerJobs } from '@/server/jobs/registry';
 // retryLimit: 0 }) (nota dalla revisione di MOD-T02); il suo gestore accoda le email con send() della stessa istanza
 // pg-boss, che registerJobs riceve. I gestori della pulizia e dei promemoria
 // qui sono finti (vi.mock con importOriginal: le altre esportazioni dei moduli restano vere): conta che il lavoro
-// registrato li chiami; le cancellazioni e i promemoria li provano i test di integrazione del worker.
+// registrato li chiami; le cancellazioni e i promemoria li provano i test di integrazione del worker. BIL-T05 aggiunge,
+// dopo, `billing.sync` (il gestore della sincronizzazione, un lavoro alla volta con i predefiniti di work(), decisione 5
+// del piano) e `billing.events.retry` con la sua pianificazione ogni 5 minuti: schedule('billing.events.retry',
+// '*/5 * * * *', null, { tz: 'Europe/Rome' }) (05 §Lavori periodici). I due gestori chiamano billingSyncJob(data,
+// { boss }) per ogni lavoro preso dalla coda e billingEventsRetryJob({ boss }) una volta, con la stessa istanza pg-boss,
+// che serve ad accodare le sincronizzazioni e gli avvisi; qui sono finti, il lavoro vero lo provano i test del worker.
 
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_QUEUE = 'modules.trialReminders';
+const SYNC_QUEUE = 'billing.sync';
+const RETRY_QUEUE = 'billing.events.retry';
 
 const cleanupLoginFailures = vi.hoisted(() => vi.fn(async () => ({})));
 const sendTrialReminders = vi.hoisted(() => vi.fn(async () => ({ trials: 0, emails: 0 })));
+const billingSyncJob = vi.hoisted(() =>
+  vi.fn<(data: unknown, deps: unknown) => Promise<unknown>>(async () => ({ outcome: 'synced' })),
+);
+const billingEventsRetryJob = vi.hoisted(() =>
+  vi.fn<(deps: unknown) => Promise<unknown>>(async () => ({ enqueued: 0 })),
+);
 // vi.mock sale in cima al file, prima degli import: il registro riceve i gestori finti.
 vi.mock('@/server/jobs/cleanup-login-failures', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -29,6 +42,14 @@ vi.mock('@/server/jobs/cleanup-login-failures', async (importOriginal) => ({
 vi.mock('@/server/jobs/trial-reminders', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   sendTrialReminders,
+}));
+vi.mock('@/server/jobs/billing-sync', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  billingSyncJob,
+}));
+vi.mock('@/server/jobs/billing-events-retry', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  billingEventsRetryJob,
 }));
 
 function fakeBoss() {
@@ -49,10 +70,16 @@ function handlerOf(boss: ReturnType<typeof fakeBoss>, queue: string) {
 }
 
 describe('registro dei lavori', () => {
-  it('FON-011 ACC-004 MOD-008: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quello di auth.cleanupLoginFailures e quello di modules.trialReminders', async () => {
+  it('FON-011 ACC-004 MOD-008 BIL-006: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync e billing.events.retry', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
-    expect(boss.work.mock.calls.map(([name]) => name)).toEqual(['email.send', CLEANUP_QUEUE, TRIAL_QUEUE]);
+    expect(boss.work.mock.calls.map(([name]) => name)).toEqual([
+      'email.send',
+      CLEANUP_QUEUE,
+      TRIAL_QUEUE,
+      SYNC_QUEUE,
+      RETRY_QUEUE,
+    ]);
     expect(boss.work).toHaveBeenCalledWith(
       'email.send',
       expect.objectContaining({ perJobResults: true }),
@@ -85,11 +112,13 @@ describe('registro dei lavori', () => {
     expect(calls).toEqual([[TRIAL_QUEUE, '0 9 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
   });
 
-  it('FON-003 ACC-004 MOD-008: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures e modules.trialReminders', async () => {
+  it('FON-003 ACC-004 MOD-008 BIL-006: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders e billing.events.retry', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     const workers = new Set(boss.work.mock.calls.map(([name]) => name));
-    expect(boss.schedule.mock.calls.map(([name]) => name).sort()).toEqual([CLEANUP_QUEUE, TRIAL_QUEUE].sort());
+    expect(boss.schedule.mock.calls.map(([name]) => name).sort()).toEqual(
+      [CLEANUP_QUEUE, TRIAL_QUEUE, RETRY_QUEUE].sort(),
+    );
     for (const [name] of boss.schedule.mock.calls) expect(workers.has(name), name).toBe(true);
   });
 
@@ -114,5 +143,59 @@ describe('registro dei lavori', () => {
     const [args] = sendTrialReminders.mock.calls[0] as unknown as [{ boss: unknown }];
     expect(args.boss).toBe(boss);
     expect(result).toEqual({ trials: 2, emails: 3 });
+  });
+
+  it('BIL-006: pianifica una sola volta billing.events.retry, ogni 5 minuti nel fuso di Roma (cron */5 * * * *, tz Europe/Rome)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === RETRY_QUEUE);
+    expect(calls).toEqual([[RETRY_QUEUE, '*/5 * * * *', null, { tz: 'Europe/Rome' }]]);
+  });
+
+  it('BIL-006: billing.sync non si pianifica: lo accodano il webhook, billing.events.retry e le azioni che cambiano l’abbonamento', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    expect(boss.schedule.mock.calls.filter(([name]) => name === SYNC_QUEUE)).toEqual([]);
+  });
+
+  it('BIL-006: il gestore registrato per billing.sync, con i predefiniti di work() (un lavoro alla volta), esegue la sincronizzazione una volta per ogni lavoro preso dalla coda, con i suoi dati e la stessa istanza pg-boss', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const call = boss.work.mock.calls.find(([name]) => name === SYNC_QUEUE);
+    // Nessuna opzione di concorrenza: batchSize e localConcurrency restano 1 (decisione 5 del piano).
+    expect(call).toHaveLength(2);
+    const handler = handlerOf(boss, SYNC_QUEUE);
+    billingSyncJob.mockClear();
+    await handler([
+      { id: 'lavoro-1', name: SYNC_QUEUE, data: { customerId: 'cus_uno' } },
+      { id: 'lavoro-2', name: SYNC_QUEUE, data: { customerId: 'cus_due', force: true } },
+    ]);
+    expect(billingSyncJob.mock.calls.map(([data]) => data)).toEqual([
+      { customerId: 'cus_uno' },
+      { customerId: 'cus_due', force: true },
+    ]);
+    const [, jobDeps] = billingSyncJob.mock.calls[0] as unknown as [unknown, { boss: unknown }];
+    expect(jobDeps.boss).toBe(boss);
+  });
+
+  it('BIL-006: un errore della sincronizzazione fa fallire il lavoro (pg-boss lo segna fallito; billing.events.retry lo ripropone)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, SYNC_QUEUE);
+    billingSyncJob.mockRejectedValueOnce(new Error('Stripe non raggiungibile'));
+    await expect(handler([{ id: 'lavoro-1', name: SYNC_QUEUE, data: { customerId: 'cus_uno' } }])).rejects.toThrow();
+  });
+
+  it('BIL-006 BIL-018: il gestore registrato per billing.events.retry esegue il controllo una volta per il lavoro pianificato, con la stessa istanza pg-boss, e restituisce il suo esito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, RETRY_QUEUE);
+    billingEventsRetryJob.mockClear();
+    billingEventsRetryJob.mockResolvedValueOnce({ enqueued: 2 });
+    const result = await handler([{ id: 'lavoro-di-prova', name: RETRY_QUEUE, data: null }]);
+    expect(billingEventsRetryJob).toHaveBeenCalledTimes(1);
+    const [args] = billingEventsRetryJob.mock.calls[0] as unknown as [{ boss: unknown }];
+    expect(args.boss).toBe(boss);
+    expect(result).toEqual({ enqueued: 2 });
   });
 });

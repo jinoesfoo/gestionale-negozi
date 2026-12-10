@@ -7,10 +7,11 @@ import { TEMPLATE_NAMES, renderEmail } from '@/server/email/templates';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06 e il promemoria della prova di MOD-T02', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02 e l’avviso di fatturazione di BIL-T05', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
+        'billing-alert',
         'email-suppressed',
         'factor-added',
         'factor-enroll-confirm',
@@ -396,6 +397,67 @@ describe('modelli delle email', () => {
     }
     expect(email.text).not.toMatch(/<[a-z/][^>]*>/i);
     expect(email.html).toMatch(/<[a-z][^>]*>/i);
+  });
+
+  // L'avviso di fatturazione ad ADMIN_ALERT_EMAIL (05 BIL-018 e §Lavoro `billing.sync`; nota «Codice» del piano di
+  // BIL-T05): un modello per tutti i tipi di avviso, con il tipo, gli id di eventi, cliente, abbonamento e contestazione
+  // (mai importi né dati personali) e, per una contestazione, il link alla contestazione nel Dashboard di Stripe.
+  const BILLING_ALERT_KINDS = [
+    'dispute_opened',
+    'dispute_unexpected_status',
+    'dispute_late_win',
+    'multiple_subscriptions',
+    'event_expired',
+    'customer_metadata_mismatch',
+    'closed_shop_canceled',
+    'closed_shop_cancel_failed',
+    'events_exhausted',
+  ] as const;
+
+  it('BIL-018: l’avviso di una contestazione aperta nomina la contestazione e il cliente e ha il link alla contestazione nel Dashboard di Stripe', () => {
+    const email = renderEmail('billing-alert', {
+      data: { kind: 'dispute_opened', customerId: 'cus_123', disputeId: 'dp_456', eventIds: ['evt_789'] },
+    });
+    expect(email.subject).toMatch(/contestazione/i);
+    expect(email.text).toContain('dp_456');
+    expect(email.text).toContain('cus_123');
+    expect(email.text).toContain('https://dashboard.stripe.com/disputes/dp_456');
+  });
+
+  // Correzione 5 della revisione di BIL-T05 (05 passo 6): dopo l'ultimo tentativo di annullare l'abbonamento di un
+  // negozio closed l'avviso chiede di annullarlo a mano, con il link all'abbonamento nel Dashboard di Stripe.
+  it('BIL-008: l’avviso dell’annullamento non riuscito nomina abbonamento e cliente, chiede l’annullamento a mano e ha il link all’abbonamento nel Dashboard di Stripe', () => {
+    const email = renderEmail('billing-alert', {
+      data: { kind: 'closed_shop_cancel_failed', customerId: 'cus_123', subscriptionId: 'sub_456' },
+    });
+    expect(email.text).toContain('sub_456');
+    expect(email.text).toContain('cus_123');
+    expect(email.text).toMatch(/a mano/i);
+    expect(email.text).toContain('https://dashboard.stripe.com/subscriptions/sub_456');
+  });
+
+  it('BIL-006: l’avviso degli eventi esauriti elenca gli id degli eventi', () => {
+    const email = renderEmail('billing-alert', {
+      data: { kind: 'events_exhausted', eventIds: ['evt_a', 'evt_b'] },
+    });
+    expect(email.text).toContain('evt_a');
+    expect(email.text).toContain('evt_b');
+  });
+
+  it('BIL-006 BIL-018: ogni tipo di avviso ha un oggetto suo, non scrive undefined, null né NaN anche senza i dati facoltativi, il testo semplice non ha marcatori HTML e nell’HTML gli id hanno i caratteri speciali sostituiti', () => {
+    const subjects = new Set<string>();
+    for (const kind of BILLING_ALERT_KINDS) {
+      const bare = renderEmail('billing-alert', { data: { kind } });
+      subjects.add(bare.subject);
+      for (const part of [bare.subject, bare.text, bare.html]) {
+        expect(part, kind).not.toMatch(/undefined|null|NaN/);
+      }
+      expect(bare.text, kind).not.toMatch(/<[a-z/][^>]*>/i);
+      const odd = renderEmail('billing-alert', { data: { kind, customerId: 'cus_<b>', eventIds: ['evt_<i>'] } });
+      expect(odd.html, kind).not.toContain('cus_<b>');
+      expect(odd.html, kind).toContain('cus_&lt;b&gt;');
+    }
+    expect(subjects.size).toBe(BILLING_ALERT_KINDS.length);
   });
 
   it('FON-011: un modello sconosciuto è un errore', () => {
