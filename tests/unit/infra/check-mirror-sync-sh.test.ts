@@ -16,8 +16,10 @@ import {
 // «Prova di ripristino mensile»; OPS-T01b, note del piano, «check-mirror-sync.sh»). Claude lo lancia con
 // `ssh test bash /srv/app/infra/scripts/check-mirror-sync.sh`. Senza argomenti (altrimenti 2). Legge da sé
 // backup-mirror.env (MIRROR_ENV_DIR, predefinita /srv/app/env) come backup-mirror.sh, vuole rclone 1.75.1 o successivo
-// ed esegue `rclone check mirrorsrc:<MIRROR_SRC_BUCKET> mirrordst:<MIRROR_DST_BUCKET> --one-way` con i due remoti delle
-// variabili RCLONE_CONFIG_*, buttando l'uscita. Sullo standard output stampa una sola riga: «riuscito» (uscita 0) o
+// ed esegue `rclone check mirrorsrc:<MIRROR_SRC_BUCKET> mirrordst:<MIRROR_DST_BUCKET> --one-way --min-age 26h` con i due
+// remoti delle variabili RCLONE_CONFIG_*, buttando l'uscita. `--min-age 26h` (ritorno al piano dell'11/12/2026): la
+// produzione archivia i WAL di continuo e lo specchio si allinea una volta per notte, quindi si confrontano solo i file
+// che l'ultima copia notturna deve già aver portato. Sullo standard output stampa una sola riga: «riuscito» (uscita 0) o
 // «fallito» (uscita 1, anche per un errore del file di ambiente o della versione). Sugli errori può nominare le
 // variabili del file di ambiente, mai un valore. Non prende il blocco di dc: legge soltanto.
 
@@ -28,6 +30,8 @@ const CHECK_ARGS = [
   `mirrorsrc:${MIRROR_ENV.MIRROR_SRC_BUCKET}`,
   `mirrordst:${MIRROR_ENV.MIRROR_DST_BUCKET}`,
   '--one-way',
+  '--min-age',
+  '26h',
 ];
 
 let box: MirrorSandbox;

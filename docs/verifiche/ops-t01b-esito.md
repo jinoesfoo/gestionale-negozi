@@ -8,12 +8,15 @@ Ritorno ai test dell'8/12/2026, dalla fase codice. Due motivi:
 
 La lista di controllo non cambia.
 
+Ritorno al piano dell'11/12/2026, dalla fase codice, dopo D8 (vedi D8 qui sotto e la specifica 08, note di OPS-T01b, «Ritorno al piano dell'11/12/2026»): il controllo dello specchio usa `--min-age 26h`. Cambiano `infra/scripts/check-mirror-sync.sh` e il suo test (fase test, A3), la riga D8 della lista di controllo e l'esito atteso di M11 in `docs/verifiche/ripristino-mensile.md`.
+
 ## A. Fase test
 
 | # | Esito |
 |---|---|
 | A1 | Come atteso (8/12/2026, fase test). Lint verde; typecheck rosso per `Cannot find module '@/server/ops/backup-runs'` (TS2307). `pnpm test`: 86 test falliti e 3839 passati su 3925, solo nei file nuovi, per il modulo che manca, i comandi ancora segnaposto (64) e gli script e le unità che non esistono. Gli script `check-mirror-*` sono arrivati con il ritorno ai test qui sopra: dopo, sul codice già scritto, 87 test su 87 dei quattro file degli script dello specchio. |
 | A2 | Come atteso (8/12/2026, fase test): 16 test falliti e 831 passati su 847, tutti in `ops-cli.test.ts`: «ops:record-backup: non ancora disponibile.» (64), `readRowCounts is not a function`, uscita vuota. |
+| A3 | Come atteso (11/12/2026, fase test dopo il ritorno al piano). Con il test cambiato e lo script vecchio, `tests/unit/infra/check-mirror-sync-sh.test.ts`: 2 test falliti e 13 passati su 15, perché la chiamata di `rclone check` non ha `--min-age 26h` (argomenti ricevuti `check mirrorsrc:… mirrordst:… --one-way`). Con lo script corretto: `tests/unit/infra/` 1650 test su 1650 (22 file); `pnpm test` 4204 su 4204 (109 file); lint e typecheck verdi; `bash -n` dello script e `check-ssh-options.sh` senza errori. |
 
 ## B. Fase codice, in locale
 
