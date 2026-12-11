@@ -2226,7 +2226,7 @@ Poi Claude avvia di nuovo la copia. Poi, nello stesso terminale, con il `Version
 ```bash
 use_key specchio-scrittura
 s3 nbg1 list-object-versions --bucket foondaco-specchio --prefix prova-specchio/
-s3 nbg1 get-object --bucket foondaco-specchio --key prova-specchio/oggetto-AAAAMMGG.txt --version-id <VersionId> "$WORK/prova-letta.txt" &&
+s3 nbg1 get-object --bucket foondaco-specchio --key prova-specchio/oggetto-AAAAMMGG.txt --version-id=<VersionId> "$WORK/prova-letta.txt" &&
   echo "prova: la versione letta contiene «$(head -c 300 "$WORK/prova-letta.txt" | LC_ALL=C tr -cd '[:print:]')»"
 s3 nbg1 get-bucket-lifecycle-configuration --bucket foondaco-specchio
 ```

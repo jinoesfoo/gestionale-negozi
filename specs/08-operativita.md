@@ -199,6 +199,7 @@ Nessun jolly sui sottodomini: ogni modulo HTML si invia all'host che l'ha servit
     - **`ops:record-backup`, forma normale** (quella di `backup.sh` e della prova mensile).
       - Argomenti: `--kind full|diff|mirror|mirror_check` (obbligatorio); uno solo fra `--ok` e `--failed`; poi, facoltativi, `--duration-s <n>`, `--size-bytes <n>` e `--message <testo>`.
       - I numeri sono fatti di sole cifre, interi fino a 2^53−1. Ogni opzione compare al più una volta. Niente `--opzione=valore` e niente argomenti in più.
+      - Nota della revisione (11/12/2026): una `--duration-s` di migliaia di anni passa la lettura degli argomenti, ma il database non sa sottrarla da `now()` («out of range»): la scrittura fallisce con codice 1 e nessuna riga, in tutte e due le forme. Nessuna durata vera ci arriva, quindi il limite resta 2^53−1.
       - Il messaggio si pulisce: i caratteri di controllo diventano spazi, gli spazi ai lati si tolgono e un messaggio vuoto vale come assente. Oltre 500 caratteri si tronca con «…», perché un messaggio lungo di `backup.sh` non deve far perdere la riga.
       - Scrive una riga con `kind`, `ok`, `size_bytes` e `message`, `finished_at = now()` e `started_at = now()` meno la durata (senza durata le due ore coincidono). Stampa `Registrato: <kind> riuscito|fallito.`
       - Codici d'uscita: 0 riga scritta; 2 uso sbagliato, prima di aprire connessioni, con il motivo e la riga d'uso su stderr; 1 errore (`runCli`).
