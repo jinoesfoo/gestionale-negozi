@@ -2856,9 +2856,10 @@ Atteso: nessuna riga prima di `fine del controllo`. Detta a Claude quello che co
 | `forma del segreto sbagliata` | il valore non è `whsec_` seguito da lettere e cifre (spazi, apici, un pezzo mancante, il segnaposto rimasto): rifai i comandi della riga, ricopiando il segreto dal gestore di password |
 | un numero diverso da `20` | il file ha perso o guadagnato righe: fermati e dillo a Claude |
 
-**Il riavvio di `app`.** `exit` ti ha riportato all'utente amministrativo. Da lì, un comando alla volta:
+**Il riavvio di `app`.** La sessione aperta con `ssh -t test-admin sudo -iu deploy` l'`exit` del controllo la chiude del tutto («Connection to … closed.»): sei di nuovo sul tuo computer. Rientra con il tuo utente amministrativo, `ssh -t test-admin` (in produzione `ssh -t prod-admin`), e da lì, un comando alla volta; `cd /` serve perché dalla tua cartella personale `dc` si ferma con «stat .: permission denied», dato che `deploy` non legge quella cartella (prove di BIL-T02, R4 e R11; correzione di BIL-T06):
 
 ```bash
+cd /
 sudo -u deploy /srv/app/dc up -d --force-recreate app
 sudo -u deploy /srv/app/dc ps app            # app «Up» da pochi secondi: il container è nuovo
 exit
@@ -3719,11 +3720,12 @@ Rotazioni di `SHOP_SECRETS_KEY` (data, server):
 
 ### ADM-T01
 
-Nomina e revoca degli amministratori della piattaforma, che entrano nel pannello `https://admin.<dominio>` solo con una passkey registrata dal link di nomina (07 §Area e accesso, ADM-001, ADM-011; nota (12) del piano di ADM-T01). I comandi li lancia l'utente, dal server con il suo utente amministrativo (`ssh prod-admin`, oppure `ssh test-admin` sul server di test), come `admin:reset-2fa` qui sotto: l'email e il link non passano dalla chat. Durante un rilascio o un backup `/srv/app/dc run` aspetta il blocco al più 10 minuti, poi esce con il codice 75 senza lanciare il comando, che si rilancia più tardi.
+Nomina e revoca degli amministratori della piattaforma, che entrano nel pannello `https://admin.<dominio>` solo con una passkey registrata dal link di nomina (07 §Area e accesso, ADM-001, ADM-011; nota (12) del piano di ADM-T01). I comandi li lancia l'utente, dal server con il suo utente amministrativo (`ssh prod-admin`, oppure `ssh test-admin` sul server di test), come `admin:reset-2fa` qui sotto: l'email e il link non passano dalla chat. Prima dei comandi `cd /`: dalla cartella personale dell'utente amministrativo `sudo -u deploy /srv/app/dc` si ferma con «stat .: permission denied», perché `deploy` non legge quella cartella (prove di BIL-T02, R4 e R11; correzione di BIL-T06). Durante un rilascio o un backup `/srv/app/dc run` aspetta il blocco al più 10 minuti, poi esce con il codice 75 senza lanciare il comando, che si rilancia più tardi.
 
 **Nomina (o nuovo link di registrazione):**
 
 ```bash
+cd /
 sudo -u deploy /srv/app/dc run --rm migrate node dist/cli.js admin:grant <email>
 ```
 
@@ -3744,6 +3746,7 @@ Poi:
 **Revoca:**
 
 ```bash
+cd /
 sudo -u deploy /srv/app/dc run --rm migrate node dist/cli.js admin:revoke <email>
 ```
 
@@ -3759,9 +3762,10 @@ Reimpostazione del secondo fattore di un utente con `admin:reset-2fa` (03 ACC-01
 
 **Quando vale.** Un utente ha perso il secondo fattore (il telefono con l'app di autenticazione, la chiave o il dispositivo della passkey, i codici di recupero) e chiede di rientrare. La reimpostazione si fa solo dopo una verifica d'identità, perché la richiesta in arrivo (email, messaggio o telefonata) può venire da chi tenta di prendersi l'account. Per un amministratore della piattaforma la procedura prosegue con `admin:grant` (passo 6).
 
-La procedura la esegue l'utente, dal server con il suo utente amministrativo (`ssh prod-admin`, oppure `ssh test-admin` sul server di test), come gli altri comandi del CLI (`AVVIO.md`): il numero di recupero, il motivo e il testo dell'email sono dati personali e non passano dalla chat. Ogni comando si lancia nella forma
+La procedura la esegue l'utente, dal server con il suo utente amministrativo (`ssh prod-admin`, oppure `ssh test-admin` sul server di test), come gli altri comandi del CLI (`AVVIO.md`): il numero di recupero, il motivo e il testo dell'email sono dati personali e non passano dalla chat. Prima dei comandi `cd /`, come per ADM-T01 qui sopra (dalla cartella personale `dc` si ferma con «stat .: permission denied»). Ogni comando si lancia nella forma
 
 ```bash
+cd /
 sudo -u deploy /srv/app/dc run --rm migrate node dist/cli.js admin:reset-2fa <email> --lookup
 ```
 
