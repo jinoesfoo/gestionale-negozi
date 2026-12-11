@@ -25,14 +25,16 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 // non si registrano davvero (il boss di questo file li salta), perché sul database condiviso prenderebbero i lavori
 // billing.sync accodati dai test del webhook (int-app, stripe-webhook.test.ts) e li eseguirebbero con la chiave Stripe
 // dei test, cambiando le righe di stripe_events che quei test controllano. La sincronizzazione la provano i test di
-// billing-sync*.test.ts e billing-events-retry.test.ts, con un client Stripe finto.
+// billing-sync*.test.ts e billing-events-retry.test.ts, con un client Stripe finto. Da BIL-T07 lo stesso per
+// billing.sweep, che sul database condiviso accoderebbe sincronizzazioni e annullerebbe abbonamenti dei negozi degli
+// altri test: lo provano billing-sweep.test.ts e billing-test-clock-stripe.test.ts, solo sui loro negozi.
 
 const DOMAIN = 'fon-t10-worker.example.com';
 const TEST_QUEUE = `test.fon-t10.${randomUUID()}`;
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_REMINDERS_QUEUE = 'modules.trialReminders';
 /** Le code dei lavori di Stripe, che questo file non registra davvero (vedi sopra). */
-const BILLING_QUEUES: ReadonlySet<string> = new Set(['billing.sync', 'billing.events.retry']);
+const BILLING_QUEUES: ReadonlySet<string> = new Set(['billing.sync', 'billing.events.retry', 'billing.sweep']);
 const address = (tag: string) => `${tag}-${randomUUID()}@${DOMAIN}`;
 
 let boss: PgBoss;

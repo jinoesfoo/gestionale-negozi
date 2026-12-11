@@ -4,8 +4,10 @@
 // dalla rilettura di Stripe; con { force: true } lo ricalcola anche senza eventi. Le chiamate a Stripe stanno tutte
 // prima della transazione dei passi 3–7 (withShop di sistema) o dopo il suo commit (avvisi, annullamento). Un errore
 // annulla la transazione e, in una transazione separata, incrementa i tentativi degli eventi letti, tranne quelli in
-// attesa (passo 8); il lavoro fallisce e billing.events.retry lo ripropone. Le email ai titolari (BIL-010, BIL-011, BIL-014) e il secondo avviso le
-// aggiunge BIL-T07, la fattura elettronica BIL-T11: qui si accodano solo gli avvisi ad ADMIN_ALERT_EMAIL. Nei log solo
+// attesa (passo 8); il lavoro fallisce e billing.events.retry lo ripropone. Da BIL-T07, dopo il commit, anche le email
+// ai titolari (BIL-010 entrando in payment_failed, BIL-011 entrando in suspended, BIL-014 tornando ad active da
+// payment_failed o suspended) e il secondo avviso, 2 giorni o meno prima della sospensione, riservato nella transizione
+// del passo 4 con failure_reminder_sent_at (passi 4 e 6); la fattura elettronica arriva con BIL-T11. Nei log solo
 // conteggi e codici, mai id dei clienti o valori (00 §4.2).
 import type Stripe from 'stripe';
 import { plans, purchasableModules, stripeProductId } from '@/config/plans';
@@ -30,6 +32,8 @@ import { enqueueEmail } from '@/server/email/enqueue';
 import type { BillingAlertData } from '@/server/email/templates/billing-alert';
 import { type BillingStripe, fromStripeTime, idOf, isResourceMissing } from './billing-stripe';
 import { type EventFacts, type PendingEvent, readEventFacts, WAITING_ERRORS } from './event-facts';
+import { failureReminderDue, suspensionDate } from './notice';
+import { type OwnerBillingEmail, sendOwnerBillingEmail } from './owner-emails';
 import { computeBillingState, type BillingTransition, type ShopBillingStatus } from './state';
 import { CANCEL_RETRY_SECONDS, enqueueBillingSync, MAX_CANCEL_ATTEMPTS } from './sync-queue';
 
@@ -238,8 +242,14 @@ async function readSubscription(
   };
 }
 
-/** Annulla l'abbonamento di un negozio closed; «già annullato» e resource_missing contano come riuscita. */
-async function cancelSubscription(stripe: BillingStripe, subscriptionId: string): Promise<void> {
+/**
+ * Annulla un abbonamento su Stripe (un negozio closed, e da BIL-T07 un sospeso oltre il limite in billing.sweep);
+ * «già annullato» e resource_missing contano come riuscita.
+ */
+export async function cancelSubscription(
+  stripe: Pick<BillingStripe, 'subscriptions'>,
+  subscriptionId: string,
+): Promise<void> {
   try {
     await stripe.subscriptions.cancel(subscriptionId);
   } catch (error) {
@@ -393,7 +403,10 @@ export async function runBillingSync(
   // Passi 3–7: una sola transazione, senza chiamate a Stripe.
   const now = (deps.now ?? (() => new Date()))();
   const alerts: BillingAlertData[] = [];
-  const after: { cancelId: string | null } = { cancelId: null };
+  const after: { cancelId: string | null; ownerEmail: OwnerBillingEmail | null } = {
+    cancelId: null,
+    ownerEmail: null,
+  };
   let state: ShopBillingStatus;
   const shop = shopId;
   try {
@@ -476,12 +489,36 @@ export async function runBillingSync(
       if (saved.status === 'closed' && snapshot !== null && !FINAL_STATUSES.has(snapshot.status)) {
         after.cancelId = snapshot.id;
       }
+      // Passi 4 e 6 (BIL-T07): le email ai titolari e il secondo avviso, riservato nella transizione.
+      const nextState: ShopBillingStatus = saved.status === 'closed' ? 'closed' : result.state;
+      const graceStartedAt =
+        result.transition.graceStartedAt === undefined ? saved.graceStartedAt : result.transition.graceStartedAt;
+      const suspendsAt = suspensionDate(graceStartedAt ?? now, graceDays);
+      let transition: BillingTransition = result.transition;
+      if (nextState === 'payment_failed' && saved.status !== 'payment_failed') {
+        after.ownerEmail = { template: 'payment-failed', suspendsAt };
+      } else if (
+        failureReminderDue({
+          status: nextState,
+          graceStartedAt,
+          graceDays,
+          reminderSentAt: saved.failureReminderSentAt,
+          now,
+        })
+      ) {
+        transition = { ...transition, failureReminderSentAt: now };
+        after.ownerEmail = { template: 'payment-failed-reminder', suspendsAt };
+      } else if (nextState === 'suspended' && saved.status !== 'suspended') {
+        after.ownerEmail = { template: 'shop-suspended' };
+      } else if (nextState === 'active' && (saved.status === 'payment_failed' || saved.status === 'suspended')) {
+        after.ownerEmail = { template: 'payment-restored' };
+      }
       await applyBillingState(
         tx,
         shop,
         subscriptionInput(snapshot, lastPaidAt, lastFailedAt),
         result.state,
-        transitionInput(result.transition),
+        transitionInput(transition),
       );
 
       // Passo 5: i moduli dalle voci.
@@ -510,8 +547,9 @@ export async function runBillingSync(
     throw error;
   }
 
-  // Dopo il commit: gli avvisi e l'annullamento dell'abbonamento di un negozio closed.
+  // Dopo il commit: gli avvisi, le email ai titolari e l'annullamento dell'abbonamento di un negozio closed.
   await sendAlerts(deps, alerts);
+  if (after.ownerEmail !== null) await sendOwnerBillingEmail(deps.boss, shop, after.ownerEmail);
   if (after.cancelId !== null) {
     try {
       await cancelSubscription(stripe, after.cancelId);

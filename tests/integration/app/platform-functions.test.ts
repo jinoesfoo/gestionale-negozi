@@ -109,6 +109,8 @@ const MUST_EXIST = [
   'stripe_events_exhausted()',
   'stripe_disputes_with_failure(text[])',
   'billing_state_for_update(uuid)',
+  // BIL-T07: i negozi del controllo orario billing.sweep (05 §Lavori periodici; 02, riga 144).
+  'shops_in_billing_sweep()',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -243,7 +245,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006 BIL-008 BIL-009 BIL-018: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02, di BIL-T02 e di BIL-T05 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record, billing_apply_state, billing_sync_modules, stripe_events_pending, stripe_events_mark, stripe_events_pending_customers, stripe_events_set_customer, stripe_events_exhausted, stripe_disputes_with_failure, billing_state_for_update)', async () => {
+  it('NEG-006 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006 BIL-008 BIL-009 BIL-018 BIL-011: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02, di BIL-T02, di BIL-T05 e di BIL-T07 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record, billing_apply_state, billing_sync_modules, stripe_events_pending, stripe_events_mark, stripe_events_pending_customers, stripe_events_set_customer, stripe_events_exhausted, stripe_disputes_with_failure, billing_state_for_update, shops_in_billing_sweep)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

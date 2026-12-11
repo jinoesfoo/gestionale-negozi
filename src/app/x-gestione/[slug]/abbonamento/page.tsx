@@ -10,7 +10,8 @@ import { plans, priceNote, purchasableModules } from '@/config/plans';
 import { MODULES } from '@/modules/registry';
 import { requireShopAccess } from '@/server/auth/access';
 import { can } from '@/server/auth/permissions';
-import { subscriptionPageState } from '@/server/billing/shop-pages';
+import { billingNoticeFor, subscriptionPageState } from '@/server/billing/shop-pages';
+import { BillingNoticeBanner } from '../billing-notice';
 import { BillingControls, type PriceOption } from './billing-controls';
 
 const STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -46,6 +47,7 @@ export default async function SubscriptionPage({
   const ctx = await requireShopAccess(slug, { action: 'billing.view' });
   const query = await searchParams;
   const state = await subscriptionPageState(ctx);
+  const notice = await billingNoticeFor(ctx);
   const canManage = can(ctx.role, 'billing.manage');
   const planOptions: PriceOption[] = plans.map((plan) => ({
     code: plan.code,
@@ -61,6 +63,7 @@ export default async function SubscriptionPage({
 
   return (
     <main>
+      <BillingNoticeBanner notice={notice} slug={ctx.shop.subdomain} canViewBilling={can(ctx.role, 'billing.view')} />
       <h1>Abbonamento</h1>
       {query.checkout === 'completato' ? (
         <p role="status">Pagamento inviato: l’abbonamento si attiva appena Stripe conferma il pagamento.</p>

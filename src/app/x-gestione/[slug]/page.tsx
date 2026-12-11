@@ -1,10 +1,13 @@
 // La pagina iniziale del gestionale di un negozio, /n/<slug> (03 §Selettore e ACC-003; 07 ADM-013; ACC-T05, nota
 // (7)(b) del piano): il nome del negozio, il ruolo di chi entra e i collegamenti alle pagine che il ruolo può vedere:
 // «Membri» con members.view, «Abbonamento» con billing.view e «Impostazioni» con settings.view (03 ACC-010; BIL-T06).
-// Il controllo d'accesso tocca anche l'ultima attività del negozio.
+// Il controllo d'accesso tocca anche l'ultima attività del negozio. Da BIL-T07, in cima, il banner di fatturazione (05
+// BIL-010, BIL-011).
 import Link from 'next/link';
 import { requireShopAccess } from '@/server/auth/access';
 import { can, ROLE_LABELS, type ShopAction } from '@/server/auth/permissions';
+import { billingNoticeFor } from '@/server/billing/shop-pages';
+import { BillingNoticeBanner } from './billing-notice';
 
 const LINKS: readonly { action: ShopAction; path: string; label: string }[] = [
   { action: 'members.view', path: '/membri', label: 'Membri' },
@@ -16,8 +19,10 @@ export default async function ShopHomePage({ params }: { params: Promise<{ slug:
   const { slug } = await params;
   const ctx = await requireShopAccess(slug);
   const links = LINKS.filter((link) => can(ctx.role, link.action));
+  const notice = await billingNoticeFor(ctx);
   return (
     <main>
+      <BillingNoticeBanner notice={notice} slug={ctx.shop.subdomain} canViewBilling={can(ctx.role, 'billing.view')} />
       <h1>{ctx.shop.name}</h1>
       <p>Il tuo ruolo: {ROLE_LABELS[ctx.role]}</p>
       {links.length > 0 ? (

@@ -7,7 +7,7 @@ import { TEMPLATE_NAMES, renderEmail } from '@/server/email/templates';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02 e l’avviso di fatturazione di BIL-T05', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05 e le quattro email ai titolari di BIL-T07', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
@@ -20,8 +20,12 @@ describe('modelli delle email', () => {
         'new-device-login',
         'password-reset',
         'password-reset-done',
+        'payment-failed',
+        'payment-failed-reminder',
+        'payment-restored',
         'prova',
         'recovery-phone-changed',
+        'shop-suspended',
         'trial-ending',
         'two-factor-failures',
       ].sort(),
@@ -458,6 +462,82 @@ describe('modelli delle email', () => {
       expect(odd.html, kind).toContain('cus_&lt;b&gt;');
     }
     expect(subjects.size).toBe(BILLING_ALERT_KINDS.length);
+  });
+
+  // BIL-T07 (05 BIL-010, BIL-011, BIL-014; note del piano): le quattro email ai titolari attivi, accodate da billing.sync
+  // dopo il commit, con il link alla pagina Abbonamento del negozio. I dati sono { shopName, billingUrl } e, per le due
+  // email della tolleranza, suspendsAt (ISO), la data in cui il negozio sarà sospeso. Nessun segreto.
+  const BILLING = {
+    shopName: 'Ferramenta Rossi',
+    billingUrl: 'https://app.esempio.it/n/ferramenta-rossi/abbonamento',
+    // 9:00 UTC del 18/12/2026 = 10:00 a Roma (ora solare).
+    suspendsAt: '2026-12-18T09:00:00.000Z',
+  };
+  const OWNER_EMAILS = [
+    ['payment-failed', { data: BILLING }],
+    ['payment-failed-reminder', { data: BILLING }],
+    ['shop-suspended', { data: { shopName: BILLING.shopName, billingUrl: BILLING.billingUrl } }],
+    ['payment-restored', { data: { shopName: BILLING.shopName, billingUrl: BILLING.billingUrl } }],
+  ] as const;
+
+  it('BIL-010: l’email del pagamento non riuscito nomina il negozio, dice data e ora di Roma della sospensione e ha il link alla pagina Abbonamento', () => {
+    const email = renderEmail('payment-failed', { data: BILLING });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    expect(email.subject).toMatch(/pagamento/i);
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain('il 18/12/2026 alle 10:00');
+      expect(value, part).toMatch(/sospes/);
+      expect(value, part).toContain(BILLING.billingUrl);
+      expect(value, part).toContain('Abbonamento');
+    }
+  });
+
+  it('BIL-010: il secondo avviso ha un oggetto diverso dal primo e dice di nuovo data e ora della sospensione, con il link', () => {
+    const first = renderEmail('payment-failed', { data: BILLING });
+    const reminder = renderEmail('payment-failed-reminder', { data: BILLING });
+    expect(reminder.subject).not.toBe(first.subject);
+    expect(reminder.subject).toContain('Ferramenta Rossi');
+    expect(reminder.text).toContain('il 18/12/2026 alle 10:00');
+    expect(reminder.text).toContain(BILLING.billingUrl);
+  });
+
+  it('BIL-011 MOD-006: l’email della sospensione nomina il negozio, dice che resta usabile solo la cassa e ha il link alla pagina Abbonamento', () => {
+    const email = renderEmail('shop-suspended', {
+      data: { shopName: BILLING.shopName, billingUrl: BILLING.billingUrl },
+    });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    expect(email.subject).toMatch(/sospeso/);
+    expect(email.text).toMatch(/cassa/i);
+    expect(email.text).toContain(BILLING.billingUrl);
+  });
+
+  it('BIL-014: l’email del pagamento tornato a posto nomina il negozio e dice che è di nuovo attivo, con il link', () => {
+    const email = renderEmail('payment-restored', {
+      data: { shopName: BILLING.shopName, billingUrl: BILLING.billingUrl },
+    });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    expect(email.text).toMatch(/di nuovo attivo/);
+    expect(email.text).toContain(BILLING.billingUrl);
+  });
+
+  it('BIL-010 BIL-011 BIL-014: le quattro email hanno oggetti diversi, non scrivono undefined, null né NaN, il testo semplice non ha marcatori HTML e nell’HTML il nome del negozio ha i caratteri speciali sostituiti', () => {
+    const subjects = new Set<string>();
+    for (const [name, input] of OWNER_EMAILS) {
+      const email = renderEmail(name, input as never);
+      subjects.add(email.subject);
+      for (const [part, value] of Object.entries(email)) {
+        expect(value, `${name} ${part}`).not.toMatch(/\b(undefined|null|NaN)\b/);
+      }
+      expect(email.text, name).not.toMatch(/<[a-z/][^>]*>/i);
+      const odd = renderEmail(name, { data: { ...input.data, shopName: 'Bottega <b>"Rossi"</b>' } } as never);
+      expect(odd.html, name).not.toContain('<b>');
+      expect(odd.html, name).toContain('Bottega &lt;b&gt;&quot;Rossi&quot;&lt;/b&gt;');
+    }
+    expect(subjects.size).toBe(OWNER_EMAILS.length);
   });
 
   it('FON-011: un modello sconosciuto è un errore', () => {

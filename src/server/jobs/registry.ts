@@ -9,11 +9,13 @@
 // che cambiano l'abbonamento) e `billing.events.retry`, ogni 5 minuti (05 §Lavori periodici); tutti e due accodano avvisi
 // e sincronizzazioni con send() della stessa istanza. billing.sync usa i predefiniti di work() (batchSize 1,
 // localConcurrency 1): con un solo processo worker due sincronizzazioni dello stesso cliente non girano mai insieme
-// (05, nota della riga 120; decisione 5 del piano di BIL-T05).
+// (05, nota della riga 120; decisione 5 del piano di BIL-T05). BIL-T07 registra per ultimo `billing.sweep`, ogni ora al
+// minuto 0, che accoda le sincronizzazioni forzate con send() della stessa istanza.
 import type { PgBoss } from 'pg-boss';
 import type { BillingSyncJobData } from '@/server/billing/sync-queue';
 import { EMAIL_SEND_QUEUE, type EmailJobData, type JobSender } from '@/server/email/enqueue';
 import { BILLING_EVENTS_RETRY_CRON, BILLING_EVENTS_RETRY_QUEUE, billingEventsRetryJob } from './billing-events-retry';
+import { BILLING_SWEEP_CRON, BILLING_SWEEP_QUEUE, billingSweepJob } from './billing-sweep';
 import { BILLING_SYNC_QUEUE, billingSyncJob } from './billing-sync';
 import {
   CLEANUP_LOGIN_FAILURES_CRON,
@@ -69,4 +71,12 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
     return billingEventsRetryJob({ boss });
   });
   await boss.schedule(BILLING_EVENTS_RETRY_QUEUE, BILLING_EVENTS_RETRY_CRON, null, { tz: JOBS_TIME_ZONE });
+  // Il controllo orario dei negozi in tolleranza o sospesi; l'esito (conteggi) resta in pgboss.job.
+  await boss.work(BILLING_SWEEP_QUEUE, async () => {
+    if (!canSend(boss)) throw new Error(`Lavoro ${BILLING_SWEEP_QUEUE}: l'istanza pg-boss non può accodare.`);
+    return billingSweepJob({ boss });
+  });
+  // Senza nuovi tentativi (correzione 3 della revisione di BIL-T07): un annullamento fallito fa terminare il lavoro con
+  // errore e lo ripete il giro dell'ora successiva, non le ripetizioni immediate predefinite di pg-boss.
+  await boss.schedule(BILLING_SWEEP_QUEUE, BILLING_SWEEP_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
 }
