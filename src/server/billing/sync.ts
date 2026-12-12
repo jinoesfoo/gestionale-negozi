@@ -7,8 +7,8 @@
 // attesa (passo 8); il lavoro fallisce e billing.events.retry lo ripropone. Da BIL-T07, dopo il commit, anche le email
 // ai titolari (BIL-010 entrando in payment_failed, BIL-011 entrando in suspended, BIL-014 tornando ad active da
 // payment_failed o suspended) e il secondo avviso, 2 giorni o meno prima della sospensione, riservato nella transizione
-// del passo 4 con failure_reminder_sent_at (passi 4 e 6); la fattura elettronica arriva con BIL-T11. Nei log solo
-// conteggi e codici, mai id dei clienti o valori (00 §4.2).
+// del passo 4 con failure_reminder_sent_at (passi 4 e 6), scelti dalla funzione pura ownerBillingEmailFor di notice.ts;
+// la fattura elettronica arriva con BIL-T11. Nei log solo conteggi e codici, mai id dei clienti o valori (00 §4.2).
 import type Stripe from 'stripe';
 import { plans, purchasableModules, stripeProductId } from '@/config/plans';
 import { errorMessage } from '@/lib/errors';
@@ -32,8 +32,8 @@ import { enqueueEmail } from '@/server/email/enqueue';
 import type { BillingAlertData } from '@/server/email/templates/billing-alert';
 import { type BillingStripe, fromStripeTime, idOf, isResourceMissing } from './billing-stripe';
 import { type EventFacts, type PendingEvent, readEventFacts, WAITING_ERRORS } from './event-facts';
-import { failureReminderDue, suspensionDate } from './notice';
-import { type OwnerBillingEmail, sendOwnerBillingEmail } from './owner-emails';
+import { type OwnerBillingEmail, ownerBillingEmailFor } from './notice';
+import { sendOwnerBillingEmail } from './owner-emails';
 import { computeBillingState, type BillingTransition, type ShopBillingStatus } from './state';
 import { CANCEL_RETRY_SECONDS, enqueueBillingSync, MAX_CANCEL_ATTEMPTS } from './sync-queue';
 
@@ -280,7 +280,8 @@ function subscriptionInput(
   };
 }
 
-function transitionInput(transition: BillingTransition): Record<string, string | null> {
+/** Gli effetti di transizione come colonne di billing_apply_state (date in ISO); li usa anche billing:reset-customer. */
+export function transitionInput(transition: BillingTransition): Record<string, string | null> {
   const out: Record<string, string | null> = {};
   if ('graceStartedAt' in transition) out.grace_started_at = iso(transition.graceStartedAt);
   if ('suspendedAt' in transition) out.suspended_at = iso(transition.suspendedAt);
@@ -489,30 +490,23 @@ export async function runBillingSync(
       if (saved.status === 'closed' && snapshot !== null && !FINAL_STATUSES.has(snapshot.status)) {
         after.cancelId = snapshot.id;
       }
-      // Passi 4 e 6 (BIL-T07): le email ai titolari e il secondo avviso, riservato nella transizione.
-      const nextState: ShopBillingStatus = saved.status === 'closed' ? 'closed' : result.state;
-      const graceStartedAt =
-        result.transition.graceStartedAt === undefined ? saved.graceStartedAt : result.transition.graceStartedAt;
-      const suspendsAt = suspensionDate(graceStartedAt ?? now, graceDays);
-      let transition: BillingTransition = result.transition;
-      if (nextState === 'payment_failed' && saved.status !== 'payment_failed') {
-        after.ownerEmail = { template: 'payment-failed', suspendsAt };
-      } else if (
-        failureReminderDue({
-          status: nextState,
-          graceStartedAt,
-          graceDays,
-          reminderSentAt: saved.failureReminderSentAt,
-          now,
-        })
-      ) {
-        transition = { ...transition, failureReminderSentAt: now };
-        after.ownerEmail = { template: 'payment-failed-reminder', suspendsAt };
-      } else if (nextState === 'suspended' && saved.status !== 'suspended') {
-        after.ownerEmail = { template: 'shop-suspended' };
-      } else if (nextState === 'active' && (saved.status === 'payment_failed' || saved.status === 'suspended')) {
-        after.ownerEmail = { template: 'payment-restored' };
-      }
+      // Lo stato finale: un negozio closed non cambia stato (passi 4 e 6).
+      const finalState: ShopBillingStatus = saved.status === 'closed' ? 'closed' : result.state;
+      // Passi 4 e 6 (BIL-T07): l'email ai titolari e il secondo avviso, prenotato nella transizione; la scelta è la
+      // funzione pura ownerBillingEmailFor (correzione 2 della quinta revisione).
+      const choice = ownerBillingEmailFor({
+        from: saved.status,
+        to: finalState,
+        graceStartedAt:
+          result.transition.graceStartedAt === undefined ? saved.graceStartedAt : result.transition.graceStartedAt,
+        graceDays,
+        reminderSentAt: saved.failureReminderSentAt,
+        now,
+      });
+      after.ownerEmail = choice.email;
+      const transition: BillingTransition = choice.reserveReminder
+        ? { ...result.transition, failureReminderSentAt: now }
+        : result.transition;
       await applyBillingState(
         tx,
         shop,
@@ -524,8 +518,7 @@ export async function runBillingSync(
       // Passo 5: i moduli dalle voci.
       await syncShopModules(tx, shop, snapshot?.moduleItems ?? []);
 
-      // Passo 6: la riga di registro del cambio di stato (un negozio closed non cambia stato).
-      const finalState: ShopBillingStatus = saved.status === 'closed' ? 'closed' : result.state;
+      // Passo 6: la riga di registro del cambio di stato.
       if (finalState !== saved.status) {
         await audit(tx, {
           actorType: 'system',

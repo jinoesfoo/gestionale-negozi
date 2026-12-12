@@ -21,7 +21,10 @@ import { addShopMember, addShopOwner, createTestShop, deleteTestShops, type Test
 // Il contratto: il banner è un <section aria-label="Avviso sul pagamento">, in cima alla pagina, per tutti i ruoli;
 // - in payment_failed dice che il pagamento non è riuscito, la data di sospensione (grace_started_at + graceDays, gg/mm/aaaa
 //   nel fuso di Roma) e i giorni rimasti («tra N giorni», «tra 1 giorno», «oggi»);
-// - in suspended dice che il negozio è sospeso e che resta usabile solo la cassa (MOD-006);
+// - in suspended dice che il negozio è sospeso e quali moduli restano usabili, dai nomi di
+//   platform.suspendedWritableModules (MOD-006; correzione 2 della seconda revisione), con la frase intera di
+//   modulesWhileSuspended: «resta usabile solo il modulo Cassa, gli altri moduli sono in sola lettura» (correzione 7 della
+//   terza revisione: le pagine del negozio restano scrivibili, quindi non «il resto»);
 // - a chi ha billing.view (il titolare) porta alla pagina Abbonamento (collegamento /n/<slug>/abbonamento dentro il
 //   banner); agli altri ruoli dice di rivolgersi al titolare, senza collegamento;
 // - negli altri stati non c'è.
@@ -81,7 +84,11 @@ interface Shop {
   cookies: Record<Role, string>;
 }
 
-/** Un negozio nello stato dato (tolleranza partita `graceDaysAgo` giorni fa), con un titolare, un responsabile e un contabile. */
+/**
+ * Un negozio nello stato dato, con un titolare, un responsabile e un contabile. La tolleranza parte `graceDaysAgo` giorni
+ * prima del mezzogiorno di Roma di oggi: la sospensione cade a metà giornata, così i giorni di calendario del banner
+ * (correzione 1 della terza revisione) non dipendono dall'ora in cui gira il test né dai cambi dell'ora.
+ */
 async function shopIn(
   label: string,
   status: 'trial' | 'active' | 'payment_failed' | 'suspended',
@@ -93,7 +100,8 @@ async function shopIn(
     `UPDATE public.shops
         SET status = $2, status_changed_at = now(),
             grace_started_at = CASE WHEN $2 IN ('payment_failed', 'suspended')
-                                    THEN now() - make_interval(days => $3::int) END,
+                                    THEN ((date_trunc('day', now() AT TIME ZONE 'Europe/Rome') + interval '12 hours')
+                                          AT TIME ZONE 'Europe/Rome') - make_interval(days => $3::int) END,
             suspended_at = CASE WHEN $2 = 'suspended' THEN now() END
       WHERE id = $1::uuid`,
     [shop.id, status, graceDaysAgo],
@@ -185,13 +193,14 @@ describe('banner di fatturazione nelle pagine del gestionale (BIL-010, BIL-011)'
     expect(banner(await html(PAGES.iniziale!, s.shop, s.cookies.owner))).toContain('oggi');
   });
 
-  it('BIL-011 MOD-006: in suspended il banner dice che il negozio è sospeso e che resta usabile solo la cassa, per ogni ruolo', async () => {
+  it('BIL-011 MOD-006: in suspended il banner dice che il negozio è sospeso, che resta usabile solo il modulo Cassa e che gli altri moduli sono in sola lettura, per ogni ruolo', async () => {
     const s = await shopIn('bn-sosp', 'suspended', 9);
     for (const role of ['owner', 'manager', 'accountant'] as const) {
       const text = banner(await html(PAGES.iniziale!, s.shop, s.cookies[role]));
       expect(text, role).not.toBeNull();
       expect(text!, role).toContain('sospeso');
-      expect(text!, role).toContain('cassa');
+      expect(text!, role).toContain('resta usabile solo il modulo Cassa, gli altri moduli sono in sola lettura');
+      expect(text!, role).not.toContain('il resto');
     }
     expect(banner(await html(PAGES.modulo!, s.shop, s.cookies.owner))).toContain(
       `href="/n/${s.shop.subdomain}/abbonamento"`,

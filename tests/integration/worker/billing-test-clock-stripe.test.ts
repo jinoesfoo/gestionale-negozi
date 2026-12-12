@@ -25,9 +25,11 @@ import { describeStripe } from '../../fixtures/stripe';
 // grace_started_at retrodatato oltre i 7 giorni la sincronizzazione lo sospende, con l'email (BIL-011); pagata la
 // fattura aperta con la carta buona l'abbonamento torna active, e la sincronizzazione riporta il negozio ad active,
 // azzera la tolleranza e manda l'email (BIL-014).
-// (B) Un negozio sospeso da più di 60 giorni (suspended_at retrodatato) con un abbonamento vero: billing.sweep, solo
-// sulla riga di questo negozio (il database dei test è condiviso), annulla l'abbonamento su Stripe e accoda la
-// sincronizzazione forzata, che chiude il negozio (BIL-012).
+// (B) Un negozio sospeso da più di 60 giorni (suspended_at retrodatato) con un abbonamento vero rimasto past_due: il
+// rinnovo fallisce con il test clock, come in (A). billing.sweep, solo sulla riga di questo negozio (il database dei
+// test è condiviso), rilegge l'abbonamento, ancora di mancato pagamento, lo annulla su Stripe e accoda la
+// sincronizzazione forzata, che chiude il negozio (BIL-012). Un abbonamento active non si annullerebbe (correzione 4
+// della terza revisione di BIL-T07): lo provano i test con lo Stripe finto.
 // Alla fine si cancellano gli orologi (con i loro clienti e abbonamenti), gli altri clienti, i negozi e gli utenti.
 
 const owner = () => rolePool('owner');
@@ -192,11 +194,11 @@ describeStripe(
     );
 
     it(
-      'BIL-012: un negozio sospeso da più di 60 giorni ha l’abbonamento annullato su Stripe da billing.sweep e la sincronizzazione forzata lo chiude',
+      'BIL-012: un negozio sospeso da più di 60 giorni con l’abbonamento ancora past_due ha l’abbonamento annullato su Stripe da billing.sweep, dopo la rilettura, e la sincronizzazione forzata lo chiude',
       { timeout: 300_000 },
       async () => {
         const price = await currentPrice();
-        const s = await shopWithCustomer('tc-chiude', { clock: false });
+        const s = await shopWithCustomer('tc-chiude', { clock: true });
         const good = await stripe().paymentMethods.attach('pm_card_visa', { customer: s.customer.id });
         const sub = await stripe().subscriptions.create({
           customer: s.customer.id,
@@ -204,6 +206,14 @@ describeStripe(
           items: [{ price: price.id }],
         });
         await s.sync();
+        // Correzione 4 della terza revisione: billing.sweep annulla solo un abbonamento ancora di mancato pagamento,
+        // quindi prima il rinnovo fallisce, come nel caso (A).
+        const bad = await stripe().paymentMethods.attach('pm_card_chargeCustomerFail', { customer: s.customer.id });
+        await stripe().subscriptions.update(sub.id, { default_payment_method: bad.id });
+        const periodEnd = sub.items.data[0]!.current_period_end;
+        await stripe().testHelpers.testClocks.advance(s.clock!.id, { frozen_time: periodEnd + 2 * 3600 });
+        await waitForClock(s.clock!.id);
+        expect((await stripe().subscriptions.retrieve(sub.id)).status).toBe('past_due');
         await owner().query(
           `UPDATE public.shops
             SET status = 'suspended', status_changed_at = now(),

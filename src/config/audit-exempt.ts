@@ -284,10 +284,11 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
   },
   {
     write:
-      'subscriptions, cliente, abbonamento e sessione aperta azzerati dal comando billing:reset-customer ' +
-      '(src/cli/commands/billing-reset-customer.ts)',
+      'subscriptions (cliente, abbonamento, sessione aperta, campi dell’abbonamento e date di pagamento azzerati), ' +
+      'shops (stato senza abbonamento con billing_apply_state) e shop_modules (righe plan e purchase chiuse con ' +
+      'billing_sync_modules) dal comando billing:reset-customer (src/cli/commands/billing-reset-customer.ts)',
     reason:
-      'Registrato nella stessa transazione con la riga di piattaforma billing_customer_reset (cliente e abbonamento ' +
-      'di prima).',
+      'Registrato nella stessa transazione con la riga di piattaforma billing_customer_reset (cliente, abbonamento e ' +
+      'stato del negozio di prima, stato di dopo; correzione 3 della terza revisione di BIL-T07).',
   },
 ];

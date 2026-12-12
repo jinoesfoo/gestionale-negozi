@@ -2,11 +2,13 @@
 // lo mostrano in cima le pagine del negozio (iniziale, Membri, Abbonamento, Impostazioni e le pagine dei moduli), che
 // hanno già fatto il controllo d'accesso e leggono il contenuto con billingNoticeFor; non sta nel layout, che in fase 0
 // non controlla l'accesso (MOD-T03). Componente sincrono: le pagine si disegnano senza componenti asincroni annidati.
-// In payment_failed dice la data di sospensione e i giorni rimasti, in suspended che resta usabile solo la cassa. A chi
+// In payment_failed dice la data di sospensione e i giorni rimasti, in suspended quali moduli restano usabili
+// (platform.suspendedWritableModules, con i nomi del registro dei moduli: modulesWhileSuspended, correzione 7 della
+// terza revisione di BIL-T07: «gli altri moduli», perché le pagine del negozio restano scrivibili). A chi
 // vede l'abbonamento (billing.view, il titolare) porta alla pagina Abbonamento; agli altri ruoli dice di rivolgersi al
 // titolare.
 import Link from 'next/link';
-import type { BillingNotice } from '@/server/billing/notice';
+import { type BillingNotice, modulesWhileSuspended } from '@/server/billing/notice';
 
 const DATE = new Intl.DateTimeFormat('it-IT', {
   timeZone: 'Europe/Rome',
@@ -35,7 +37,7 @@ export function BillingNoticeBanner({
     notice.kind === 'payment_failed'
       ? `Il pagamento dell’abbonamento non è riuscito: il negozio sarà sospeso il ${DATE.format(notice.suspendsAt)} ` +
         `(${daysText(notice.daysLeft)}).`
-      : 'Il negozio è sospeso per un pagamento non riuscito: resta usabile solo la cassa, il resto è in sola lettura.';
+      : `Il negozio è sospeso per un pagamento non riuscito: ${modulesWhileSuspended('present')}.`;
   return (
     <section aria-label="Avviso sul pagamento">
       <p>{message}</p>

@@ -5,9 +5,13 @@
 // STRIPE_TEST_CLOCK_SETUP=true e una STRIPE_SECRET_KEY sk_test_ senza CAMBIA (i test clock esistono solo nelle sandbox), e
 // accetta solo un negozio is_test senza cliente Stripe, così non lega un cliente di prova a un negozio reale.
 // Codici d'uscita: 0 riuscito; 2 uso sbagliato, interruttore spento o chiave non valida (nessuna chiamata a Stripe); 3
-// negozio inesistente, non is_test o con un cliente (nessuna chiamata a Stripe); 1 errore (di Stripe o del database:
-// se il salvataggio non riesce, il test clock appena creato si cancella, con il suo cliente). Non stampa mai la chiave
-// né il testo libero degli errori di Stripe.
+// negozio inesistente, non is_test o con un cliente (nessuna chiamata a Stripe); 1 errore di Stripe o del database. Se
+// dopo la creazione del test clock un passo fallisce (Stripe rifiuta il cliente, oppure il salvataggio nel database non
+// riesce), il comando cancella il clock, con il suo cliente, e dice se ci è riuscito: «il test clock <id> è stato
+// cancellato» oppure «non sono riuscito a cancellare il test clock <id>: cancellalo a mano dal Dashboard della
+// sandbox» (correzione 1 della quinta revisione). Un errore della cancellazione non copre quello che l'ha causata: sul
+// salvataggio fallito l'errore del database lo stampa poi runCli, senza valori. Non stampa mai la chiave né il testo
+// libero degli errori di Stripe.
 import type Stripe from 'stripe';
 import { createStripeClient } from '@/server/billing/stripe-client';
 import { attachTestClockCustomer, billingShopTarget } from '@/server/db/billing-cli';
@@ -45,6 +49,26 @@ function describe(error: unknown): string {
   };
   const parts = [type, code].filter((part) => typeof part === 'string' && /^[A-Za-z0-9_]+$/.test(part));
   return parts.length === 0 ? 'errore' : parts.join(', ');
+}
+
+/**
+ * Cancella il test clock appena creato (con i clienti che ha), perché non resti su Stripe quando un passo successivo
+ * fallisce; restituisce se la cancellazione è riuscita. L'errore di Stripe non si stampa (è testo libero).
+ */
+async function dropClock(stripe: TestClockStripe, clockId: string): Promise<boolean> {
+  try {
+    await stripe.testHelpers.testClocks.del(clockId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** La fine del messaggio d'errore: l'esito della cancellazione del test clock. */
+function clockOutcome(clockId: string, dropped: boolean): string {
+  return dropped
+    ? `il test clock ${clockId} è stato cancellato`
+    : `non sono riuscito a cancellare il test clock ${clockId}: cancellalo a mano dal Dashboard della sandbox`;
 }
 
 async function run(
@@ -90,10 +114,6 @@ async function run(
     }
 
     const stripe = stripeFor(key);
-    // Cancella il test clock appena creato (con i clienti che ha) quando un passo successivo fallisce, perché non
-    // resti su Stripe; un errore della cancellazione non copre quello che l'ha causata.
-    const dropClock = (clockId: string) =>
-      Promise.resolve(stripe.testHelpers.testClocks.del(clockId)).catch(() => undefined);
     let clockId: string;
     try {
       clockId = (
@@ -111,16 +131,16 @@ async function run(
       customerId = (await stripe.customers.create({ test_clock: clockId, metadata: { shop_id: shopId } })).id;
     } catch (error) {
       // Correzione 2 della revisione di BIL-T07: niente test clock orfani su Stripe.
-      await dropClock(clockId);
-      io.err(
-        `${name}: Stripe ha rifiutato la richiesta (${describe(error)}); il test clock ${clockId} è stato cancellato.`,
-      );
+      const dropped = await dropClock(stripe, clockId);
+      io.err(`${name}: Stripe ha rifiutato la richiesta (${describe(error)}); ${clockOutcome(clockId, dropped)}.`);
       return 1;
     }
     try {
       await attachTestClockCustomer(owner, shopId, customerId, clockId);
     } catch (error) {
-      await dropClock(clockId);
+      // Correzione 1 della quinta revisione: l'esito del clock qui, l'errore del database (un DbError) da runCli.
+      const dropped = await dropClock(stripe, clockId);
+      io.err(`${name}: il salvataggio del cliente nel database è fallito; ${clockOutcome(clockId, dropped)}.`);
       throw error;
     }
     io.out(`Test clock: ${clockId}`);

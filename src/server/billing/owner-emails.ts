@@ -7,11 +7,7 @@ import { withoutAddress } from '@/lib/errors';
 import { loginHosts } from '@/server/auth/host-endpoints';
 import { shopOwnerContacts } from '@/server/db/shop-owners';
 import { enqueueEmail, type JobSender } from '@/server/email/enqueue';
-
-/** L'email da mandare ai titolari dopo una sincronizzazione. */
-export type OwnerBillingEmail =
-  | { template: 'payment-failed' | 'payment-failed-reminder'; suspendsAt: Date }
-  | { template: 'shop-suspended' | 'payment-restored' };
+import type { OwnerBillingEmail } from './notice';
 
 /** Accoda l'email a ogni titolare attivo del negozio; restituisce quante email sono state accodate. */
 export async function sendOwnerBillingEmail(

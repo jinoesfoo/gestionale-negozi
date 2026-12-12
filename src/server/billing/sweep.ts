@@ -4,23 +4,33 @@
 // (quindi mai in parallelo con un'altra dello stesso cliente), che ricalcola lo stato con l'ora attuale: la fine della
 // tolleranza sospende il negozio (BIL-011), e la sincronizzazione legge e scrive lo stato con billing_state_for_update e
 // billing_apply_state. Per un negozio sospeso da più di suspendedDaysBeforeClose giorni (platform_config) con un
-// abbonamento, prima annulla l'abbonamento su Stripe («già annullato» e resource_missing contano come riuscita): la
-// sincronizzazione che segue lo trova annullato e chiude il negozio (BIL-012). Un negozio senza cliente Stripe non ha
-// nulla da sincronizzare: si conta, e basta. Un annullamento non riuscito non ferma gli altri negozi: quel negozio non
-// si accoda (riprova il giro successivo), e alla fine il lavoro termina con errore, con nel log solo tipo e codice
-// dell'errore di Stripe (00 §4.2).
+// abbonamento, prima rilegge l'abbonamento da Stripe e lo annulla solo se è ancora di mancato pagamento (past_due,
+// unpaid, paused): la sincronizzazione che segue lo trova annullato e chiude il negozio (BIL-012). Una rilettura con
+// resource_missing o uno stato già finale (canceled, incomplete_expired) non hanno niente da annullare e contano come
+// annullamento riuscito, come «già annullato» e resource_missing nell'annullamento (cancelSubscription); negli altri
+// stati (active, trialing, incomplete: un pagamento arrivato e non ancora sincronizzato) non lo annulla e lo scrive nel
+// log, senza id, e la sincronizzazione riporta il negozio allo stato giusto (correzione 4 della terza revisione di
+// BIL-T07: senza la rilettura il giro annullava un abbonamento appena pagato). Un negozio senza cliente Stripe non ha
+// nulla da sincronizzare: si conta, e il lavoro scrive nel log quanti sono, senza id (correzione 5). Una rilettura o un
+// annullamento non riusciti non fermano gli altri negozi: quel negozio non si accoda (riprova il giro successivo), e
+// alla fine il lavoro termina con errore, con nel log solo tipo e codice dell'errore di Stripe (00 §4.2).
 import {
   type BillingSweepRow,
   shopsInBillingSweep,
   suspendedDaysBeforeClose as readSuspendedDaysBeforeClose,
 } from '@/server/db/billing-sweep';
-import type { BillingStripe } from './billing-stripe';
+import { type BillingStripe, isResourceMissing } from './billing-stripe';
 import { cancelSubscription } from './sync';
 import { type BillingSyncSender, enqueueBillingSync } from './sync-queue';
 
 export type { BillingSweepRow };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Gli stati di un abbonamento ancora di mancato pagamento: solo questi si annullano. */
+const UNPAID_STATUSES: ReadonlySet<string> = new Set(['past_due', 'unpaid', 'paused']);
+/** Gli stati finali di un abbonamento: niente da annullare. */
+const FINAL_STATUSES: ReadonlySet<string> = new Set(['canceled', 'incomplete_expired']);
 
 export interface BillingSweepDeps {
   stripe: Pick<BillingStripe, 'subscriptions'>;
@@ -51,6 +61,28 @@ function describe(error: unknown): string {
   return parts.length === 0 ? 'errore' : parts.join(', ');
 }
 
+/**
+ * Rilegge l'abbonamento e lo annulla solo se è ancora di mancato pagamento. Restituisce null se è annullato adesso, se
+ * era già finale o se non c'è più (resource_missing); altrimenti lo stato in cui l'ha trovato, che non si annulla. Un
+ * altro errore di Stripe si propaga.
+ */
+async function cancelIfStillUnpaid(
+  stripe: Pick<BillingStripe, 'subscriptions'>,
+  subscriptionId: string,
+): Promise<string | null> {
+  let status: string;
+  try {
+    status = (await stripe.subscriptions.retrieve(subscriptionId)).status;
+  } catch (error) {
+    if (isResourceMissing(error)) return null;
+    throw error;
+  }
+  if (FINAL_STATUSES.has(status)) return null;
+  if (!UNPAID_STATUSES.has(status)) return status;
+  await cancelSubscription(stripe, subscriptionId);
+  return null;
+}
+
 export async function runBillingSweep(deps: BillingSweepDeps): Promise<BillingSweepResult> {
   const now = (deps.now ?? (() => new Date()))();
   const rows = await (deps.rows ?? shopsInBillingSweep)();
@@ -66,8 +98,15 @@ export async function runBillingSweep(deps: BillingSweepDeps): Promise<BillingSw
     }
     if (row.suspendedAt !== null && row.suspendedAt.getTime() < limit && row.stripeSubscriptionId !== null) {
       try {
-        await cancelSubscription(deps.stripe, row.stripeSubscriptionId);
-        result.canceled += 1;
+        const kept = await cancelIfStillUnpaid(deps.stripe, row.stripeSubscriptionId);
+        if (kept === null) result.canceled += 1;
+        else {
+          const status = /^[a-z_]+$/.test(kept) ? kept : 'sconosciuto';
+          console.warn(
+            `billing.sweep: un negozio sospeso oltre il limite ha l'abbonamento di nuovo in stato ${status} su ` +
+              'Stripe: non annullato, la sincronizzazione aggiorna lo stato.',
+          );
+        }
       } catch (error) {
         failures += 1;
         console.error(`billing.sweep: annullamento non riuscito di un negozio sospeso (${describe(error)}).`);
@@ -78,8 +117,14 @@ export async function runBillingSweep(deps: BillingSweepDeps): Promise<BillingSw
     result.enqueued += 1;
   }
 
+  if (result.skipped > 0) {
+    const shopsText =
+      result.skipped === 1 ? '1 negozio in tolleranza o sospeso' : `${result.skipped} negozi in tolleranza o sospesi`;
+    console.warn(`billing.sweep: ${shopsText} senza cliente Stripe: nessuna sincronizzazione.`);
+  }
   if (failures > 0) {
-    throw new Error(`billing.sweep: ${failures} annullamenti non riusciti; il giro successivo riprova.`);
+    const failuresText = failures === 1 ? '1 annullamento non riuscito' : `${failures} annullamenti non riusciti`;
+    throw new Error(`billing.sweep: ${failuresText}; il giro successivo riprova.`);
   }
   return result;
 }

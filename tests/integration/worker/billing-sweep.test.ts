@@ -203,4 +203,31 @@ describe('billing.sweep sui negozi veri (BIL-011, BIL-012)', () => {
     expect(stripe.callsTo(`subscriptions.cancel:${failed.subscriptionId}`)).toEqual([]);
     expect(stripe.callsTo(`subscriptions.cancel:${back.subscriptionId}`)).toEqual([]);
   });
+
+  it('BIL-012: un negozio sospeso da più di 60 giorni con l’abbonamento tornato active su Stripe (pagamento non ancora sincronizzato) non viene annullato e riceve la sincronizzazione (correzione 4 della terza revisione)', async () => {
+    const paid = await shopIn('suspended', { suspendedDaysAgo: 61 });
+    const stripe = new FakeStripe();
+    stripe.addSubscription({
+      id: paid.subscriptionId!,
+      customer: paid.customerId!,
+      status: 'active',
+      created: new Date(Date.now() - 120 * DAY),
+      items: [{ id: `si_${paid.subscriptionId}`, product: 'prod_bottega' }],
+    });
+    const sent: { name: string; data: Record<string, unknown> }[] = [];
+    const boss = {
+      send: async (name: string, data: object) => {
+        sent.push({ name, data: data as Record<string, unknown> });
+        return 'job';
+      },
+    };
+
+    await runBillingSweep({ stripe, boss });
+
+    expect(stripe.callsTo(`subscriptions.retrieve:${paid.subscriptionId}`)).toHaveLength(1);
+    expect(stripe.callsTo(`subscriptions.cancel:${paid.subscriptionId}`)).toEqual([]);
+    expect(sent.filter((job) => job.name === 'billing.sync' && job.data.customerId === paid.customerId)).toEqual([
+      { name: 'billing.sync', data: { customerId: paid.customerId, force: true } },
+    ]);
+  });
 });

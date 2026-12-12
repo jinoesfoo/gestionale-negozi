@@ -19,8 +19,10 @@ import { FakeStripe } from '../../fixtures/stripe-fake';
 // - payment-failed entrando in payment_failed, una volta sola;
 // - payment-failed-reminder quando il negozio resta in payment_failed, failure_reminder_sent_at è nullo e mancano 2
 //   giorni o meno alla sospensione; la sincronizzazione imposta failure_reminder_sent_at, e l'avviso non si ripete;
-// - shop-suspended entrando in suspended;
-// - payment-restored tornando ad active da payment_failed o da suspended.
+// - shop-suspended entrando in suspended, sia alla fine della tolleranza sia con l'abbonamento unpaid, una volta sola:
+//   le sincronizzazioni forzate che billing.sweep accoda ogni ora per i negozi sospesi non la ripetono;
+// - payment-restored tornando ad active da payment_failed o da suspended; mai arrivando ad active da trial (il primo
+//   pagamento) o da payment_processing (un addebito SEPA confermato): correzione 1 della quarta revisione.
 // Un'email che non si accoda non annulla la sincronizzazione: lo stato resta salvato. Negozi, utenti e clienti portano un
 // suffisso casuale di questo file e si cancellano alla fine.
 
@@ -86,10 +88,10 @@ interface Setup {
  * con le date di pagamento date; lo stato e la tolleranza dati; su Stripe un abbonamento con lo stato dato.
  */
 async function setup(options: {
-  shopStatus: 'active' | 'payment_failed' | 'suspended';
+  shopStatus: 'trial' | 'active' | 'payment_processing' | 'payment_failed' | 'suspended';
   graceStartedAt?: Date | null;
   reminderSentAt?: Date | null;
-  subscriptionStatus: 'active' | 'past_due';
+  subscriptionStatus: 'active' | 'past_due' | 'unpaid';
   lastPaidAt?: Date | null;
   lastFailedAt?: Date | null;
   failEmails?: boolean;
@@ -235,7 +237,7 @@ describe('email ai titolari da billing.sync (BIL-010, BIL-011, BIL-014)', () => 
     expect(ownerEmails(s.boss)).toEqual([]);
   });
 
-  it('BIL-011: alla fine della tolleranza il negozio passa a suspended e ogni titolare attivo riceve l’email della sospensione', async () => {
+  it('BIL-011: alla fine della tolleranza il negozio passa a suspended e ogni titolare attivo riceve l’email della sospensione, una volta sola', async () => {
     const graceStartedAt = new Date(Date.now() - 7 * DAY - HOUR);
     const s = await setup({
       shopStatus: 'payment_failed',
@@ -249,6 +251,32 @@ describe('email ai titolari da billing.sync (BIL-010, BIL-011, BIL-014)', () => 
     expect(sortedByTo(ownerEmails(s.boss))).toEqual(
       expected(s, 'shop-suspended', { shopName: s.shop.name, billingUrl: billingUrlOf(s.shop) }),
     );
+
+    // Correzione 9 della terza revisione: la sincronizzazione forzata del giro orario successivo lascia il negozio
+    // suspended e non manda di nuovo l'email.
+    s.boss.sent.length = 0;
+    await s.sync();
+    expect((await shopRow(s.shop.id)).status).toBe('suspended');
+    expect(ownerEmails(s.boss)).toEqual([]);
+  });
+
+  it('BIL-011: con l’abbonamento unpaid un negozio active passa a suspended e ogni titolare attivo riceve l’email della sospensione, una volta sola (correzione 1 della seconda revisione, 9 della terza)', async () => {
+    const s = await setup({
+      shopStatus: 'active',
+      subscriptionStatus: 'unpaid',
+      lastPaidAt: new Date(Date.now() - 40 * DAY),
+      lastFailedAt: new Date(Date.now() - 2 * DAY),
+    });
+    await s.sync();
+    expect((await shopRow(s.shop.id)).status).toBe('suspended');
+    expect(sortedByTo(ownerEmails(s.boss))).toEqual(
+      expected(s, 'shop-suspended', { shopName: s.shop.name, billingUrl: billingUrlOf(s.shop) }),
+    );
+
+    s.boss.sent.length = 0;
+    await s.sync();
+    expect((await shopRow(s.shop.id)).status).toBe('suspended');
+    expect(ownerEmails(s.boss)).toEqual([]);
   });
 
   it.each(['payment_failed', 'suspended'] as const)(
@@ -266,6 +294,22 @@ describe('email ai titolari da billing.sync (BIL-010, BIL-011, BIL-014)', () => 
       expect(sortedByTo(ownerEmails(s.boss))).toEqual(
         expected(s, 'payment-restored', { shopName: s.shop.name, billingUrl: billingUrlOf(s.shop) }),
       );
+    },
+  );
+
+  // Correzione 1 della quarta revisione: l'email «pagamento ricevuto» vale solo dopo un fallimento. Il primo pagamento
+  // (da trial) e un addebito SEPA confermato (da payment_processing) portano il negozio ad active senza email.
+  it.each(['trial', 'payment_processing'] as const)(
+    'BIL-014: passando ad active da %s nessuna email ai titolari',
+    async (shopStatus) => {
+      const s = await setup({
+        shopStatus,
+        subscriptionStatus: 'active',
+        lastPaidAt: new Date(Date.now() - HOUR),
+      });
+      await s.sync();
+      expect((await shopRow(s.shop.id)).status).toBe('active');
+      expect(ownerEmails(s.boss)).toEqual([]);
     },
   );
 

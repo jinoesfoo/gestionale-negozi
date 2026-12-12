@@ -496,22 +496,27 @@ describe('modelli delle email', () => {
     }
   });
 
-  it('BIL-010: il secondo avviso ha un oggetto diverso dal primo e dice di nuovo data e ora della sospensione, con il link', () => {
+  it('BIL-010 MOD-006: il secondo avviso ha un oggetto diverso dal primo e dice di nuovo data e ora della sospensione, quali moduli resteranno usabili e che gli altri saranno in sola lettura, con il link', () => {
     const first = renderEmail('payment-failed', { data: BILLING });
     const reminder = renderEmail('payment-failed-reminder', { data: BILLING });
     expect(reminder.subject).not.toBe(first.subject);
     expect(reminder.subject).toContain('Ferramenta Rossi');
     expect(reminder.text).toContain('il 18/12/2026 alle 10:00');
     expect(reminder.text).toContain(BILLING.billingUrl);
+    // I moduli che resteranno usabili vengono da platform.suspendedWritableModules (correzione 2 della seconda
+    // revisione di BIL-T07).
+    // Correzione 7 della terza revisione: la frase intera di modulesWhileSuspended.
+    expect(reminder.text).toContain('resterà usabile solo il modulo Cassa, gli altri moduli saranno in sola lettura');
   });
 
-  it('BIL-011 MOD-006: l’email della sospensione nomina il negozio, dice che resta usabile solo la cassa e ha il link alla pagina Abbonamento', () => {
+  it('BIL-011 MOD-006: l’email della sospensione nomina il negozio, dice che resta usabile solo il modulo Cassa (da platform.suspendedWritableModules) e che gli altri moduli, non le pagine del negozio, sono in sola lettura, e ha il link alla pagina Abbonamento', () => {
     const email = renderEmail('shop-suspended', {
       data: { shopName: BILLING.shopName, billingUrl: BILLING.billingUrl },
     });
     expect(email.subject).toContain('Ferramenta Rossi');
     expect(email.subject).toMatch(/sospeso/);
-    expect(email.text).toMatch(/cassa/i);
+    expect(email.text).toContain('resta usabile solo il modulo Cassa, gli altri moduli sono in sola lettura');
+    expect(email.text).not.toContain('il resto');
     expect(email.text).toContain(BILLING.billingUrl);
   });
 

@@ -3,8 +3,11 @@
 // del negozio (una pagina che richiede il login: nessun segreto). Data e ora della sospensione nel fuso di Roma.
 // - payment-failed: il pagamento non è riuscito, il negozio funziona normalmente fino alla sospensione;
 // - payment-failed-reminder: il secondo avviso, 2 giorni o meno prima della sospensione;
-// - shop-suspended: il negozio è sospeso, resta usabile solo la cassa (04 MOD-006);
+// - shop-suspended: il negozio è sospeso e restano usabili solo i moduli di platform.suspendedWritableModules (04
+//   MOD-006, frase intera di modulesWhileSuspended, come il banner e il secondo avviso: «gli altri moduli», perché le
+//   pagine del negozio restano scrivibili; correzione 7 della terza revisione di BIL-T07);
 // - payment-restored: il pagamento è tornato a posto e il negozio è di nuovo attivo.
+import { modulesWhileSuspended } from '@/server/billing/notice';
 import { composeEmail, when } from './compose';
 
 export interface PaymentFailedInput {
@@ -28,7 +31,7 @@ export function paymentFailed({ data }: PaymentFailedInput) {
 export function paymentFailedReminder({ data }: PaymentFailedInput) {
   return composeEmail(`${data.shopName} sta per essere sospeso`, [
     `Il pagamento dell'abbonamento del negozio ${data.shopName} non è ancora andato a buon fine.`,
-    `Se non si risolve, il negozio sarà sospeso ${when(data.suspendsAt)}: resterà usabile solo la cassa.`,
+    `Se non si risolve, il negozio sarà sospeso ${when(data.suspendsAt)}: ${modulesWhileSuspended('future')}.`,
     { text: 'Aggiorna il metodo di pagamento dalla pagina Abbonamento del negozio:', url: data.billingUrl },
   ]);
 }
@@ -36,7 +39,7 @@ export function paymentFailedReminder({ data }: PaymentFailedInput) {
 export function shopSuspended({ data }: ShopBillingInput) {
   return composeEmail(`${data.shopName} è sospeso`, [
     `Il negozio ${data.shopName} è sospeso perché il pagamento dell'abbonamento non è andato a buon fine.`,
-    'Resta usabile solo la cassa; gli altri moduli sono in sola lettura e i dati restano consultabili.',
+    `Finché è sospeso ${modulesWhileSuspended('present')}; i dati restano consultabili.`,
     { text: 'Per riattivarlo regola il pagamento dalla pagina Abbonamento del negozio:', url: data.billingUrl },
   ]);
 }
