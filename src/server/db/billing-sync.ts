@@ -120,6 +120,8 @@ export interface ShopBillingRow {
   reopenedAt: Date | null;
   lastPaidAt: Date | null;
   lastFailedAt: Date | null;
+  /** shops.failure_reminder_sent_at: il secondo avviso prima della sospensione già riservato (BIL-010, BIL-T07). */
+  failureReminderSentAt: Date | null;
 }
 
 export async function readShopBilling(tx: Tx, shopId: string): Promise<ShopBillingRow> {
@@ -135,6 +137,10 @@ export async function readShopBilling(tx: Tx, shopId: string): Promise<ShopBilli
       FROM public.billing_state_for_update(${shopId}::uuid)`);
   const row = result.rows[0];
   if (row === undefined) throw new Error('Negozio non trovato nel suo contesto.');
+  // Il secondo avviso (BIL-T07): una lettura della riga di shops che billing_state_for_update ha appena bloccato, così
+  // la funzione resta com'è.
+  const reminder = await tx.execute<{ failure_reminder_sent_at: Date | string | null }>(sql`
+    SELECT failure_reminder_sent_at FROM public.shops WHERE id = ${shopId}::uuid`);
   return {
     status: row.status,
     graceStartedAt: toDate(row.grace_started_at),
@@ -142,6 +148,7 @@ export async function readShopBilling(tx: Tx, shopId: string): Promise<ShopBilli
     reopenedAt: toDate(row.reopened_at),
     lastPaidAt: toDate(row.last_paid_at),
     lastFailedAt: toDate(row.last_payment_failed_at),
+    failureReminderSentAt: toDate(reminder.rows[0]?.failure_reminder_sent_at ?? null),
   };
 }
 

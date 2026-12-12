@@ -265,4 +265,30 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Stato tecnico dell’elaborazione degli eventi di Stripe, in una tabella di piattaforma senza dati dei negozi: ' +
       'gli effetti sul negozio li registra billing.sync con billing_state_changed.',
   },
+  // BIL-T07 (05 BIL-010 e §Test; 00 R-DATI-5; 08 OPS-020; note del piano).
+  {
+    write:
+      'shops.failure_reminder_sent_at, riservata da billing_apply_state per il secondo avviso prima della sospensione ' +
+      '(lavoro billing.sync)',
+    reason:
+      'Riserva tecnica dell’invio di un’email, senza cambio di stato: lo stato del negozio resta payment_failed e il ' +
+      'cambio successivo si registra con billing_state_changed.',
+  },
+  {
+    write:
+      'subscriptions, cliente salvato da billing_attach_checkout nel comando billing:test-clock-customer ' +
+      '(src/cli/commands/billing-test-clock-customer.ts)',
+    reason:
+      'Registrato nella stessa transazione con la riga di piattaforma billing_test_clock_customer_created (cliente e ' +
+      'test clock).',
+  },
+  {
+    write:
+      'subscriptions (cliente, abbonamento, sessione aperta, campi dell’abbonamento e date di pagamento azzerati), ' +
+      'shops (stato senza abbonamento con billing_apply_state) e shop_modules (righe plan e purchase chiuse con ' +
+      'billing_sync_modules) dal comando billing:reset-customer (src/cli/commands/billing-reset-customer.ts)',
+    reason:
+      'Registrato nella stessa transazione con la riga di piattaforma billing_customer_reset (cliente, abbonamento e ' +
+      'stato del negozio di prima, stato di dopo; correzione 3 della terza revisione di BIL-T07).',
+  },
 ];

@@ -25,8 +25,11 @@ import {
   type ShopAccessCtx,
   throwDenial,
 } from '@/server/auth/access';
+import { can } from '@/server/auth/permissions';
+import { billingNoticeFor } from '@/server/billing/shop-pages';
 import { withShop } from '@/server/db/context';
 import { shopModules } from '@/server/db/schema';
+import { BillingNoticeBanner } from '@/app/x-gestione/[slug]/billing-notice';
 import { ModuleInactive } from './module-inactive';
 import { MODULES } from './registry';
 import { type ModuleRow, type ModuleState, moduleStateOf } from './state';
@@ -251,9 +254,25 @@ export function modulePage<P extends ShopParams = ShopParams>(
     }
     const state = await requireModule(ctx, code);
     const content = await page({ ctx, module: state, params, searchParams: await searchParamsPromise });
-    if (state.active) return content;
+    // BIL-T07: il banner di fatturazione in cima alla pagina del modulo (05 BIL-010, BIL-011).
+    const banner = (
+      <BillingNoticeBanner
+        notice={await billingNoticeFor(ctx)}
+        slug={ctx.shop.subdomain}
+        canViewBilling={can(ctx.role, 'billing.view')}
+      />
+    );
+    if (state.active) {
+      return (
+        <>
+          {banner}
+          {content}
+        </>
+      );
+    }
     return (
       <>
+        {banner}
         <ModuleInactive manifest={manifest} slug={ctx.shop.subdomain} role={ctx.role} hadModule={state.hadModule} />
         {content}
       </>

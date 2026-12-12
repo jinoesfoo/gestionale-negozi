@@ -6,6 +6,11 @@ import { Pool } from 'pg';
 
 export interface OwnerConnection {
   db: NodePgDatabase;
+  /**
+   * Il pool della connessione, per createDbContext quando un comando deve impostare il contesto di un negozio
+   * (app.shop_id) per una funzione di piattaforma, come billing:test-clock-customer con billing_attach_checkout (BIL-T07).
+   */
+  pool: Pool;
   /** Chiude la connessione: la chiama chi l'ha aperta, anche in caso di errore. */
   close: () => Promise<void>;
 }
@@ -19,5 +24,5 @@ export function createOwnerConnection(url: string): OwnerConnection {
   pool.on('error', (error: Error & { code?: string }) => {
     console.error(`Connessione inattiva del proprietario caduta (${error.code ?? 'senza codice'}).`);
   });
-  return { db: drizzle({ client: pool }), close: () => pool.end() };
+  return { db: drizzle({ client: pool }), pool, close: () => pool.end() };
 }
