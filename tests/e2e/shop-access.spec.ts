@@ -417,6 +417,57 @@ test.describe('negozi chiusi', () => {
     expect(toOpen.status()).toBe(200);
     await expect(title(page, openShop.name)).toBeVisible();
   });
+
+  test('BIL-013: sul negozio chiuso il titolare, con la sessione forte, e il contabile che aprono /n/<slug>, /n/<slug>/abbonamento, /n/<slug>/impostazioni e /n/<slug>/membri arrivano sempre su /n/<slug>/chiuso (307), con «Negozio chiuso», il collegamento mailto all’assistenza promesso dall’avviso della cancellazione e nessuna riga access_denied', async ({
+    browser,
+  }) => {
+    // Due login e otto navigazioni possono superare i 60 s di playwright.config.ts con un next dev appena avviato.
+    test.slow();
+    // Prova di regressione di BIL-013 (05 riga 40: in BIL-T09 si prova solo che sul negozio closed le pagine diverse
+    // dall'esportazione sono rifiutate; il percorso con l'esportazione lo scrive OPS-T08). Il comportamento c'è da
+    // ACC-T05: decideShopAccess controlla lo stato closed dopo ACC-003 e prima della matrice di ACC-010, e solo la
+    // pagina di chiusura passa allowClosed; per questo la prova passa già in fase test. Il contabile non ha
+    // members.view, settings.view né billing.view: su un negozio aperto riceverebbe 403 con la riga access_denied, qui
+    // il rifiuto è quello del negozio chiuso.
+    const owner = await newUser('bil013-t');
+    const accountant = await newUser('bil013-c');
+    const shop = await newShop('e2e-bil013', { status: 'closed' });
+    await addShopOwner(ownerPool(), shop.id, owner.id);
+    await addShopMember(ownerPool(), shop.id, accountant.id, 'accountant');
+    const closedPage = shopUrl(shop, '/chiuso');
+
+    // Il titolare con la sola password arriva all'attivazione (ACC-003 viene prima dello stato closed); poi la sessione
+    // diventa forte e recente, e resta solo il rifiuto del negozio chiuso.
+    const ownerPage = await signedInPage(
+      browser,
+      owner,
+      `/n/${shop.subdomain}`,
+      (url) => url.pathname === '/attiva-accesso',
+    );
+    await strengthen(ownerPage.context());
+    // Il contabile: il login porta su /n/<slug>, che rimanda alla pagina di chiusura.
+    const accountantPage = await signedInPage(browser, accountant, `/n/${shop.subdomain}`, closedPage);
+
+    for (const [role, page] of [
+      ['titolare', ownerPage],
+      ['contabile', accountantPage],
+    ] as const) {
+      for (const path of ['', '/abbonamento', '/impostazioni', '/membri']) {
+        const where = `${role} su /n/<slug>${path}`;
+        const response = await visit(page, shopUrl(shop, path));
+        expect(response.url(), where).toBe(closedPage);
+        expect(response.status(), where).toBe(200);
+        expect(await redirectBefore(response), where).toEqual({ url: shopUrl(shop, path), status: 307 });
+        await expect(title(page, 'Negozio chiuso'), where).toBeVisible();
+        // L'avviso della cancellazione ai titolari (shop-purge-notice) promette che nella pagina del negozio c'è il
+        // contatto dell'assistenza (05, nota della fase codice di BIL-T09 sulle email): il collegamento mailto.
+        const contact = page.getByRole('link', { name: SUPPORT_EMAIL, exact: true });
+        await expect(contact, where).toBeVisible();
+        await expect(contact, where).toHaveAttribute('href', /^mailto:assistenza@foondaco\.com(\?|$)/);
+      }
+    }
+    expect(await shopAudit(ownerPool(), shop.id, ['access_denied'])).toEqual([]);
+  });
 });
 
 test.describe('separazione dei negozi', () => {

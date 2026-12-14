@@ -10,6 +10,8 @@ import { recognizableValues, validCliEnv, validWorkerEnv, without, type TestEnv 
 // come nell'immagine: `node dist/<nome>.js`. La build va in una cartella temporanea, lontana da node_modules: un
 // modulo lasciato fuori dal file per sbaglio farebbe fallire il caricamento (nell'immagine, accanto a dist/, ci sono
 // solo le dipendenze dell'app web). Accanto ai file c'è un package.json con "type": "module", come nell'immagine.
+// Da BIL-T09 (05, note del piano, decisione 9) isolation-check controlla l'ambiente prima di collegarsi al database
+// (ISOLATION_APP_DATABASE_URL, poi una STRIPE_SECRET_KEY sk_test_ senza CAMBIA): i suoi casi girano senza database.
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const TSUP = join(ROOT, 'node_modules/tsup/dist/cli-default.js');
@@ -116,9 +118,26 @@ describe('punti di ingresso costruiti con tsup', { timeout: RUN_TIMEOUT_MS + 5_0
     expectNoValues(result.stdout + result.stderr, env);
   });
 
-  it('FON-006: node dist/isolation-check.js (segnaposto) termina con «non ancora disponibile» e codice 1', () => {
-    const result = run('isolation-check.js', [], {});
+  it('FON-002 FON-006: node dist/isolation-check.js senza ISOLATION_APP_DATABASE_URL termina con 1 e ne scrive il nome, senza valori e senza database', () => {
+    // Manca solo ISOLATION_APP_DATABASE_URL: la chiave Stripe c'è ed è valida.
+    const env = { ...validCliEnv(), STRIPE_SECRET_KEY: 'sk_test_' + 'VALORE-PROVA-BILT09' };
+    const result = run('isolation-check.js', [], env);
+    expect(result.signal).toBeNull();
     expect(result.status).toBe(1);
-    expect(result.stdout + result.stderr).toContain('non ancora disponibile');
+    expect(result.stderr).toContain('ISOLATION_APP_DATABASE_URL');
+    expectNoValues(result.stdout + result.stderr, env);
+  });
+
+  it('FON-002 FON-006: node dist/isolation-check.js con la STRIPE_SECRET_KEY segnaposto termina con 1 e ne scrive il nome, senza valori e senza database', () => {
+    const env = {
+      ...validCliEnv(),
+      ISOLATION_APP_DATABASE_URL: 'postgres://app_user:VALORE-PROVA-PW-APP@localhost:5432/app',
+      STRIPE_SECRET_KEY: 'placeholder-stripe-secret',
+    };
+    const result = run('isolation-check.js', [], env);
+    expect(result.signal).toBeNull();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('STRIPE_SECRET_KEY');
+    expectNoValues(result.stdout + result.stderr, env);
   });
 });
