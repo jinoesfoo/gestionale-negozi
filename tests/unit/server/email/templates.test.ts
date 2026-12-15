@@ -12,7 +12,7 @@ import { SHOPS_PURGE_CRON } from '@/server/jobs/shops-purge';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014 BIL-013: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05, le quattro email ai titolari di BIL-T07 e i due avvisi della cancellazione dei negozi di BIL-T09', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014 BIL-013 BIL-016: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05, le quattro email ai titolari di BIL-T07, i due avvisi della cancellazione dei negozi di BIL-T09 e l’avviso della fattura elettronica di BIL-T11', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
@@ -22,6 +22,7 @@ describe('modelli delle email', () => {
         'factor-enroll-confirm',
         'factor-removed',
         'invitation',
+        'invoicing-alert',
         'new-device-login',
         'password-reset',
         'password-reset-done',
@@ -423,7 +424,49 @@ describe('modelli delle email', () => {
     'closed_shop_canceled',
     'closed_shop_cancel_failed',
     'events_exhausted',
+    // BIL-T11 (05 BIL-016; note del piano, decisioni 10, 12 e 13).
+    'invoice_not_issued',
+    'document_rejected_only',
+    'invoice_amount_mismatch',
+    'refund_failed_after_credit_note',
   ] as const;
+
+  it('BIL-016: l’avviso di una nota di credito in attesa della fattura (invoice_not_issued) nomina gli eventi e la fattura Stripe, dice che la nota si emette quando la fattura elettronica è emessa e ha il link alla fattura nel Dashboard di Stripe', () => {
+    const email = renderEmail('billing-alert', {
+      data: { kind: 'invoice_not_issued', customerId: 'cus_123', invoiceId: 'in_456', eventIds: ['evt_789'] },
+    });
+    expect(email.subject).toMatch(/nota di credito/i);
+    expect(email.text).toContain('evt_789');
+    expect(email.text).toContain('in_456');
+    expect(email.text).toContain('https://dashboard.stripe.com/invoices/in_456');
+  });
+
+  it('BIL-016: l’avviso di un documento con sole righe scartate (document_rejected_only) nomina la fattura o il rimborso e dice di usare «riemetti» nel pannello dopo aver corretto la causa', () => {
+    const email = renderEmail('billing-alert', {
+      data: { kind: 'document_rejected_only', customerId: 'cus_123', invoiceId: 'in_456', refundId: 're_789' },
+    });
+    expect(email.text).toContain('in_456');
+    expect(email.text).toContain('re_789');
+    expect(email.text).toMatch(/riemetti/i);
+  });
+
+  it('BIL-016: l’avviso dell’importo pagato diverso dal totale (invoice_amount_mismatch) nomina la fattura, dice che si è fatturato il totale e chiede di sentire il commercialista, con il link alla fattura nel Dashboard di Stripe', () => {
+    const email = renderEmail('billing-alert', {
+      data: { kind: 'invoice_amount_mismatch', customerId: 'cus_123', invoiceId: 'in_456' },
+    });
+    expect(email.text).toContain('in_456');
+    expect(email.text).toMatch(/commercialista/i);
+    expect(email.text).toContain('https://dashboard.stripe.com/invoices/in_456');
+  });
+
+  it('BIL-016: l’avviso del rimborso fallito dopo la nota di credito nomina il rimborso, dice che la nota di credito è già stata emessa e ha il link al rimborso nel Dashboard di Stripe', () => {
+    const email = renderEmail('billing-alert', {
+      data: { kind: 'refund_failed_after_credit_note', customerId: 'cus_123', refundId: 're_789', eventIds: ['evt_1'] },
+    });
+    expect(email.text).toContain('re_789');
+    expect(email.text).toMatch(/nota di credito/i);
+    expect(email.text).toContain('https://dashboard.stripe.com/refunds/re_789');
+  });
 
   it('BIL-018: l’avviso di una contestazione aperta nomina la contestazione e il cliente e ha il link alla contestazione nel Dashboard di Stripe', () => {
     const email = renderEmail('billing-alert', {
@@ -464,11 +507,75 @@ describe('modelli delle email', () => {
         expect(part, kind).not.toMatch(/undefined|null|NaN/);
       }
       expect(bare.text, kind).not.toMatch(/<[a-z/][^>]*>/i);
-      const odd = renderEmail('billing-alert', { data: { kind, customerId: 'cus_<b>', eventIds: ['evt_<i>'] } });
+      const odd = renderEmail('billing-alert', {
+        data: { kind, customerId: 'cus_<b>', eventIds: ['evt_<i>'], invoiceId: 'in_<u>', refundId: 're_<s>' },
+      });
       expect(odd.html, kind).not.toContain('cus_<b>');
       expect(odd.html, kind).toContain('cus_&lt;b&gt;');
     }
     expect(subjects.size).toBe(BILLING_ALERT_KINDS.length);
+  });
+
+  // L'avviso della fattura elettronica ad ADMIN_ALERT_EMAIL (05 BIL-016 e §Fattura elettronica; note del piano di
+  // BIL-T11, decisioni 5, 6 e 13): lo accodano invoicing.sdi, invoicing.pollStatus e la segnalazione giornaliera di
+  // billing.events.retry. Solo id, numeri e stati dei documenti, mai importi né dati dei negozi (00 §4.2). I dati sono
+  // { kind, shopId?, sdiInvoiceId?, sdiInvoiceIds?, documentNumber?, stripeInvoiceId?, refundId?, reason? }.
+  const INVOICING_ALERT_KINDS = ['sdi_rejected', 'rejected_only', 'row_missing', 'stale_daily'] as const;
+
+  it('BIL-016: l’avviso di un documento scartato (sdi_rejected) nomina riga, numero del documento e motivo, e dice di correggere la causa e di usare «riemetti» entro 5 giorni dallo scarto, per tenere numero e data', () => {
+    const email = renderEmail('invoicing-alert', {
+      data: {
+        kind: 'sdi_rejected',
+        shopId: 'negozio-1',
+        sdiInvoiceId: 'riga-1',
+        documentNumber: '12',
+        stripeInvoiceId: 'in_456',
+        reason: 'invoice-error',
+      },
+    });
+    expect(email.subject).toMatch(/scartat/i);
+    expect(email.text).toContain('riga-1');
+    expect(email.text).toContain('12');
+    expect(email.text).toContain('invoice-error');
+    expect(email.text).toMatch(/riemetti/i);
+    expect(email.text).toMatch(/5 giorni/);
+  });
+
+  it('BIL-016: la segnalazione giornaliera (stale_daily) elenca gli id delle righe in errore o scartate da più di un giorno', () => {
+    const email = renderEmail('invoicing-alert', {
+      data: { kind: 'stale_daily', sdiInvoiceIds: ['riga-a', 'riga-b'] },
+    });
+    expect(email.text).toContain('riga-a');
+    expect(email.text).toContain('riga-b');
+  });
+
+  it('BIL-016: gli avvisi del lavoro invoicing.sdi senza riga da emettere (rejected_only, row_missing) nominano il documento Stripe', () => {
+    for (const kind of ['rejected_only', 'row_missing'] as const) {
+      const email = renderEmail('invoicing-alert', {
+        data: { kind, shopId: 'negozio-1', stripeInvoiceId: 'in_456', refundId: 're_789' },
+      });
+      expect(email.text, kind).toContain('in_456');
+      expect(email.text, kind).toContain('re_789');
+    }
+  });
+
+  it('BIL-016: ogni tipo di avviso della fattura elettronica ha un oggetto suo, non scrive undefined, null né NaN anche senza i dati facoltativi, il testo semplice non ha marcatori HTML e nell’HTML gli id hanno i caratteri speciali sostituiti', () => {
+    const subjects = new Set<string>();
+    for (const kind of INVOICING_ALERT_KINDS) {
+      const bare = renderEmail('invoicing-alert', { data: { kind } });
+      subjects.add(bare.subject);
+      for (const part of [bare.subject, bare.text, bare.html]) {
+        expect(part, kind).not.toMatch(/undefined|null|NaN/);
+      }
+      expect(bare.text, kind).not.toMatch(/<[a-z/][^>]*>/i);
+      const odd = renderEmail('invoicing-alert', {
+        data: { kind, sdiInvoiceId: 'riga-<b>', sdiInvoiceIds: ['riga-<i>'], stripeInvoiceId: 'in_<u>' },
+      });
+      expect(odd.html, kind).not.toContain('riga-<b>');
+      expect(odd.html, kind).not.toContain('riga-<i>');
+      expect(odd.html, kind).not.toContain('in_<u>');
+    }
+    expect(subjects.size).toBe(INVOICING_ALERT_KINDS.length);
   });
 
   // BIL-T07 (05 BIL-010, BIL-011, BIL-014; note del piano): le quattro email ai titolari attivi, accodate da billing.sync

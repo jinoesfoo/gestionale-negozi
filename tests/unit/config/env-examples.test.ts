@@ -41,7 +41,8 @@ const composeEnv = (entries: Map<string, Entry>): Env =>
 const COMMON = ['NODE_ENV', 'APP_ENV', 'PUBLIC_BASE_DOMAIN'];
 const S3 = ['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
 
-// Variabili di FON-T01 per processo, senza APP_VERSION (01 §Variabili d'ambiente).
+// Variabili di FON-T01 per processo, senza APP_VERSION (01 §Variabili d'ambiente); da BIL-T11 l'app ha anche
+// SDI_PROVIDER, come il worker (05, note del piano di BIL-T11, decisione 16: la route di download usa il fornitore).
 const APP = [
   ...COMMON,
   ...S3,
@@ -57,6 +58,7 @@ const APP = [
   'SENTRY_DSN',
   'HEALTH_TOKEN',
   'ADMIN_ALERT_EMAIL',
+  'SDI_PROVIDER',
 ];
 const WORKER = [
   ...COMMON,
@@ -148,6 +150,8 @@ describe('esempi delle variabili di sviluppo', () => {
   it("FON-002: .env.app.example ha tutte le variabili dell'app ed è valido per il suo schema", () => {
     const entries = expectContains('.env.app.example', APP);
     expect(entries.has('DATABASE_OWNER_URL')).toBe(false);
+    // BIL-016 (decisione 16 del piano di BIL-T11): in sviluppo il fornitore SDI dell'app è quello finto.
+    expect(entries.get('SDI_PROVIDER')?.value).toBe('fake');
     expect(() => parseAppEnv(toEnv(entries))).not.toThrow();
   });
 
@@ -248,7 +252,7 @@ describe('esempi delle variabili dei server (infra/env.example/)', () => {
   });
 
   it('FON-002: ogni esempio dei server ha tutte le variabili del suo servizio', () => {
-    expectContains('infra/env.example/app.env', APP);
+    expectContains('infra/env.example/app.env', [...APP, 'SDI_API_KEY', 'SDI_API_URL']);
     expectContains('infra/env.example/worker.env', [...WORKER, 'SDI_API_KEY', 'SDI_API_URL']);
     expectContains('infra/env.example/migrate.env', MIGRATE);
     expectContains('infra/env.example/postgres.env', POSTGRES);
@@ -280,7 +284,7 @@ describe('esempi delle variabili dei server (infra/env.example/)', () => {
       ['migrate.env', ['STRIPE_TEST_CLOCK_SETUP']],
     ]);
     const fonT01 = new Map([
-      ['app.env', APP],
+      ['app.env', [...APP, 'SDI_API_KEY', 'SDI_API_URL']],
       ['worker.env', [...WORKER, 'SDI_API_KEY', 'SDI_API_URL']],
       ['migrate.env', MIGRATE],
       ['postgres.env', POSTGRES],

@@ -27,6 +27,7 @@ import {
 } from './factor-changes';
 import { factorEnrollConfirm, type FactorEnrollConfirmInput } from './factor-enroll-confirm';
 import { invitation, type InvitationInput } from './invitation';
+import { invoicingAlert, type InvoicingAlertInput } from './invoicing-alert';
 import { newDeviceLogin, type NewDeviceLoginInput } from './new-device-login';
 import { passwordReset, type PasswordResetInput } from './password-reset';
 import { passwordResetDone, type PasswordResetDoneInput } from './password-reset-done';
@@ -52,6 +53,7 @@ export interface TemplateInputs {
   'factor-enroll-confirm': FactorEnrollConfirmInput;
   'factor-removed': FactorChangeInput;
   invitation: InvitationInput;
+  'invoicing-alert': InvoicingAlertInput;
   'new-device-login': NewDeviceLoginInput;
   'password-reset': PasswordResetInput;
   'password-reset-done': PasswordResetDoneInput;
@@ -77,6 +79,7 @@ const TEMPLATES: { [K in TemplateName]: (input: TemplateInputs[K]) => RenderedEm
   'factor-enroll-confirm': factorEnrollConfirm,
   'factor-removed': factorRemoved,
   invitation,
+  'invoicing-alert': invoicingAlert,
   'new-device-login': newDeviceLogin,
   'password-reset': passwordReset,
   'password-reset-done': passwordResetDone,

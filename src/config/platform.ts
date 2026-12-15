@@ -45,6 +45,24 @@ export const platform = {
     bolloThresholdCents: 7747,
     /** Importo della marca da bollo (2,00 €). */
     bolloCents: 200,
+    /**
+     * La piattaforma come cedente nelle fatture elettroniche (05, note del piano di BIL-T11, decisione 8): denominazione
+     * (oppure nome e cognome di una persona fisica, con companyName nullo), P.IVA, codice fiscale, sede in Italia e regime
+     * fiscale (RF19, forfettario). I valori li dà l'utente: finché restano CAMBIA, l'adattatore del fornitore reale non
+     * invia nulla (il fornitore finto sì).
+     */
+    issuer: {
+      companyName: 'CAMBIA' as string | null,
+      firstName: null as string | null,
+      lastName: null as string | null,
+      vatNumber: 'CAMBIA',
+      taxCode: 'CAMBIA',
+      street: 'CAMBIA',
+      zip: 'CAMBIA',
+      city: 'CAMBIA',
+      province: 'CAMBIA',
+      regime: 'RF19',
+    },
   },
 
   // --- Accesso (03 ACC-004) ---

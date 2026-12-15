@@ -104,6 +104,21 @@ export const SHOP_DATA_FIXTURES: Readonly<Record<string, ShopDataFixture>> = {
   subscriptions: async (owner, shop) => {
     await owner.query(`INSERT INTO public.subscriptions (shop_id) VALUES ($1::uuid)`, [shop.id]);
   },
+  // BIL-T11 (02 NEG-T05, nota (11)(c); 05, note del piano di BIL-T11): una fattura già accepted, con importo 0, un
+  // provider_id e un numero di documento che non sono di nessun fornitore né del contatore: inerte, perché
+  // sdi_invoices_pending_status e sdi_invoices_stale non restituiscono le righe accepted. È solo in aggiunta (R-DATI-9):
+  // i negozi delle fixture si cancellano con purge_shop, che per un negozio non is_test la copia nell'archivio.
+  sdi_invoices: async (owner, shop) => {
+    await owner.query(
+      `INSERT INTO public.sdi_invoices
+         (shop_id, stripe_invoice_id, kind, provider_id, status, amount_cents, bollo_cents, document_number,
+          document_date, lines, issued_at)
+       VALUES ($1::uuid, 'in_fixture_' || $1, 'invoice', 'fixture-' || $1, 'accepted', 0, 0,
+               'F' || replace(gen_random_uuid()::text, '-', ''), current_date,
+               '[{"description":"Fixture","amountCents":0}]'::jsonb, now())`,
+      [shop.id],
+    );
+  },
   // NEG-T09, nota (3): 28 byte a zero, inerti e non cifrati. isolation-check usa questa fixture nel servizio migrate,
   // che non ha SHOP_SECRETS_KEY, e nessun codice li decifra; 28 byte rispettano il vincolo sulla lunghezza minima.
   shop_secrets: async (owner, shop) => {

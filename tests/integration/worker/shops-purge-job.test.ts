@@ -335,7 +335,8 @@ describe('lavoro shops.purge con il database e l’archivio veri', () => {
         actor_type: 'system',
         actor_user_id: null,
         object_type: 'shop',
-        after: { isTest: false, deletedUsers: 1, archivedInvoices: 0 },
+        // BIL-T11: la fattura accepted della fixture di sdi_invoices finisce nell'archivio.
+        after: { isTest: false, deletedUsers: 1, archivedInvoices: 1 },
       },
     ]);
     // Un negozio da cancellare non riceve email, e senza errori non parte l'avviso purge_failed.

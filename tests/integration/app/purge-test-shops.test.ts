@@ -15,6 +15,7 @@ import {
 } from '@/server/db/purge-cli';
 import { StorageError } from '@/server/storage/delete-all-versions';
 import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
+import { deleteTestShops } from '../../fixtures/shops';
 import { FAILURE_CODE, pgFailure } from '../../fixtures/db-failure';
 import { validCliEnv } from '../../fixtures/env';
 import { expectLockTimeoutTransaction, recordLockTimeouts } from '../../fixtures/lock-timeouts';
@@ -127,8 +128,9 @@ afterAll(async () => {
     await owner().query('DELETE FROM public.audit_log WHERE shop_id IS NULL AND object_id = ANY($1::text[])', [
       [...ids, ...strayIds],
     ]);
-    // Le righe delle tabelle con shop_id seguono il negozio (ON DELETE CASCADE); poi gli utenti delle fixture rimasti.
-    await owner().query('DELETE FROM public.shops WHERE id = ANY($1::uuid[])', [ids]);
+    // Le righe delle tabelle con shop_id seguono il negozio (ON DELETE CASCADE); da BIL-T11 i negozi con righe di
+    // sdi_invoices (la fixture accepted) li cancella purge_shop (deleteTestShops); poi gli utenti delle fixture rimasti.
+    await deleteTestShops(owner(), ids);
     await owner().query('DELETE FROM public."user" WHERE "id" = ANY($1::text[])', [shops.map((shop) => shop.userId)]);
     for (const prefix of prefixes) await removeAllVersions(prefix);
   } finally {
@@ -523,7 +525,11 @@ function ownerConnection(): OwnerConnection {
 async function runStatements(client: PoolClient, statements: readonly Statement[]): Promise<void> {
   for (const [text, values] of statements) {
     const result = await client.query(text, [...values]);
-    if (result.rowCount !== 1) throw new Error(`Un'istruzione della prova non ha toccato una sola riga: ${text}`);
+    // Solo le istruzioni sulle righe: ALTER TABLE (i trigger disattivati nella transazione, BIL-T11) non ne tocca.
+    const onRows = result.command === 'INSERT' || result.command === 'UPDATE' || result.command === 'DELETE';
+    if (onRows && result.rowCount !== 1) {
+      throw new Error(`Un'istruzione della prova non ha toccato una sola riga: ${text}`);
+    }
   }
 }
 
@@ -803,10 +809,18 @@ describe('admin:purge-test-shops --ids: solo i negozi indicati e solo se is_test
     const y = await newShop('del-b', { files: false });
     const asked: string[] = [];
     // Mentre il comando cancella i file di X, un'altra sessione cancella Y (le righe con shop_id lo seguono, ON DELETE
-    // CASCADE); il suo utente resta e lo toglie afterAll.
+    // CASCADE); il suo utente resta e lo toglie afterAll. Da BIL-T11 la fixture di sdi_invoices ha una riga che
+    // append_only_guard non lascia cancellare: l'altra sessione lo disattiva solo nella sua transazione, come purge_shop
+    // (R-DATI-9), senza scrivere righe di registro.
     const deleteFiles = async (shopId: string) => {
       asked.push(shopId);
-      if (shopId === x.id) await changeShop([['DELETE FROM public.shops WHERE id = $1::uuid', [y.id]]]);
+      if (shopId === x.id) {
+        await changeShop([
+          ['ALTER TABLE public.sdi_invoices DISABLE TRIGGER append_only_guard', []],
+          ['DELETE FROM public.shops WHERE id = $1::uuid', [y.id]],
+          ['ALTER TABLE public.sdi_invoices ENABLE TRIGGER append_only_guard', []],
+        ]);
+      }
     };
 
     const result = await run(['--ids', `${x.id},${y.id}`], { deleteFiles });

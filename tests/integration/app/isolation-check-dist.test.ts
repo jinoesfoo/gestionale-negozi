@@ -12,6 +12,7 @@ import { createFixtureShop, type FixtureShop, SHOP_DATA_FIXTURES } from '@/serve
 import { createAppBoss } from '@/server/jobs/boss';
 import { ensureQueues } from '@/server/jobs/queues';
 import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
+import { deleteTestShops } from '../../fixtures/shops';
 import { type TestEnv, validCliEnv } from '../../fixtures/env';
 
 // dist/isolation-check.js e `dist/cli.js admin:purge-test-shops` costruiti con tsup ed eseguiti come nell'immagine
@@ -232,7 +233,8 @@ const purgedTestShop = (shopId: string) =>
 /**
  * Cancella i negozi dati rimasti (un'esecuzione che non ha finito la pulizia) e gli utenti loro membri rimasti senza
  * membership e fuori da platform_admins, come farebbe purge_shop; le altre righe seguono il negozio (ON DELETE
- * CASCADE).
+ * CASCADE). Da BIL-T11 i negozi con righe di sdi_invoices (la fixture accepted) li cancella purge_shop
+ * (deleteTestShops, tests/fixtures/shops.ts).
  */
 async function removeShops(pool: Pool, ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return;
@@ -240,7 +242,7 @@ async function removeShops(pool: Pool, ids: readonly string[]): Promise<void> {
     'SELECT DISTINCT user_id FROM public.memberships WHERE shop_id = ANY($1::uuid[])',
     [ids],
   );
-  await pool.query('DELETE FROM public.shops WHERE id = ANY($1::uuid[])', [ids]);
+  await deleteTestShops(pool, ids);
   await pool.query(
     `DELETE FROM public."user" u
       WHERE u."id" = ANY($1::text[])

@@ -154,10 +154,49 @@ export async function membershipOf(
  * Cancella i negozi dati per id. Le membership, le righe di audit_log del negozio e i segreti del negozio seguono in
  * cascata (chiavi esterne verso shops con ON DELETE CASCADE: drizzle/0009_auth.sql, 0004_shops.sql e
  * 0007_shop_secrets.sql). Gli utenti si cancellano dopo, con deleteTestUsers.
+ *
+ * Da BIL-T11 (05, note del piano, decisione 14; 02 NEG-T05, nota (13)(b)): un negozio con righe di sdi_invoices non si
+ * cancella con DELETE, perché il trigger append_only_guard di R-DATI-9 rifiuta la cancellazione delle righe anche al
+ * proprietario e anche in cascata. Quei negozi si segnano is_test con purge_requested_at e si cancellano con
+ * purgeTestShops (purge_shop, l'unica eccezione dichiarata di R-DATI-9); gli altri come prima, con DELETE. Prima che
+ * la tabella esista (to_regclass nullo) nessun negozio ha righe.
  */
 export async function deleteTestShops(owner: Pool, ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return;
+  const table = await owner.query<{ present: boolean }>(
+    "SELECT to_regclass('public.sdi_invoices') IS NOT NULL AS present",
+  );
+  if (table.rows[0]?.present === true) {
+    const withInvoices = await owner.query<{ id: string }>(
+      'SELECT DISTINCT shop_id::text AS id FROM public.sdi_invoices WHERE shop_id = ANY($1::uuid[])',
+      [ids],
+    );
+    await purgeTestShops(
+      owner,
+      withInvoices.rows.map((row) => row.id),
+    );
+  }
   await owner.query('DELETE FROM public.shops WHERE id = ANY($1::uuid[])', [ids]);
+}
+
+/**
+ * Cancella i negozi dati con purge_shop, come isolation-check (BIL-T09): li segna is_test con purge_requested_at (se
+ * non ce l'hanno già), chiama purge_shop per ciascuno (il proprietario è anche il proprietario della funzione) e
+ * toglie le righe di piattaforma shop_purged che la funzione scrive. purge_shop cancella anche i membri rimasti senza
+ * altre membership: deleteTestUsers, dopo, non li trova più. Un id che non è più un negozio si salta.
+ */
+export async function purgeTestShops(owner: Pool, ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const marked = await owner.query<{ id: string }>(
+    `UPDATE public.shops SET is_test = true, purge_requested_at = coalesce(purge_requested_at, now())
+      WHERE id = ANY($1::uuid[]) RETURNING id::text AS id`,
+    [ids],
+  );
+  for (const { id } of marked.rows) await owner.query('SELECT public.purge_shop($1::uuid)', [id]);
+  await owner.query(
+    "DELETE FROM public.audit_log WHERE shop_id IS NULL AND action = 'shop_purged' AND object_id = ANY($1::text[])",
+    [ids],
+  );
 }
 
 /** `shops.last_activity_at` del negozio (NEG-006, ADM-013), o null se non è mai stata scritta. */

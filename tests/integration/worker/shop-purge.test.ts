@@ -10,6 +10,8 @@ import { createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/a
 import { closeRolePools, rolePool } from '../../fixtures/db';
 import { expectLockTimeoutTransaction, recordLockTimeouts } from '../../fixtures/lock-timeouts';
 import { backendPid, settle, waitUntilBlocked } from '../../fixtures/pg-locks';
+import { archivedInvoicesOf, insertSdiInvoice, type SdiRow, sdiInvoicesOf } from '../../fixtures/sdi-invoices';
+import { setFiscalData } from '../../fixtures/shop-billing';
 import { addShopMember, createTestShop, deleteTestShops, type TestShop } from '../../fixtures/shops';
 
 // La cancellazione dei negozi sul database vero (05 BIL-013; note del piano di BIL-T09, decisioni 1, 2, 3 e 14; 02
@@ -24,7 +26,8 @@ import { addShopMember, createTestShop, deleteTestShops, type TestShop } from '.
 //   password-reset-sent: e uno sconosciuto); restano, con tutte le loro righe, chi ha un'altra membership, attiva o no,
 //   gli amministratori (presenti in platform_admins, anche con active false) e gli utenti che non sono membri del
 //   negozio; una sola riga di piattaforma shop_purged (attore system, oggetto il negozio, after { isTest, deletedUsers,
-//   archivedInvoices: 0 }). Un negozio non cancellabile (non closed, closed da meno di 30 giorni contati come
+//   archivedInvoices }: da BIL-T11 la fixture di sdi_invoices, con stato accepted, di un negozio non is_test finisce
+//   nell'archivio, e archivedInvoices vale 1; per un negozio is_test 0). Un negozio non cancellabile (non closed, closed da meno di 30 giorni contati come
 //   intervallo da closed_at, is_test senza purge_requested_at, purge_requested_at senza is_test) → 55000 e nulla
 //   cancellato; un id senza negozio → P0002; i messaggi non contengono valori.
 // - R-DATI-9 con tabelle sintetiche, create in transazioni del proprietario che si annullano sempre (nessuna tabella ha
@@ -276,13 +279,16 @@ async function purgeAudit(shopId: string): Promise<PurgeAuditRow[]> {
   return result.rows;
 }
 
-/** La riga di piattaforma attesa dopo la cancellazione (02, decisione 14: archivedInvoices 0 fino a BIL-T11). */
-const purgedRow = (isTest: boolean, deletedUsers: number): PurgeAuditRow => ({
+/**
+ * La riga di piattaforma attesa dopo la cancellazione (02, decisione 14): archivedInvoices è il numero delle righe di
+ * sdi_invoices copiate nell'archivio (BIL-T11; 0 per un negozio is_test o senza righe arrivate allo SDI).
+ */
+const purgedRow = (isTest: boolean, deletedUsers: number, archivedInvoices = 0): PurgeAuditRow => ({
   shop_id: null,
   actor_type: 'system',
   actor_user_id: null,
   object_type: 'shop',
-  after: { isTest, deletedUsers, archivedInvoices: 0 },
+  after: { isTest, deletedUsers, archivedInvoices },
 });
 
 interface PgFailure {
@@ -600,6 +606,7 @@ describe('purge_shop di un negozio closed oltre la conservazione, chiamata da ap
         'audit_log',
         'invitations',
         'memberships',
+        'sdi_invoices',
         'shop_modules',
         'shop_secrets',
         'subscriptions',
@@ -677,8 +684,8 @@ describe('purge_shop di un negozio closed oltre la conservazione, chiamata da ap
     expect(await userRows(estraneo.id)).toEqual({ ...NO_ROWS, user: 1, account: 1 });
   });
 
-  it('BIL-013: purge_shop scrive una sola riga di piattaforma shop_purged: shop_id nullo, attore system senza utente, oggetto il negozio, after { isTest: false, deletedUsers: 2, archivedInvoices: 0 }', async () => {
-    expect(await purgeAudit(shop.id)).toEqual([purgedRow(false, 2)]);
+  it('BIL-013 BIL-016: purge_shop scrive una sola riga di piattaforma shop_purged: shop_id nullo, attore system senza utente, oggetto il negozio, after { isTest: false, deletedUsers: 2, archivedInvoices: 1 } (la fattura accepted della fixture, copiata nell’archivio)', async () => {
+    expect(await purgeAudit(shop.id)).toEqual([purgedRow(false, 2, 1)]);
   });
 
   it('BIL-013: dopo la cancellazione shops_to_purge non restituisce più il negozio', async () => {
@@ -763,7 +770,7 @@ describe('purge_shop: quali negozi si cancellano (BIL-013; decisioni 3 e 14)', (
     expect(await shopExists(shop.id)).toBe(false);
     expect(await rowCounts(shop.id, tables)).toEqual(zeroCounts(tables));
     expect((await userRows(shop.userId)).user).toBe(0);
-    expect(await purgeAudit(shop.id)).toEqual([purgedRow(false, 1)]);
+    expect(await purgeAudit(shop.id)).toEqual([purgedRow(false, 1, 1)]);
   });
 });
 
@@ -981,6 +988,142 @@ describe('purge_shop e le tabelle di sola aggiunta, con tabelle sintetiche in tr
       // purge_shop tocca solo i trigger che si chiamano append_only_guard.
       expect(await triggerStates(client, 'bil_t09_prima_di_shops')).toEqual({ bil_t09_shops_presente: 'O' });
     });
+  });
+});
+
+// BIL-T11 (05 BIL-013 e §Tabelle, issued_invoices_archive; 00 R-DATI-9; 02, riga di purge_shop; riga del compito
+// BIL-T11: «ripetizione del test di cancellazione di BIL-T09 con la tabella sdi_invoices esistente»). purge_shop, come
+// primo passo, copia nell'archivio le righe di sdi_invoices del negozio arrivate allo SDI (sent, accepted, rejected),
+// solo per un negozio non is_test, con source_shop_id e ragione sociale, P.IVA e codice fiscale del momento della
+// cancellazione; poi cancella le righe con append_only_guard disattivato solo nella sua transazione, e lo riattiva.
+// Le righe dell'archivio non si cancellano più (R-DATI-9): la prova che conferma ne lascia tre a ogni esecuzione.
+describe('purge_shop e l’archivio delle fatture emesse (BIL-013, R-DATI-9, BIL-016)', () => {
+  /** Un negozio closed da 40 giorni con righe di sdi_invoices in tutti gli stati e i dati fiscali dati. */
+  async function shopWithInvoices(state: ShopState): Promise<{ shop: TestShop; rows: Record<string, SdiRow> }> {
+    const shop = await newShop({ status: 'trial' });
+    const tag = randomBytes(4).toString('hex');
+    const make = (name: string, input: Partial<Parameters<typeof insertSdiInvoice>[1]>) =>
+      insertSdiInvoice(owner(), { shopId: shop.id, stripeInvoiceId: `in_bilt11_${tag}_${name}`, ...input });
+    const issuedAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const rows: Record<string, SdiRow> = {
+      queued: await make('queued', {}),
+      sent: await make('sent', {
+        status: 'sent',
+        providerId: `fake-${tag}-1`,
+        issuedAt,
+        bolloCents: 200,
+        amountCents: 8000,
+      }),
+      accepted: await make('accepted', { status: 'accepted', providerId: `fake-${tag}-2`, issuedAt }),
+      rejected: await make('rejected', {
+        status: 'rejected',
+        providerId: `fake-${tag}-3`,
+        issuedAt,
+        error: 'rejected',
+      }),
+      error: await make('error', { status: 'error', error: 'http_503' }),
+      creditNote: await make('accepted', {
+        kind: 'credit_note',
+        refundId: `re_bilt11_${tag}`,
+        status: 'accepted',
+        providerId: `fake-${tag}-4`,
+        issuedAt,
+        amountCents: 3000,
+      }),
+    };
+    await setShopState(shop.id, state);
+    return { shop, rows };
+  }
+
+  it('BIL-013 BIL-016 R-DATI-9: dopo purge_shop di un negozio non is_test le righe sent, accepted e rejected (fatture e note di credito) sono nell’archivio con gli stessi dati, source_shop_id e i dati fiscali del momento; queued ed error no; sdi_invoices non ha più righe del negozio, append_only_guard è di nuovo attivo e shop_purged ha archivedInvoices 4', async () => {
+    const { shop, rows } = await shopWithInvoices({ status: 'closed', closedDaysAgo: 40 });
+    await setFiscalData(owner(), shop.id, {
+      legal_name: 'Ragione sociale di prima',
+      vat_number: '11111111111',
+      tax_code: null,
+      sdi_code: 'ABC1234',
+      pec: null,
+      address: { street: 'Via Roma 1', city: 'Torino', zip: '10121', province: 'TO', country: 'IT' },
+    });
+    // I dati del momento della cancellazione: quelli scritti per ultimi.
+    await setFiscalData(owner(), shop.id, {
+      legal_name: 'Ragione sociale al momento',
+      vat_number: '22222222222',
+      tax_code: 'RSSMRA80A01L219X',
+      sdi_code: null,
+      pec: 'negozio@pec.it',
+      address: { street: 'Via Roma 2', city: 'Torino', zip: '10121', province: 'TO', country: 'IT' },
+    });
+
+    await purgeAsWorker(shop.id);
+
+    expect(await sdiInvoicesOf(owner(), shop.id)).toEqual([]);
+    const archived = await archivedInvoicesOf(owner(), shop.id);
+    const expected = [rows.sent!, rows.accepted!, rows.rejected!, rows.creditNote!].map((row) => ({
+      id: row.id,
+      sourceShopId: shop.id,
+      shopLegalName: 'Ragione sociale al momento',
+      shopVatNumber: '22222222222',
+      shopTaxCode: 'RSSMRA80A01L219X',
+      stripeInvoiceId: row.stripeInvoiceId,
+      kind: row.kind,
+      refundId: row.refundId,
+      providerId: row.providerId,
+      status: row.status,
+      amountCents: row.amountCents,
+      bolloCents: row.bolloCents,
+      documentNumber: row.documentNumber,
+      documentDate: row.documentDate,
+      issuedAt: row.issuedAt,
+      archivedAt: expect.any(Date),
+    }));
+    expect(archived).toEqual(expect.arrayContaining(expected));
+    expect(archived).toHaveLength(4);
+    expect(archived.map((row) => row.id)).not.toContain(rows.queued!.id);
+    expect(archived.map((row) => row.id)).not.toContain(rows.error!.id);
+    const states = await rolledBack(owner(), (client) => triggerStates(client, 'sdi_invoices'));
+    expect(states).toMatchObject({ append_only_guard: 'O', append_only_guard_truncate: 'O' });
+    expect(await purgeAudit(shop.id)).toEqual([purgedRow(false, 0, 4)]);
+  });
+
+  it('BIL-013 BIL-016 R-DATI-9: con un errore forzato dopo la copia (un trigger sull’archivio, in una transazione annullata) purge_shop fallisce, l’archivio non ha righe del negozio e le righe di sdi_invoices restano', async () => {
+    const { shop, rows } = await shopWithInvoices({ status: 'closed', closedDaysAgo: 40 });
+    await rolledBack(owner(), async (client) => {
+      await client.query(
+        `CREATE FUNCTION pg_temp.bil_t11_errore_dopo_la_copia() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+             IF NEW.source_shop_id = '${shop.id}'::uuid THEN
+               RAISE EXCEPTION 'errore forzato dopo la copia' USING ERRCODE = 'P0001';
+             END IF;
+             RETURN NEW;
+           END $$`,
+      );
+      await client.query(
+        `CREATE TRIGGER bil_t11_errore AFTER INSERT ON public.issued_invoices_archive
+           FOR EACH ROW EXECUTE FUNCTION pg_temp.bil_t11_errore_dopo_la_copia()`,
+      );
+      const failure = await failureInSavepoint(client, 'SELECT public.purge_shop($1::uuid)', [shop.id]);
+      expect(failure?.code).toBe('P0001');
+      const archived = await client.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM public.issued_invoices_archive WHERE source_shop_id = $1::uuid',
+        [shop.id],
+      );
+      expect(archived.rows[0]?.n).toBe(0);
+      const remaining = await client.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM public.sdi_invoices WHERE shop_id = $1::uuid',
+        [shop.id],
+      );
+      expect(remaining.rows[0]?.n).toBe(Object.keys(rows).length);
+    });
+    expect(await shopExists(shop.id)).toBe(true);
+  });
+
+  it('BIL-013 BIL-016: la cancellazione di un negozio is_test con purge_requested_at non scrive nell’archivio: le sue righe spariscono e shop_purged ha archivedInvoices 0', async () => {
+    const { shop } = await shopWithInvoices({ status: 'trial', isTest: true, purgeRequested: true });
+    await purgeAsWorker(shop.id);
+    expect(await sdiInvoicesOf(owner(), shop.id)).toEqual([]);
+    expect(await archivedInvoicesOf(owner(), shop.id)).toEqual([]);
+    expect(await purgeAudit(shop.id)).toEqual([purgedRow(true, 0, 0)]);
   });
 });
 
@@ -1639,7 +1782,7 @@ describe('purge_shop e shops_to_purge con transazioni concorrenti (BIL-013; deci
       [titolare.id],
     );
     expect(memberships.rows, 'la membership confermata dal rivale').toEqual([{ shop_id: other.id }]);
-    expect(await purgeAudit(shop.id)).toEqual([purgedRow(false, 0)]);
+    expect(await purgeAudit(shop.id)).toEqual([purgedRow(false, 0, 1)]);
   });
 
   it('BIL-013: shops_to_purge decide sotto il blocco delle righe (decisione 1; 02: UPDATE … WHERE purge_notice_sent_at IS NULL … RETURNING, così l’avviso parte una sola volta): X, closed da 40 giorni senza avviso, e Z, closed da 40 giorni con l’avviso di 3 giorni fa, da soli tornano da avvisare e da cancellare; con una transazione concorrente che prenota l’avviso di X e libera quello di Z, confermata mentre la chiamata aspetta la riga di X, la chiamata non restituisce X (avviso già prenotato da altri, che non riscrive) né Z (avviso tolto: niente cancellazione senza avviso)', async () => {

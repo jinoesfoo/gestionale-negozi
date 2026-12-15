@@ -30,18 +30,25 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 // altri test: lo provano billing-sweep.test.ts e billing-test-clock-stripe.test.ts, solo sui loro negozi. Da BIL-T09 lo
 // stesso per shops.purge (05 BIL-013): sul database condiviso chiamerebbe shops_to_purge, che prenota gli avvisi di
 // tutti i negozi chiusi, e cancellerebbe negozi e file degli altri test e dello sviluppo; lo prova
-// shops-purge-job.test.ts, solo sui suoi negozi.
+// shops-purge-job.test.ts, solo sui suoi negozi. Da BIL-T11 lo stesso per invoicing.sdi e invoicing.pollStatus (05
+// BIL-016): sul database condiviso emetterebbero e interrogherebbero le righe di sdi_invoices degli altri test, con il
+// fornitore del processo; li provano invoicing-sdi.test.ts e invoicing-poll-status.test.ts, con il fornitore finto.
 
 const DOMAIN = 'fon-t10-worker.example.com';
 const TEST_QUEUE = `test.fon-t10.${randomUUID()}`;
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_REMINDERS_QUEUE = 'modules.trialReminders';
-/** Le code che questo file non registra davvero (vedi sopra): i lavori di Stripe e, da BIL-T09, shops.purge. */
+/**
+ * Le code che questo file non registra davvero (vedi sopra): i lavori di Stripe, da BIL-T09 shops.purge e da BIL-T11 i
+ * lavori della fattura elettronica.
+ */
 const UNREGISTERED_QUEUES: ReadonlySet<string> = new Set([
   'billing.sync',
   'billing.events.retry',
   'billing.sweep',
   'shops.purge',
+  'invoicing.sdi',
+  'invoicing.pollStatus',
 ]);
 const address = (tag: string) => `${tag}-${randomUUID()}@${DOMAIN}`;
 

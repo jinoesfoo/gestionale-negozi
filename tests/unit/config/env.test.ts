@@ -35,6 +35,7 @@ const appEnv = (): Env => ({
   SENTRY_DSN: 'placeholder-sentry-dsn',
   HEALTH_TOKEN: 'VALORE-PROVA-HEALTH-TOKEN',
   ADMIN_ALERT_EMAIL: 'avvisi@example.com',
+  SDI_PROVIDER: 'fake',
 });
 
 const workerEnv = (): Env => ({
@@ -226,6 +227,35 @@ describe("schema dell'app", () => {
     );
   });
 
+  // BIL-T11 (05 §Fattura elettronica e note del piano, decisione 16; 01 §Variabili d'ambiente): l'app riceve le
+  // variabili SDI del worker, perché la route di download chiede il documento al fornitore, con la stessa regola.
+  it('FON-002 BIL-016: senza SDI_PROVIDER l’app rifiuta l’avvio con il nome della variabile, senza valori', () => {
+    const env = appEnv();
+    delete env.SDI_PROVIDER;
+    const error = envError(parseAppEnv, env);
+    expect(error.variables).toEqual(['SDI_PROVIDER']);
+    expect(error.details.SDI_PROVIDER).toBe('mancante');
+    expectNoValues(error.message, env);
+  });
+
+  it('FON-002 BIL-016: con SDI_PROVIDER=fake l’app non chiede SDI_API_KEY né SDI_API_URL', () => {
+    const env = parseAppEnv(appEnv());
+    expect(env.SDI_PROVIDER).toBe('fake');
+    expect(env.SDI_API_KEY).toBeUndefined();
+    expect(env.SDI_API_URL).toBeUndefined();
+  });
+
+  it('FON-002 BIL-016: con il fornitore openapi e SDI_API_KEY mancante l’app rifiuta l’avvio nominando SDI_API_KEY, senza valori; con le due variabili parte', () => {
+    const env = { ...appEnv(), SDI_PROVIDER: 'openapi', SDI_API_URL: 'https://test.sdi.openapi.it' };
+    const error = envError(parseAppEnv, env);
+    expect(error.variables).toEqual(['SDI_API_KEY']);
+    expect(error.details.SDI_API_KEY).toBe('mancante');
+    expectNoValues(error.message, env);
+    expect(parseAppEnv({ ...env, SDI_API_KEY: 'VALORE-PROVA-SDI-KEY' }).SDI_API_URL).toBe(
+      'https://test.sdi.openapi.it',
+    );
+  });
+
   it('FON-002: STRIPE_PORTAL_CONFIGURATION_ID è facoltativa', () => {
     expect(parseAppEnv(appEnv()).STRIPE_PORTAL_CONFIGURATION_ID).toBeUndefined();
     expect(parseAppEnv({ ...appEnv(), STRIPE_PORTAL_CONFIGURATION_ID: 'bpc_123' }).STRIPE_PORTAL_CONFIGURATION_ID).toBe(
@@ -271,6 +301,13 @@ describe('schema del worker', () => {
         SDI_API_URL: 'https://sdi.example.com',
       }),
     ).not.toThrow();
+  });
+
+  it('FON-002 BIL-016: con il fornitore openapi e SDI_API_KEY mancante il worker rifiuta l’avvio nominando SDI_API_KEY, senza valori', () => {
+    const env = { ...workerEnv(), SDI_PROVIDER: 'openapi', SDI_API_URL: 'https://test.sdi.openapi.it' };
+    const error = envError(parseWorkerEnv, env);
+    expect(error.variables).toEqual(['SDI_API_KEY']);
+    expectNoValues(error.message, env);
   });
 
   // EMAIL_PROVIDER (FON-T10, 01 §Variabili d'ambiente): sceglie l'implementazione di EmailSender di `email.send`;

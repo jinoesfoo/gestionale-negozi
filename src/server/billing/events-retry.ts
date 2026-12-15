@@ -8,7 +8,11 @@
 //   resource_missing quelli che Stripe non ha più; un errore di Stripe nella rilettura vale un tentativo, con l'errore;
 // - accoda un avviso ad ADMIN_ALERT_EMAIL per gli eventi esauriti (attempts >= 10), una volta sola per evento
 //   (stripe_events_exhausted li segna). Il worker non legge platform_admins.
-// La segnalazione giornaliera delle fatture la aggiunge BIL-T11. Nei log solo conteggi e codici (00 §4.2).
+// - (BIL-T11, BIL-016) nel giro che parte in [8:00, 8:05) di Roma, la segnalazione giornaliera delle fatture
+//   elettroniche: le righe error e rejected di più di un giorno (sdi_invoices_stale(1)) in un solo avviso stale_daily
+//   (modello invoicing-alert), se ce ne sono; il giro delle 8:00 è uno solo al giorno, perché il lavoro gira ogni 5
+//   minuti (note del piano di BIL-T11, decisione 13).
+// Nei log solo conteggi e codici (00 §4.2).
 import { errorMessage } from '@/lib/errors';
 import {
   markStripeEvents,
@@ -16,6 +20,7 @@ import {
   setStripeEventCustomer,
   takeExhaustedStripeEvents,
 } from '@/server/db/billing-sync';
+import { staleSdiRowIds } from '@/server/db/sdi-invoices';
 import { enqueueEmail } from '@/server/email/enqueue';
 import { type BillingStripe, idOf, isResourceMissing } from './billing-stripe';
 import type { BillingJobSender } from './sync';
@@ -28,6 +33,8 @@ export interface BillingEventsRetryDeps {
   stripe: BillingStripe;
   boss: BillingJobSender;
   adminAlertEmail: string;
+  /** L'orologio della segnalazione giornaliera (00 §5); predefinito l'ora attuale. */
+  now?: () => Date;
 }
 
 export interface BillingEventsRetryResult {
@@ -39,6 +46,23 @@ export interface BillingEventsRetryResult {
   noCustomer: number;
   /** Eventi esauriti segnalati. */
   exhausted: number;
+  /** Documenti della fattura elettronica segnalati dalla segnalazione giornaliera (0 fuori dal giro delle 8:00). */
+  staleReported: number;
+}
+
+const ROME_TIME = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Rome',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** Vero nel giro della segnalazione giornaliera: dalle 8:00 alle 8:05 escluse, ora di Roma. */
+export function isDailyReportRun(date: Date): boolean {
+  const parts = ROME_TIME.formatToParts(date);
+  const hour = Number(parts.find((part) => part.type === 'hour')?.value);
+  const minute = Number(parts.find((part) => part.type === 'minute')?.value);
+  return hour === 8 && minute < 5;
 }
 
 /** Il cliente di un evento senza cliente, dalla charge riletta; `missing` se Stripe non ha più l'evento. */
@@ -78,7 +102,7 @@ function failureCode(error: unknown): string {
 
 /** Un giro del controllo. */
 export async function runBillingEventsRetry(deps: BillingEventsRetryDeps): Promise<BillingEventsRetryResult> {
-  const result: BillingEventsRetryResult = { enqueued: 0, resolved: 0, noCustomer: 0, exhausted: 0 };
+  const result: BillingEventsRetryResult = { enqueued: 0, resolved: 0, noCustomer: 0, exhausted: 0, staleReported: 0 };
   const customers = new Set<string>();
   for (const group of await pendingStripeCustomers(RETRY_AFTER_MINUTES)) {
     if (group.customerId !== null) {
@@ -125,6 +149,19 @@ export async function runBillingEventsRetry(deps: BillingEventsRetryDeps): Promi
     } catch (error) {
       // Gli eventi sono già segnati: l'avviso perso si vede nel log e negli eventi esauriti del database.
       console.error(`billing.events.retry: avviso degli eventi esauriti non accodato (${errorMessage(error)}).`);
+    }
+  }
+
+  const now = (deps.now ?? (() => new Date()))();
+  if (isDailyReportRun(now)) {
+    const stale = await staleSdiRowIds(1);
+    if (stale.length > 0) {
+      await enqueueEmail(deps.boss, {
+        to: deps.adminAlertEmail,
+        template: 'invoicing-alert',
+        data: { kind: 'stale_daily', sdiInvoiceIds: stale },
+      });
+      result.staleReported = stale.length;
     }
   }
   return result;

@@ -92,6 +92,16 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
   // Migrazione 0030: gli eventi Stripe si toccano solo con le funzioni di piattaforma (stripe_event_record e quelle di
   // BIL-T05).
   stripe_events: {},
+  // Migrazione 0038 (05 §Tabelle e BIL-016, BIL-T11; 00 R-DATI-9): la fattura elettronica del negozio. app_user legge;
+  // app_worker legge, inserisce (importo e bollo già nell'INSERT) e aggiorna solo le colonne di stato tecnico; nessun
+  // DELETE. L'archivio delle fatture dei negozi cancellati e il contatore dei numeri: nessun permesso (li scrivono
+  // purge_shop e sdi_document_number_next; l'archivio si legge con admin_list_archived_invoices).
+  sdi_invoices: {
+    app_user: { table: ['SELECT'] },
+    app_worker: { table: ['SELECT', 'INSERT'], columns: { UPDATE: ['provider_id', 'status', 'issued_at', 'error'] } },
+  },
+  issued_invoices_archive: {},
+  sdi_document_counters: {},
   // Migrazione 0023 (08 §Tabelle operative, ADM-T07): scrivono solo i comandi della CLI con le credenziali del
   // proprietario; app_user legge per la pagina Sistema.
   ops_backup_runs: { app_user: { table: ['SELECT'] } },

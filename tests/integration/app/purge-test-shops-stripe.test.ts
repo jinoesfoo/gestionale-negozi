@@ -8,6 +8,7 @@ import { stripeLookupKey } from '@/config/plans';
 import { createStripeClient } from '@/server/billing/stripe-client';
 import { createFixtureShop, type FixtureShop, SHOP_DATA_FIXTURES } from '@/server/db/isolation/fixtures';
 import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
+import { deleteTestShops } from '../../fixtures/shops';
 import { validCliEnv } from '../../fixtures/env';
 import { describeStripe } from '../../fixtures/stripe';
 
@@ -56,8 +57,9 @@ afterAll(async () => {
     try {
       const ids = shops.map((shop) => shop.id);
       await owner().query('DELETE FROM public.audit_log WHERE shop_id IS NULL AND object_id = ANY($1::text[])', [ids]);
-      // Le righe delle tabelle con shop_id seguono il negozio (ON DELETE CASCADE); poi gli utenti delle fixture.
-      await owner().query('DELETE FROM public.shops WHERE id = ANY($1::uuid[])', [ids]);
+      // Le righe delle tabelle con shop_id seguono il negozio (ON DELETE CASCADE); da BIL-T11 i negozi con righe di
+      // sdi_invoices li cancella purge_shop (deleteTestShops); poi gli utenti delle fixture.
+      await deleteTestShops(owner(), ids);
       await owner().query('DELETE FROM public."user" WHERE "id" = ANY($1::text[])', [shops.map((shop) => shop.userId)]);
       for (const prefix of prefixes) await removeAllVersions(prefix);
     } finally {

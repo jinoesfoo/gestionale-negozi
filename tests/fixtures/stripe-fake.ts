@@ -13,6 +13,10 @@
 // Le voci di un abbonamento stanno nella lista `items` dell'abbonamento; con `firstPage` la lista ne porta solo le prime
 // e ha `has_more: true`, come Stripe con molte voci, e `subscriptionItems.list({ subscription })` le restituisce tutte
 // (correzione 9 della revisione di BIL-T05).
+// Da BIL-T11 (05 BIL-016; note del piano, decisioni 10 e 11): una fattura ha numero, totale, righe (con `firstLines`
+// la lista `lines` ne porta solo le prime e ha `has_more: true`, e `invoices.listLineItems` le restituisce tutte) e
+// sconti (`total_discount_amounts`); un rimborso ha importo, stato e data, e `refunds.list({ charge })` restituisce i
+// rimborsi della charge dal più recente, come Stripe; una charge ha `amount_refunded`.
 import type Stripe from 'stripe';
 import type { BillingStripe } from '@/server/billing/billing-stripe';
 
@@ -65,6 +69,8 @@ export class FakeStripe implements BillingStripe {
   readonly subscriptionsById = new Map<string, Stripe.Subscription>();
   /** Tutte le voci di ogni abbonamento, anche quelle oltre la prima pagina di `items`. */
   readonly subscriptionItemsBySubscription = new Map<string, Stripe.SubscriptionItem[]>();
+  /** Tutte le righe di ogni fattura, anche quelle oltre la prima pagina di `lines` (BIL-T11). */
+  readonly invoiceLinesByInvoice = new Map<string, Stripe.InvoiceLineItem[]>();
   /** Un errore da lanciare alla prossima `subscriptions.cancel` (poi si azzera). */
   cancelError: Error | null = null;
   /** Un errore da lanciare a ogni chiamata il cui nome comincia con questo prefisso (per esempio «subscriptions.list»). */
@@ -140,6 +146,16 @@ export class FakeStripe implements BillingStripe {
       checkExpand(params?.expand);
       return this.invoiceObject(id, params?.expand ?? []);
     },
+    /** Tutte le righe della fattura, anche oltre la prima pagina di `lines` (BIL-T11). */
+    listLineItems: (id: string, params?: { limit?: number }): AsyncIterable<Stripe.InvoiceLineItem> => {
+      void params;
+      this.log(`invoices.listLineItems:${id}`);
+      const lines = this.invoiceLinesByInvoice.get(id);
+      if (lines === undefined) throw resourceMissing(id);
+      return (async function* () {
+        yield* lines;
+      })();
+    },
   };
 
   invoicePayments = {
@@ -181,6 +197,15 @@ export class FakeStripe implements BillingStripe {
       const refund = this.refundsById.get(id);
       if (refund === undefined) throw resourceMissing(id);
       return refund;
+    },
+    /** I rimborsi della charge, dal più recente, come Stripe; tutte le pagine (BIL-T11). */
+    list: (params: { charge: string; limit?: number }): AsyncIterable<Stripe.Refund> => {
+      this.log(`refunds.list:${params.charge}`);
+      const found = [...this.refundsById.values()].filter((refund) => refund.charge === params.charge);
+      found.sort((a, b) => b.created - a.created);
+      return (async function* () {
+        yield* found;
+      })();
     },
   };
 
@@ -282,13 +307,50 @@ export class FakeStripe implements BillingStripe {
     paidAt?: Date | null;
     subscription?: string | null;
     paymentIntent?: { id: string; status: string; paymentStatus: 'open' | 'paid' | 'canceled' } | null;
+    /** BIL-T11: il numero della fattura Stripe; senza, nullo. */
+    number?: string | null;
+    /** BIL-T11: il totale; senza, uguale ad amountPaid. */
+    total?: number;
+    /** BIL-T11: le righe; senza, una riga «Abbonamento» con il totale. */
+    lines?: readonly { description: string | null; amount: number }[];
+    /** BIL-T11: quante righe porta la lista `lines` della fattura (le altre solo `invoices.listLineItems`). */
+    firstLines?: number;
+    /** BIL-T11: la somma degli sconti (`total_discount_amounts`), in centesimi. */
+    discount?: number;
   }): Stripe.Invoice {
     const subscription = options.subscription === undefined ? 'sub_qualsiasi' : options.subscription;
+    const total = options.total ?? options.amountPaid ?? 0;
+    const lines = (options.lines ?? [{ description: 'Abbonamento', amount: total }]).map(
+      (line, index) =>
+        ({
+          id: `il_${options.id}_${index + 1}`,
+          object: 'line_item',
+          invoice: options.id,
+          description: line.description,
+          amount: line.amount,
+          currency: 'eur',
+        }) as unknown as Stripe.InvoiceLineItem,
+    );
+    this.invoiceLinesByInvoice.set(options.id, lines);
+    const firstLines = options.firstLines ?? lines.length;
     const invoice = {
       id: options.id,
       object: 'invoice',
       customer: options.customer,
       status: options.status ?? 'paid',
+      number: options.number ?? null,
+      currency: 'eur',
+      total,
+      lines: {
+        object: 'list',
+        has_more: firstLines < lines.length,
+        url: `/v1/invoices/${options.id}/lines`,
+        data: lines.slice(0, firstLines),
+      },
+      total_discount_amounts:
+        options.discount === undefined || options.discount === 0
+          ? []
+          : [{ amount: options.discount, discount: 'di_finto' }],
       amount_paid: options.amountPaid ?? 0,
       status_transitions: {
         paid_at: options.paidAt === undefined || options.paidAt === null ? null : seconds(options.paidAt),
@@ -313,23 +375,36 @@ export class FakeStripe implements BillingStripe {
   }
 
   /** Una charge del cliente, con il suo PaymentIntent. */
-  addCharge(options: { id: string; customer: string | null; paymentIntent: string | null }): Stripe.Charge {
+  addCharge(options: {
+    id: string;
+    customer: string | null;
+    paymentIntent: string | null;
+    /** BIL-T11: il totale rimborsato della charge; senza, 0. */
+    amountRefunded?: number;
+  }): Stripe.Charge {
     const charge = {
       id: options.id,
       object: 'charge',
       customer: options.customer,
       payment_intent: options.paymentIntent,
+      amount_refunded: options.amountRefunded ?? 0,
     } as unknown as Stripe.Charge;
     this.chargesById.set(options.id, charge);
     return charge;
   }
 
-  /** Un rimborso, con la sua charge e (come dalla versione dahlia) il cliente, che può essere nullo. */
+  /**
+   * Un rimborso, con la sua charge e (come dalla versione dahlia) il cliente, che può essere nullo. Da BIL-T11 con
+   * importo, stato (`succeeded` se non detto) e data di creazione (`created`, adesso se non detta).
+   */
   addRefund(options: {
     id: string;
     charge: string;
     customer: string | null;
     paymentIntent?: string | null;
+    amount?: number;
+    status?: 'pending' | 'requires_action' | 'succeeded' | 'failed' | 'canceled';
+    created?: Date;
   }): Stripe.Refund {
     const refund = {
       id: options.id,
@@ -337,10 +412,20 @@ export class FakeStripe implements BillingStripe {
       charge: options.charge,
       customer: options.customer,
       payment_intent: options.paymentIntent ?? null,
-      status: 'succeeded',
+      amount: options.amount ?? 0,
+      currency: 'eur',
+      created: seconds(options.created ?? new Date()),
+      status: options.status ?? 'succeeded',
     } as unknown as Stripe.Refund;
     this.refundsById.set(options.id, refund);
     return refund;
+  }
+
+  /** Cambia lo stato di un rimborso già creato (per esempio da pending a succeeded, BIL-T11). */
+  setRefundStatus(id: string, status: 'pending' | 'requires_action' | 'succeeded' | 'failed' | 'canceled'): void {
+    const refund = this.refundsById.get(id);
+    if (refund === undefined) throw resourceMissing(id);
+    this.refundsById.set(id, { ...refund, status } as Stripe.Refund);
   }
 
   /**
