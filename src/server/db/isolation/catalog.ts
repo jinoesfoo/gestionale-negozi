@@ -1,10 +1,14 @@
-// Lettura del catalogo per i test di separazione e dei permessi (02 NEG-T05, note (4) e (6) del piano): i permessi
-// effettivi dei ruoli di runtime su tabelle, colonne e schemi, e le colonne delle tabelle. I permessi si leggono da
-// pg_class.relacl, pg_attribute.attacl e pg_namespace.nspacl con aclexplode (le viste di information_schema mostrano
-// solo gli oggetti su cui il ruolo corrente ha permessi), contando le voci concesse al ruolo, a PUBLIC e ai ruoli di cui
-// il ruolo è membro; le voci dei ruoli che sono il proprietario dell'oggetto, o ne ereditano i permessi, non contano: il
-// proprietario ha comunque ogni permesso, e quei ruoli li segnala il controllo dei proprietari, che legge ownedObjects
-// (nota (10)(a)). Ogni permesso riporta anche se è concedibile (WITH GRANT OPTION, nota (10)(b)).
+// Lettura del catalogo per i controlli di separazione e dei permessi (02 NEG-T05, note (4) e (6) del piano): i permessi
+// effettivi dei ruoli di runtime su tabelle, colonne e schemi, e le colonne delle tabelle. Dal piano di BIL-T09 (05,
+// decisione 8, come prevede la nota (1) di NEG-T05) sta qui, spostata senza cambiamenti da tests/fixtures/catalog.ts:
+// la usano i controlli di checks.ts, i test di tests/integration/app/ e isolation-check (collaudo C12), sempre con il
+// client del proprietario che chi chiama passa come parametro (il modulo non apre connessioni e da pg importa solo i
+// tipi). I permessi si leggono da pg_class.relacl, pg_attribute.attacl e pg_namespace.nspacl con aclexplode (le viste
+// di information_schema mostrano solo gli oggetti su cui il ruolo corrente ha permessi), contando le voci concesse al
+// ruolo, a PUBLIC e ai ruoli di cui il ruolo è membro; le voci dei ruoli che sono il proprietario dell'oggetto, o ne
+// ereditano i permessi, non contano: il proprietario ha comunque ogni permesso, e quei ruoli li segnala il controllo
+// dei proprietari, che legge ownedObjects (nota (10)(a)). Ogni permesso riporta anche se è concedibile (WITH GRANT
+// OPTION, nota (10)(b)).
 import type { Pool, PoolClient } from 'pg';
 
 /** Il client del proprietario dei test: il pool, oppure una connessione presa dal pool per una transazione. */

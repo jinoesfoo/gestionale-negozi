@@ -253,6 +253,13 @@
       "when": 1796984869064,
       "tag": "0035_billing_sweep_suspended_only",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797104669918,
+      "tag": "0036_shops_purge",
+      "breakpoints": true
     }
   ]
 }

@@ -9,8 +9,10 @@
 // che cambiano l'abbonamento) e `billing.events.retry`, ogni 5 minuti (05 §Lavori periodici); tutti e due accodano avvisi
 // e sincronizzazioni con send() della stessa istanza. billing.sync usa i predefiniti di work() (batchSize 1,
 // localConcurrency 1): con un solo processo worker due sincronizzazioni dello stesso cliente non girano mai insieme
-// (05, nota della riga 120; decisione 5 del piano di BIL-T05). BIL-T07 registra per ultimo `billing.sweep`, ogni ora al
-// minuto 0, che accoda le sincronizzazioni forzate con send() della stessa istanza.
+// (05, nota della riga 120; decisione 5 del piano di BIL-T05). BIL-T07 registra dopo `billing.sweep`, ogni ora al
+// minuto 0, che accoda le sincronizzazioni forzate con send() della stessa istanza. BIL-T09 registra per ultimo
+// `shops.purge`, ogni giorno alle 3:00, senza nuovi tentativi (05 BIL-013), che accoda gli avvisi con send() della
+// stessa istanza.
 import type { PgBoss } from 'pg-boss';
 import type { BillingSyncJobData } from '@/server/billing/sync-queue';
 import { EMAIL_SEND_QUEUE, type EmailJobData, type JobSender } from '@/server/email/enqueue';
@@ -23,6 +25,7 @@ import {
   cleanupLoginFailures,
 } from './cleanup-login-failures';
 import { createEmailSendHandler, type EmailSendDeps } from './email-send';
+import { SHOPS_PURGE_CRON, SHOPS_PURGE_QUEUE, shopsPurgeJob } from './shops-purge';
 import { TRIAL_REMINDERS_CRON, TRIAL_REMINDERS_QUEUE, sendTrialReminders } from './trial-reminders';
 
 export type JobDeps = EmailSendDeps;
@@ -79,4 +82,12 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
   // Senza nuovi tentativi (correzione 3 della revisione di BIL-T07): un annullamento fallito fa terminare il lavoro con
   // errore e lo ripete il giro dell'ora successiva, non le ripetizioni immediate predefinite di pg-boss.
   await boss.schedule(BILLING_SWEEP_QUEUE, BILLING_SWEEP_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
+  // La cancellazione dei negozi chiusi dopo la conservazione, con gli avvisi 3 giorni prima (05 BIL-013); l'esito
+  // (conteggi) resta in pgboss.job. Senza nuovi tentativi (decisione 13 del piano di BIL-T09): un giro non riuscito lo
+  // ripete la notte dopo, che riprova gli avvisi liberati e i negozi rimasti.
+  await boss.work(SHOPS_PURGE_QUEUE, async () => {
+    if (!canSend(boss)) throw new Error(`Lavoro ${SHOPS_PURGE_QUEUE}: l'istanza pg-boss non può accodare email.`);
+    return shopsPurgeJob({ boss });
+  });
+  await boss.schedule(SHOPS_PURGE_QUEUE, SHOPS_PURGE_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
 }

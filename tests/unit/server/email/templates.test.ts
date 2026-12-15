@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import ts from 'typescript';
+import { describe, expect, it, vi } from 'vitest';
+import { platform } from '@/config/platform';
 import { TEMPLATE_NAMES, renderEmail } from '@/server/email/templates';
+import { SHOPS_PURGE_CRON } from '@/server/jobs/shops-purge';
 
 // Modelli delle email in italiano (01 FON-T10, src/server/email/templates/): ogni modello dà oggetto, testo semplice e
 // HTML. Nell'HTML ogni valore è scritto con i caratteri speciali sostituiti, così un indirizzo o un link non diventano
@@ -7,7 +12,7 @@ import { TEMPLATE_NAMES, renderEmail } from '@/server/email/templates';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05 e le quattro email ai titolari di BIL-T07', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014 BIL-013: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05, le quattro email ai titolari di BIL-T07 e i due avvisi della cancellazione dei negozi di BIL-T09', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
@@ -25,6 +30,8 @@ describe('modelli delle email', () => {
         'payment-restored',
         'prova',
         'recovery-phone-changed',
+        'shop-purge-alert',
+        'shop-purge-notice',
         'shop-suspended',
         'trial-ending',
         'two-factor-failures',
@@ -543,6 +550,524 @@ describe('modelli delle email', () => {
       expect(odd.html, name).toContain('Bottega &lt;b&gt;&quot;Rossi&quot;&lt;/b&gt;');
     }
     expect(subjects.size).toBe(OWNER_EMAILS.length);
+  });
+
+  // BIL-T09 (05 BIL-013; decisione 12 del piano): l'avviso della cancellazione a ogni titolare attivo, 3 giorni prima,
+  // e gli avvisi ad ADMIN_ALERT_EMAIL. I dati dell'avviso ai titolari sono { shopName, purgeOn, shopUrl }: il nome del
+  // negozio, il giorno della cancellazione (una data YYYY-MM-DD, scritta gg/mm/aaaa qualunque sia il fuso del processo)
+  // e il link /n/<sottodominio>, che porta alla pagina del negozio chiuso (l'esportazione arriva con OPS-T08).
+  // Nessun segreto. L'avviso all'amministratore ha due tipi: purge_notice (un'email per negozio: id, sottodominio e
+  // giorno) e purge_failed (una per giro: per ogni negozio non riuscito una riga con id, passo in italiano e codice
+  // d'errore, più che cosa controllare); mai nomi di persone né indirizzi. L'avviso ai titolari e purge_notice scrivono
+  // il giorno con l'ora del giro di shops.purge, «a partire dalle 3:00 del gg/mm/aaaa» (correzioni della revisione del
+  // 13/12/2026, punto 1): il lavoro gira alle 3:00 di Roma, e un negozio si cancella a partire da quell'ora. L'ora si
+  // legge qui da SHOPS_PURGE_CRON, che i modelli non importano: se la pianificazione cambia, i test dei due avvisi
+  // falliscono finché il testo non cambia con lei.
+  // Casi aggiunti in fase test il 14/12/2026, dopo una rilettura dei test che cercava comportamenti senza un test:
+  // - oggetto e prima frase dei due avvisi sono fissati per intero, come nelle correzioni della revisione (punto 1):
+  //   l'avviso ai titolari nomina anche gli account delle persone del negozio che non fanno parte di altri negozi e il
+  //   prodotto, purge_notice dice che cosa si cancella (righe nel database, tutte le versioni dei file nell'archivio,
+  //   utenti rimasti senza altri negozi) e ha tre paragrafi, l'ultimo «Non serve nessun intervento…»;
+  // - nell'avviso ai titolari il link sta nel solo paragrafo che dice che nella pagina del negozio c'è il contatto
+  //   dell'assistenza, e nell'HTML è un collegamento <a href>; «i dati non si potranno più recuperare» è una frase
+  //   intera, con la negazione; l'esportazione non compare in nessuna parte (oggetto, testo, HTML) e in nessuna forma
+  //   (esporta-, scaric-, download), finché OPS-T08 non aggiunge la sua frase;
+  // - un giorno della cancellazione che non è AAAA-MM-GG (un istante ISO, gg/mm/aaaa, cifre senza zero, mese o giorno
+  //   00 od oltre misura, uno spazio prima o uno dopo, testo vuoto) è un RangeError nei due avvisi, e un tipo di avviso
+  //   all'amministratore che non esiste è un errore: in tutti e due i casi il messaggio, che finisce nel log di
+  //   email.send, non riporta il valore;
+  // - in purge_failed oggetto e prima frase contano i negozi, al singolare con uno solo; seguono le righe dei negozi,
+  //   nell'ordine degli errori, poi il «che cosa controllare» una volta sola per ogni passo non riuscito, nell'ordine
+  //   del lavoro, anche con più negozi allo stesso passo; il passo avviso, e solo lui, dice di controllare
+  //   purge_notice_sent_at e di azzerarlo con shops_purge_notice_release; ciascuno degli altri passi dice in che stato
+  //   resta il negozio (non toccato; il database intatto e una parte dei file forse già cancellata; i file cancellati e
+  //   le righe ancora nel database) e dove guardare (il Dashboard di Stripe, le variabili S3_, il log del database).
+  // I testi attesi hanno gli apostrofi dei modelli: tipografici (’) negli avvisi all'amministratore, diritti (') in
+  // quello ai titolari, dove nell'HTML diventano &#39;.
+  const PURGE_NOTICE = {
+    shopName: 'Ferramenta Rossi',
+    purgeOn: '2027-01-05',
+    shopUrl: 'https://app.esempio.it/n/ferramenta-rossi',
+  };
+  const PURGED_SHOP = '01937f10-0000-7000-8000-00000000000a';
+  const NOTICE_ALERT = {
+    kind: 'purge_notice',
+    shopId: PURGED_SHOP,
+    subdomain: 'ferramenta-rossi',
+    purgeOn: '2027-01-05',
+  } as const;
+  const PURGE_FAILURES = [
+    { shopId: '01937f10-0000-7000-8000-0000000000a1', step: 'notice', code: 'ECONNREFUSED' },
+    { shopId: '01937f10-0000-7000-8000-0000000000a2', step: 'subscription', code: 'past_due' },
+    { shopId: '01937f10-0000-7000-8000-0000000000a3', step: 'files', code: 'AccessDenied' },
+    { shopId: '01937f10-0000-7000-8000-0000000000a4', step: 'database', code: '55000' },
+  ] as const;
+  /** Il passo di ogni errore, come lo scrive l'avviso purge_failed. */
+  const STEP_NAMES = { notice: 'avviso', subscription: 'abbonamento', files: 'file', database: 'database' } as const;
+
+  /** L'avviso purge_failed con un solo negozio non riuscito (PURGED_SHOP), al passo e con il codice dati. */
+  const singleFailure = (step: keyof typeof STEP_NAMES, code = 'X1') =>
+    renderEmail('shop-purge-alert', {
+      data: { kind: 'purge_failed', failures: [{ shopId: PURGED_SHOP, step, code }] },
+    });
+
+  /**
+   * I paragrafi «che cosa controllare» del testo di un avviso purge_failed: cominciano con «Passo <nome>:», mentre le
+   * righe dei negozi cominciano con «Negozio» e la prima frase con «Il lavoro».
+   */
+  const checkParagraphs = (text: string) => text.split('\n\n').filter((part) => part.startsWith('Passo '));
+
+  /** «Passo <nome>», la parte di un paragrafo «che cosa controllare» prima dei due punti. */
+  const checkStep = (part: string) => part.slice(0, part.indexOf(':'));
+
+  /**
+   * L'ora del giro di una pianificazione «minuto ora * * *», scritta H:MM come negli avvisi: «0 3 * * *» dà «3:00».
+   * Minuto e ora devono essere numeri fissi: con «*», «/», «,» o «-» il giro non ha un'ora sola da scrivere.
+   */
+  function cronHour(cron: string): string {
+    const [minute = '', hour = ''] = cron.trim().split(/\s+/);
+    const fixed = /^\d{1,2}$/;
+    if (!fixed.test(minute) || !fixed.test(hour) || Number(minute) > 59 || Number(hour) > 23) {
+      throw new Error(
+        `La pianificazione ${cron} non ha un minuto e un'ora fissi: gli avvisi non hanno un'ora da scrivere.`,
+      );
+    }
+    return `${Number(hour)}:${String(Number(minute)).padStart(2, '0')}`;
+  }
+
+  it('BIL-013: l’oggetto dell’avviso di cancellazione ai titolari nomina il negozio e il giorno della cancellazione (gg/mm/aaaa)', () => {
+    const email = renderEmail('shop-purge-notice', { data: PURGE_NOTICE });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    expect(email.subject).toContain('05/01/2027');
+  });
+
+  it('BIL-013: l’avviso di cancellazione dice che il negozio è chiuso, che dati e file saranno cancellati quel giorno, con il link alla pagina del negozio, e che dopo la cancellazione i dati non si recuperano; non promette l’esportazione dei dati', () => {
+    const email = renderEmail('shop-purge-notice', { data: PURGE_NOTICE });
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain('05/01/2027');
+      expect(value, part).toContain(PURGE_NOTICE.shopUrl);
+    }
+    expect(email.text).toMatch(/\bchiuso\b/);
+    expect(email.text).toMatch(/\bdati\b/);
+    expect(email.text).toMatch(/\bfile\b/);
+    expect(email.text).toMatch(/cancellat/);
+    expect(email.text).toMatch(/recuper/);
+    // Oggi la pagina del negozio chiuso dice che il gestionale non è più disponibile e di scrivere all'assistenza:
+    // l'avviso non promette un'esportazione che non c'è. La frase sull'esportazione e il suo test li aggiunge OPS-T08,
+    // insieme alla pagina di esportazione.
+    expect(email.text).not.toMatch(/esportazione/i);
+  });
+
+  // Aggiunti in fase test il 14/12/2026, dopo una rilettura dei test che cercava comportamenti senza un test: il caso
+  // qui sopra cerca solo parole («chiuso», «cancellat», «recuper»…), vere anche con una frase tolta, con il senso
+  // rovesciato o con il link scritto come testo semplice.
+  it('BIL-013: l’avviso ai titolari ha l’oggetto e la prima frase delle correzioni della revisione del 13/12/2026 (punto 1): dati e file cancellati a partire dalle <ora> del giorno, insieme agli account delle persone del negozio che non fanno parte di altri negozi', () => {
+    const hour = cronHour(SHOPS_PURGE_CRON);
+    const email = renderEmail('shop-purge-notice', { data: PURGE_NOTICE });
+    expect(email.subject).toBe(
+      `I dati del negozio Ferramenta Rossi saranno cancellati a partire dalle ${hour} del 05/01/2027`,
+    );
+    const first =
+      `Il negozio Ferramenta Rossi su ${platform.productName} è chiuso: a partire dalle ${hour} del 05/01/2027 i ` +
+      'suoi dati e i suoi file saranno cancellati, insieme agli account delle persone del negozio che non fanno ' +
+      'parte di altri negozi.';
+    expect(email.text.split('\n\n')[0]).toBe(first);
+    // Nella frase non ci sono caratteri che escapeHtml sostituisce.
+    expect(email.html).toContain(`<p>${first}</p>`);
+  });
+
+  it('BIL-013: nell’avviso ai titolari il link alla pagina del negozio sta nel paragrafo che dice che lì c’è il contatto dell’assistenza, e nell’HTML è un collegamento <a href>', () => {
+    const email = renderEmail('shop-purge-notice', { data: PURGE_NOTICE });
+    const withLink = email.text.split('\n\n').filter((part) => part.includes(PURGE_NOTICE.shopUrl));
+    expect(withLink).toHaveLength(1);
+    expect(withLink[0]).toMatch(/pagina del negozio/);
+    expect(withLink[0]).toMatch(/assistenza/);
+    // Nell'HTML si legge il contenuto di ciascun paragrafo <p>…</p>, per elemento e non per riga: il caso non dipende
+    // da come la cornice va a capo. La riga del prodotto in fondo ha uno stile (<p style=…>) e non conta; l'oggetto,
+    // nel <title>, non ha il link. Il link di PURGE_NOTICE non ha caratteri da sostituire.
+    const htmlParagraphs = [...email.html.matchAll(/<p>([\s\S]*?)<\/p>/g)].map((match) => match[1] ?? '');
+    const withAnchor = htmlParagraphs.filter((part) => part.includes(PURGE_NOTICE.shopUrl));
+    expect(withAnchor).toHaveLength(1);
+    const anchor = `<a href="${PURGE_NOTICE.shopUrl}">${PURGE_NOTICE.shopUrl}</a>`;
+    expect(withAnchor[0]?.endsWith(` ${anchor}`), withAnchor[0]).toBe(true);
+    // Prima del collegamento solo testo, con «assistenza»: l'apostrofo diritto di «dell'assistenza» nell'HTML diventa
+    // &#39;, quindi si cerca solo la parola.
+    expect(withAnchor[0]).toMatch(/^[^<]*assistenza[^<]*<a href="/);
+  });
+
+  it('BIL-013: l’avviso ai titolari dice, con una frase intera e con la negazione, che dopo la cancellazione i dati non si potranno più recuperare, nel testo e nell’HTML', () => {
+    const email = renderEmail('shop-purge-notice', { data: PURGE_NOTICE });
+    const sentence = 'Dopo la cancellazione i dati non si potranno più recuperare.';
+    expect(email.text.split('\n\n')).toContain(sentence);
+    expect(email.html).toContain(`<p>${sentence}</p>`);
+  });
+
+  it('BIL-013: l’avviso ai titolari non nomina né promette l’esportazione dei dati in nessuna parte (oggetto, testo e HTML) e in nessuna forma (esportare, scaricare, download)', () => {
+    const email = renderEmail('shop-purge-notice', { data: PURGE_NOTICE });
+    // «esporta» prende esportazione, esportare ed esportali; «scaric» prende scarica, scaricare e scaricabile. La frase
+    // sull'esportazione la aggiunge OPS-T08, che cambia questo caso insieme all'ultima riga di quello del contenuto.
+    for (const [part, value] of Object.entries(email)) {
+      expect(value, part).not.toMatch(/esporta|scaric|download/i);
+    }
+  });
+
+  it.each([
+    ['2027-01-05', '05/01/2027'],
+    ['2026-12-31', '31/12/2026'],
+    ['2027-03-28', '28/03/2027'],
+  ])(
+    'BIL-013: nell’avviso di cancellazione il giorno %s si scrive %s, nell’oggetto e nel testo',
+    (purgeOn, written) => {
+      const email = renderEmail('shop-purge-notice', { data: { ...PURGE_NOTICE, purgeOn } });
+      expect(email.subject).toContain(written);
+      expect(email.text).toContain(written);
+    },
+  );
+
+  it.each(['America/Los_Angeles', 'Pacific/Kiritimati'])(
+    'BIL-013: il giorno della cancellazione degli avvisi non dipende dal fuso del processo (%s)',
+    (timeZone) => {
+      vi.stubEnv('TZ', timeZone);
+      try {
+        const notice = renderEmail('shop-purge-notice', { data: PURGE_NOTICE });
+        const alert = renderEmail('shop-purge-alert', { data: NOTICE_ALERT });
+        for (const part of [notice.subject, notice.text, alert.subject, alert.text]) {
+          expect(part).toContain('05/01/2027');
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  // Aggiunto in fase test il 14/12/2026 (stessa rilettura): la guardia del giorno della cancellazione, che nessun caso
+  // provava. Oggi purge_on arriva da to_char(…, 'YYYY-MM-DD'); un valore in un'altra forma scriverebbe un giorno
+  // sbagliato (una Date serializzata in JSON, «2027-01-04T23:00:00.000Z», è la mezzanotte di Roma del 05/01 scritta in
+  // UTC: senza l'ancora di fine la guardia la prenderebbe e l'avviso direbbe 04/01/2027). È un RangeError, in entrambi
+  // gli avvisi (purge_notice passa da purgeStart), e il messaggio, che finisce nel log di email.send e nell'esito del
+  // lavoro, non riporta il valore. La guardia controlla la forma, non il calendario: «2027-02-30» passa, e qui non c'è.
+  // Mese e giorno fuori misura dai due lati (00, oltre 12 o 31): una guardia con due cifre qualsiasi li prenderebbe. Lo
+  // spazio sta da un lato solo, in due casi: senza l'ancora d'inizio passerebbe il primo, senza quella di fine il
+  // secondo, e un modello che togliesse gli spazi prima del controllo li lascerebbe passare tutti e due.
+  const BAD_DAYS: [label: string, purgeOn: string][] = [
+    ['un istante ISO (la mezzanotte di Roma del 05/01 scritta in UTC)', '2027-01-04T23:00:00.000Z'],
+    ['una data gg/mm/aaaa', '05/01/2027'],
+    ['mese e giorno senza zero', '2027-1-5'],
+    ['un mese oltre il 12', '2027-13-05'],
+    ['un mese 00', '2027-00-05'],
+    ['un giorno oltre il 31', '2027-01-32'],
+    ['un giorno 00', '2027-01-00'],
+    ['uno spazio prima', ' 2027-01-05'],
+    ['uno spazio dopo', '2027-01-05 '],
+    ['un testo vuoto', ''],
+  ];
+
+  it.each(BAD_DAYS)(
+    'BIL-013: un giorno della cancellazione non nella forma AAAA-MM-GG (%s) è un RangeError senza il valore nel messaggio, nell’avviso ai titolari e nell’avviso purge_notice',
+    (_label, purgeOn) => {
+      const renders = {
+        'shop-purge-notice': () => renderEmail('shop-purge-notice', { data: { ...PURGE_NOTICE, purgeOn } }),
+        'shop-purge-alert': () => renderEmail('shop-purge-alert', { data: { ...NOTICE_ALERT, purgeOn } }),
+      };
+      for (const [template, render] of Object.entries(renders)) {
+        let thrown: unknown;
+        try {
+          render();
+        } catch (error) {
+          thrown = error;
+        }
+        expect(thrown, template).toBeInstanceOf(RangeError);
+        expect((thrown as Error).message, template).toMatch(/AAAA-MM-GG/);
+        if (purgeOn.trim() !== '') expect((thrown as Error).message, template).not.toContain(purgeOn.trim());
+      }
+    },
+  );
+
+  it('BIL-013: nell’HTML dell’avviso di cancellazione il nome del negozio e il link hanno i caratteri speciali sostituiti', () => {
+    const shopName = 'Bottega <b>"Rossi"</b> & figli';
+    const shopUrl = 'https://app.esempio.it/n/bottega?x=1&y="2"<3>';
+    const email = renderEmail('shop-purge-notice', { data: { ...PURGE_NOTICE, shopName, shopUrl } });
+    expect(email.text).toContain(shopName);
+    expect(email.text).toContain(shopUrl);
+    expect(email.html).not.toContain(shopName);
+    expect(email.html).not.toContain('<b>');
+    expect(email.html).not.toContain('<3>');
+    expect(email.html).toContain('Bottega &lt;b&gt;&quot;Rossi&quot;&lt;/b&gt; &amp; figli');
+    expect(email.html).toContain('https://app.esempio.it/n/bottega?x=1&amp;y=&quot;2&quot;&lt;3&gt;');
+  });
+
+  it('BIL-013: l’avviso purge_notice all’amministratore ha nell’oggetto sottodominio e giorno della cancellazione (gg/mm/aaaa), e nel testo id del negozio, sottodominio e giorno', () => {
+    const email = renderEmail('shop-purge-alert', { data: NOTICE_ALERT });
+    expect(email.subject).toContain('ferramenta-rossi');
+    expect(email.subject).toContain('05/01/2027');
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain(PURGED_SHOP);
+      expect(value, part).toContain('ferramenta-rossi');
+      expect(value, part).toContain('05/01/2027');
+    }
+    expect(email.text).toMatch(/cancell/i);
+  });
+
+  // Aggiunto in fase test il 14/12/2026 (stessa rilettura): il caso qui sopra controlla solo id, sottodominio, giorno e
+  // «cancell», veri anche con un oggetto qualunque o con la frase ridotta a «sarà cancellato».
+  it('BIL-013: l’avviso purge_notice all’amministratore ha l’oggetto e la prima frase delle correzioni della revisione del 13/12/2026 (punto 1): righe nel database, tutte le versioni dei file nell’archivio e utenti rimasti senza altri negozi', () => {
+    const hour = cronHour(SHOPS_PURGE_CRON);
+    const email = renderEmail('shop-purge-alert', { data: NOTICE_ALERT });
+    expect(email.subject).toBe(`Negozio ferramenta-rossi: cancellazione a partire dalle ${hour} del 05/01/2027`);
+    // «nell’archivio» con l’apostrofo tipografico (U+2019), come nel modello e nella specifica: escapeHtml non lo
+    // sostituisce, mentre uno diritto nell'HTML diventerebbe &#39;.
+    const first =
+      `Il negozio chiuso ferramenta-rossi sarà cancellato a partire dalle ${hour} del 05/01/2027: le sue righe nel ` +
+      'database, tutte le versioni dei suoi file nell’archivio e gli utenti rimasti senza altri negozi.';
+    const parts = email.text.split('\n\n');
+    expect(parts[0]).toBe(first);
+    expect(email.html).toContain(`<p>${first}</p>`);
+    // Dopo la riga con id e sottodominio, il terzo e ultimo paragrafo dice che non serve nessun intervento.
+    expect(parts).toHaveLength(3);
+    expect(parts[2]).toMatch(/^Non serve nessun intervento/);
+  });
+
+  it.each([
+    ['l’avviso ai titolari', () => renderEmail('shop-purge-notice', { data: PURGE_NOTICE })],
+    ['l’avviso purge_notice all’amministratore', () => renderEmail('shop-purge-alert', { data: NOTICE_ALERT })],
+  ])(
+    'BIL-013: %s scrive «a partire dalle <ora> del 05/01/2027», con l’ora del giro letta da SHOPS_PURGE_CRON (H:MM), nell’oggetto, nel testo e nell’HTML, e in ciascuna di queste parti ogni «05/01/2027» è preceduto da «<ora> del »',
+    (_template, render) => {
+      const hour = cronHour(SHOPS_PURGE_CRON);
+      const email = render();
+      for (const [part, value] of [
+        ['oggetto', email.subject],
+        ['testo', email.text],
+        ['HTML', email.html],
+      ] as const) {
+        expect(value, part).toContain(`a partire dalle ${hour} del 05/01/2027`);
+        // Nessun «il 05/01/2027» rimasto: ogni volta che compare, il giorno porta l'ora del giro.
+        expect(occurrences(value, '05/01/2027'), part).toBe(occurrences(value, `${hour} del 05/01/2027`));
+      }
+    },
+  );
+
+  // Aggiunto in fase test dopo una rilettura indipendente dei test (05 BIL-T09, correzioni della revisione del
+  // 13/12/2026, punto 3): l'ora è quella fissa del giro, non un istante. Un'ora calcolata da un istante con uno scarto
+  // fisso, o con il fuso del processo, darebbe 3:00 il 05/01/2027 e un'altra ora con l'ora legale o in un altro fuso.
+  it.each([
+    ['shop-purge-notice', '2027-03-28', '28/03/2027'],
+    ['shop-purge-notice', '2027-07-05', '05/07/2027'],
+    ['shop-purge-alert', '2027-03-28', '28/03/2027'],
+    ['shop-purge-alert', '2027-07-05', '05/07/2027'],
+  ] as const)(
+    'BIL-013: %s con il giorno %s scrive «a partire dalle <ora> del %s» anche con l’ora legale e qualunque sia il fuso del processo: l’ora è quella fissa del giro, non calcolata da un istante',
+    (template, purgeOn, written) => {
+      const hour = cronHour(SHOPS_PURGE_CRON);
+      for (const timeZone of [undefined, 'America/Los_Angeles', 'Pacific/Kiritimati']) {
+        if (timeZone !== undefined) vi.stubEnv('TZ', timeZone);
+        try {
+          // L'email si rende dopo aver cambiato il fuso del processo.
+          const email =
+            template === 'shop-purge-notice'
+              ? renderEmail('shop-purge-notice', { data: { ...PURGE_NOTICE, purgeOn } })
+              : renderEmail('shop-purge-alert', { data: { ...NOTICE_ALERT, purgeOn } });
+          for (const [part, value] of [
+            ['oggetto', email.subject],
+            ['testo', email.text],
+            ['HTML', email.html],
+          ] as const) {
+            const where = `${timeZone ?? 'fuso del processo'}, ${part}`;
+            expect(value, where).toContain(`a partire dalle ${hour} del ${written}`);
+            expect(occurrences(value, written), where).toBe(occurrences(value, `${hour} del ${written}`));
+          }
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
+    },
+  );
+
+  // Aggiunto in fase test dopo una rilettura indipendente dei test: la regola è del punto 1 delle correzioni («i
+  // modelli non dipendono dai lavori»), e il testo delle email non la mostra. Gli import si leggono con TypeScript,
+  // come nei test di architettura: i commenti che citano src/server/jobs/ non contano.
+  it('BIL-013: i modelli delle email non importano dai lavori (src/server/jobs/): l’ora degli avvisi non si legge da SHOPS_PURGE_CRON nel modello', () => {
+    const dir = join(import.meta.dirname, '..', '..', '..', '..', 'src', 'server', 'email', 'templates');
+    const files = readdirSync(dir).filter((name) => /\.tsx?$/.test(name));
+    const imports = new Map(
+      files.map((name) => [
+        name,
+        ts.preProcessFile(readFileSync(join(dir, name), 'utf8'), true, true).importedFiles.map((file) => file.fileName),
+      ]),
+    );
+    // Il controllo non passa a vuoto: legge i modelli degli avvisi e trova i loro import.
+    expect(files).toEqual(expect.arrayContaining(['shop-purge-notice.ts', 'shop-purge-alert.ts']));
+    expect(imports.get('shop-purge-notice.ts')).toContain('./compose');
+    expect(imports.get('shop-purge-alert.ts')).toContain('./shop-purge-notice');
+    const fromJobs = [...imports].flatMap(([name, specifiers]) =>
+      specifiers
+        .filter((specifier) => specifier.split('/').includes('jobs'))
+        .map((specifier) => `${name}: ${specifier}`),
+    );
+    expect(fromJobs).toEqual([]);
+  });
+
+  it('BIL-013: l’avviso purge_failed dice nell’oggetto quante cancellazioni non sono riuscite e ha una riga per negozio con id, passo in italiano (avviso, abbonamento, file, database) e codice d’errore, più che cosa controllare', () => {
+    const email = renderEmail('shop-purge-alert', { data: { kind: 'purge_failed', failures: PURGE_FAILURES } });
+    expect(email.subject).toMatch(/\b4\b/);
+    expect(email.subject).toMatch(/cancell/i);
+    const lines = email.text.split('\n');
+    for (const failure of PURGE_FAILURES) {
+      const own = lines.filter((line) => line.includes(failure.shopId));
+      expect(own, `una riga per ${failure.shopId}`).toHaveLength(1);
+      expect(own[0], failure.step).toContain(STEP_NAMES[failure.step]);
+      expect(own[0], failure.step).toContain(failure.code);
+      expect(email.html).toContain(failure.shopId);
+      expect(email.html).toContain(failure.code);
+    }
+    expect(email.text).toMatch(/controll/i);
+
+    const single = renderEmail('shop-purge-alert', { data: { kind: 'purge_failed', failures: [PURGE_FAILURES[2]] } });
+    expect(single.subject).toMatch(/\b1\b/);
+    expect(single.text).toContain(PURGE_FAILURES[2].shopId);
+  });
+
+  // Aggiunti in fase test il 14/12/2026 (stessa rilettura): il caso qui sopra ha un negozio per passo, già nell'ordine
+  // del lavoro, e cerca solo «controll»: non distingue un controllo per passo da uno per errore o dai quattro sempre
+  // presenti, non guarda il singolare e non dice che cosa contiene ciascun controllo.
+  it('BIL-013: nell’avviso purge_failed il «che cosa controllare» compare una volta sola per ciascun passo non riuscito, nell’ordine del lavoro, dopo le righe dei negozi (nell’ordine degli errori), anche con più negozi allo stesso passo e con gli errori in un altro ordine; oggetto e prima frase contano i negozi, al singolare con uno solo', () => {
+    const failures = [
+      { shopId: '01937f10-0000-7000-8000-0000000000b1', step: 'database', code: '55P03' },
+      { shopId: '01937f10-0000-7000-8000-0000000000b2', step: 'files', code: 'SlowDown' },
+      { shopId: '01937f10-0000-7000-8000-0000000000b3', step: 'database', code: 'P0002' },
+      { shopId: '01937f10-0000-7000-8000-0000000000b4', step: 'notice', code: 'Error' },
+    ] as const;
+    const email = renderEmail('shop-purge-alert', { data: { kind: 'purge_failed', failures } });
+    const paragraphs = email.text.split('\n\n');
+    expect(email.subject).toBe('Negozi chiusi: 4 cancellazioni non riuscite');
+    expect(paragraphs[0]).toBe('Il lavoro shops.purge non è riuscito ad avvisare o a cancellare 4 negozi chiusi.');
+    expect(paragraphs.slice(1, 5)).toEqual(
+      failures.map(
+        (failure) => `Negozio ${failure.shopId}: passo ${STEP_NAMES[failure.step]}, codice ${failure.code}.`,
+      ),
+    );
+    // Poi i controlli, e nient'altro: il passo abbonamento non è fallito e non ha il suo.
+    expect(paragraphs.slice(5).map(checkStep)).toEqual(['Passo avviso', 'Passo file', 'Passo database']);
+
+    for (const step of ['notice', 'subscription', 'files', 'database'] as const) {
+      const single = singleFailure(step);
+      expect(single.subject, step).toBe('Negozi chiusi: 1 cancellazione non riuscita');
+      expect(single.text.split('\n\n')[0], step).toBe(
+        'Il lavoro shops.purge non è riuscito ad avvisare o a cancellare 1 negozio chiuso.',
+      );
+      expect(checkParagraphs(single.text).map(checkStep), step).toEqual([`Passo ${STEP_NAMES[step]}`]);
+    }
+  });
+
+  it('BIL-013: nell’avviso purge_failed il passo avviso dice come rimediare a un avviso rimasto prenotato: controllare purge_notice_sent_at del negozio e azzerarlo con shops_purge_notice_release; gli altri passi non lo dicono', () => {
+    const email = singleFailure('notice', 'ECONNREFUSED');
+    const check = checkParagraphs(email.text).find((part) => part.startsWith('Passo avviso:'));
+    expect(check).toBeDefined();
+    expect(check).toContain('purge_notice_sent_at');
+    expect(check).toContain('shops_purge_notice_release');
+    // «_» non è fra i caratteri che escapeHtml sostituisce.
+    expect(email.html).toContain('purge_notice_sent_at');
+    expect(email.html).toContain('shops_purge_notice_release');
+    for (const step of ['subscription', 'files', 'database'] as const) {
+      const other = singleFailure(step);
+      expect(other.text, step).not.toContain('purge_notice_sent_at');
+      expect(other.text, step).not.toContain('shops_purge_notice_release');
+    }
+  });
+
+  // Il passo avviso ha il caso qui sopra; per gli altri tre le frasi chiave del loro «che cosa controllare»: in che
+  // stato resta il negozio (che cosa è già cancellato e che cosa no) e dove guardare. Nessuna ha caratteri che
+  // escapeHtml sostituisce.
+  it.each([
+    ['subscription', ['il negozio non è stato toccato', 'Dashboard di Stripe']],
+    [
+      'files',
+      ['il database del negozio non è stato toccato', 'una parte dei file potrebbe essere già cancellata', 'S3_'],
+    ],
+    [
+      'database',
+      [
+        'i file del negozio sono stati cancellati',
+        'le righe del negozio sono ancora nel database',
+        'il log del worker e quello del database',
+      ],
+    ],
+  ] as const)(
+    'BIL-013: nell’avviso purge_failed il «che cosa controllare» del passo %s dice all’amministratore in che stato resta il negozio e dove guardare, nel testo e nell’HTML',
+    (step, phrases) => {
+      const email = singleFailure(step);
+      const checks = checkParagraphs(email.text);
+      expect(checks).toHaveLength(1);
+      for (const phrase of phrases) {
+        expect(checks[0], phrase).toContain(phrase);
+        expect(email.html, phrase).toContain(phrase);
+      }
+    },
+  );
+
+  it('BIL-013: gli avvisi all’amministratore non contengono indirizzi email, e i due tipi hanno oggetti diversi', () => {
+    const notice = renderEmail('shop-purge-alert', { data: NOTICE_ALERT });
+    const failed = renderEmail('shop-purge-alert', { data: { kind: 'purge_failed', failures: PURGE_FAILURES } });
+    expect(notice.subject).not.toBe(failed.subject);
+    for (const [kind, email] of [
+      ['purge_notice', notice],
+      ['purge_failed', failed],
+    ] as const) {
+      for (const [part, value] of Object.entries(email)) expect(value, `${kind}, ${part}`).not.toContain('@');
+    }
+  });
+
+  it('BIL-013: nell’HTML dell’avviso purge_failed il codice d’errore ha i caratteri speciali sostituiti', () => {
+    const code = '<b>Rifiutato</b>&';
+    const email = renderEmail('shop-purge-alert', {
+      data: { kind: 'purge_failed', failures: [{ shopId: PURGED_SHOP, step: 'database', code }] },
+    });
+    expect(email.text).toContain(code);
+    expect(email.html).not.toContain('<b>');
+    expect(email.html).toContain('&lt;b&gt;Rifiutato&lt;/b&gt;&amp;');
+  });
+
+  it('BIL-013: l’avviso ai titolari e i due avvisi all’amministratore non scrivono undefined, null né NaN, e il loro testo semplice non ha marcatori HTML', () => {
+    const emails = {
+      'shop-purge-notice': renderEmail('shop-purge-notice', { data: PURGE_NOTICE }),
+      'shop-purge-alert purge_notice': renderEmail('shop-purge-alert', { data: NOTICE_ALERT }),
+      'shop-purge-alert purge_failed': renderEmail('shop-purge-alert', {
+        data: { kind: 'purge_failed', failures: PURGE_FAILURES },
+      }),
+    };
+    for (const [template, email] of Object.entries(emails)) {
+      for (const [part, value] of Object.entries(email)) {
+        // Con i confini di parola: «nulla» o «annullare» non sono valori vuoti.
+        expect(value, `${template}, ${part}`).not.toMatch(/\b(undefined|null|NaN)\b/);
+      }
+      expect(email.text, `${template}: testo semplice`).not.toMatch(/<[a-z/][^>]*>/i);
+      expect(email.html, `${template}: HTML`).toMatch(/<[a-z][^>]*>/i);
+    }
+  });
+
+  // Aggiunto in fase test il 14/12/2026 (stessa rilettura): il ramo default di shop-purge-alert, per dati arrivati dal
+  // lavoro email.send con un tipo che non esiste. Lo switch copre già tutti i tipi, quindi senza quel ramo il typecheck
+  // resta verde e il modello restituirebbe undefined senza errore.
+  it('BIL-013: un avviso all’amministratore di un tipo che non esiste è un errore, senza il tipo nel messaggio', () => {
+    for (const data of [{ kind: 'purge_done_x7' }, {}]) {
+      const where = JSON.stringify(data);
+      let thrown: unknown;
+      try {
+        renderEmail('shop-purge-alert', { data } as never);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown, where).toBeInstanceOf(Error);
+      expect((thrown as Error).message, where).toMatch(/sconosciuto/);
+      expect((thrown as Error).message, where).not.toContain('purge_done_x7');
+    }
   });
 
   it('FON-011: un modello sconosciuto è un errore', () => {

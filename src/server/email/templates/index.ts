@@ -6,7 +6,8 @@
 // (ACC-013). ACC-T04b aggiunge l'avviso del numero di telefono di recupero cambiato (ACC-006). ACC-T06 aggiunge l'invito
 // di un membro nel negozio (ACC-020). MOD-T02 aggiunge il promemoria della prova che sta per finire (04 MOD-008).
 // BIL-T05 aggiunge l'avviso di fatturazione ad ADMIN_ALERT_EMAIL (05 BIL-018, §Lavoro `billing.sync`). BIL-T07 aggiunge le
-// quattro email ai titolari sullo stato dei pagamenti (05 BIL-010, BIL-011, BIL-014).
+// quattro email ai titolari sullo stato dei pagamenti (05 BIL-010, BIL-011, BIL-014). BIL-T09 aggiunge l'avviso della
+// cancellazione del negozio ai titolari e gli avvisi della cancellazione dei negozi ad ADMIN_ALERT_EMAIL (05 BIL-013).
 import { billingAlert, type BillingAlertInput } from './billing-alert';
 import {
   paymentFailed,
@@ -31,6 +32,8 @@ import { passwordReset, type PasswordResetInput } from './password-reset';
 import { passwordResetDone, type PasswordResetDoneInput } from './password-reset-done';
 import { prova, type ProvaInput } from './prova';
 import { recoveryPhoneChanged, type RecoveryPhoneChangedInput } from './recovery-phone-changed';
+import { shopPurgeAlert, type ShopPurgeAlertInput } from './shop-purge-alert';
+import { shopPurgeNotice, type ShopPurgeNoticeInput } from './shop-purge-notice';
 import { trialEnding, type TrialEndingInput } from './trial-ending';
 import { twoFactorFailures, type TwoFactorFailuresInput } from './two-factor-failures';
 
@@ -57,6 +60,8 @@ export interface TemplateInputs {
   'payment-restored': ShopBillingInput;
   prova: ProvaInput;
   'recovery-phone-changed': RecoveryPhoneChangedInput;
+  'shop-purge-alert': ShopPurgeAlertInput;
+  'shop-purge-notice': ShopPurgeNoticeInput;
   'shop-suspended': ShopBillingInput;
   'trial-ending': TrialEndingInput;
   'two-factor-failures': TwoFactorFailuresInput;
@@ -80,6 +85,8 @@ const TEMPLATES: { [K in TemplateName]: (input: TemplateInputs[K]) => RenderedEm
   'payment-restored': paymentRestored,
   prova,
   'recovery-phone-changed': recoveryPhoneChanged,
+  'shop-purge-alert': shopPurgeAlert,
+  'shop-purge-notice': shopPurgeNotice,
   'shop-suspended': shopSuspended,
   'trial-ending': trialEnding,
   'two-factor-failures': twoFactorFailures,

@@ -291,4 +291,19 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Registrato nella stessa transazione con la riga di piattaforma billing_customer_reset (cliente, abbonamento e ' +
       'stato del negozio di prima, stato di dopo; correzione 3 della terza revisione di BIL-T07).',
   },
+  // BIL-T09 (05 BIL-013 e note del piano, decisioni 1 e 2; 02 shops_to_purge e shops_purge_notice_release; 08 OPS-020).
+  {
+    write:
+      'shops.purge_notice_sent_at, prenotata da shops_to_purge per l’avviso prima della cancellazione (lavoro ' +
+      'shops.purge)',
+    reason:
+      'Riserva tecnica dell’invio degli avvisi, senza cambio di stato del negozio: la cancellazione si registra con ' +
+      'la riga di piattaforma shop_purged.',
+  },
+  {
+    write:
+      'shops.purge_notice_sent_at, azzerata da shops_purge_notice_release quando un avviso non si accoda (lavoro ' +
+      'shops.purge)',
+    reason: 'Rilascio della stessa riserva, perché l’avviso si riprovi al giro dopo: nessun cambio di stato.',
+  },
 ];
