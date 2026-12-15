@@ -4,7 +4,8 @@
 // (?da=abbonamento, dopo FISCAL_DATA_REQUIRED) chiede di completare i dati fiscali.
 import { requireShopAccess } from '@/server/auth/access';
 import { can } from '@/server/auth/permissions';
-import { shopFiscalData } from '@/server/billing/shop-pages';
+import { billingNoticeFor, shopFiscalData } from '@/server/billing/shop-pages';
+import { BillingNoticeBanner } from '../billing-notice';
 import { saveFiscalData } from './actions';
 import { FiscalForm, type FiscalValues } from './fiscal-form';
 
@@ -21,6 +22,7 @@ export default async function SettingsPage({
   const ctx = await requireShopAccess(slug, { action: 'settings.view' });
   const query = await searchParams;
   const fiscal = await shopFiscalData(ctx);
+  const notice = await billingNoticeFor(ctx);
   const address = fiscal.address ?? {};
   const values: FiscalValues = {
     legalName: text(fiscal.legalName),
@@ -36,6 +38,7 @@ export default async function SettingsPage({
 
   return (
     <main>
+      <BillingNoticeBanner notice={notice} slug={ctx.shop.subdomain} canViewBilling={can(ctx.role, 'billing.view')} />
       <h1>Impostazioni</h1>
       {query.da === 'abbonamento' ? (
         <p role="status">Completa i dati fiscali del negozio per attivare l’abbonamento.</p>

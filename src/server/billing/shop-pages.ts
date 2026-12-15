@@ -7,6 +7,7 @@
 // - saveShopFiscalData: salva i dati fiscali controllati con la riga shop_fiscal_data_updated (before/after dei soli
 //   campi fiscali) nella stessa transazione; se nulla cambia non scrive nulla.
 import { isDeepStrictEqual } from 'node:util';
+import { sql } from 'drizzle-orm';
 import { plans } from '@/config/plans';
 import { audit } from '@/server/audit';
 import type { AccessAuditMeta, ShopAccessCtx } from '@/server/auth/access';
@@ -20,6 +21,7 @@ import {
 import { withShop } from '@/server/db/context';
 import { FINAL_SUBSCRIPTION_STATUSES } from './checkout';
 import type { FiscalData } from './fiscal-data';
+import { type BillingNotice, billingNotice } from './notice';
 
 export interface SubscriptionPageState {
   /** Lo stato del negozio (shops.status). */
@@ -94,4 +96,29 @@ export async function saveShopFiscalData(ctx: ShopAccessCtx, data: FiscalData, m
       userAgent: meta.userAgent,
     });
   });
+}
+
+/**
+ * Il contenuto del banner di fatturazione per il negozio del contesto (05 BIL-010, BIL-011; decisione 2 del piano di
+ * BIL-T07: lo mostrano le pagine, che hanno già fatto il controllo d'accesso). Negli stati senza banner non legge nulla;
+ * in payment_failed e suspended legge grace_started_at e graceDays (platform_config_get, U) in sola lettura.
+ */
+export async function billingNoticeFor(ctx: ShopAccessCtx, now: Date = new Date()): Promise<BillingNotice | null> {
+  const status = ctx.shop.status;
+  if (status !== 'payment_failed' && status !== 'suspended') return null;
+  const saved = await withShop({ ...ctx, readOnly: true }, async (tx) => {
+    const shop = await tx.execute<{ grace_started_at: Date | string | null }>(
+      sql`SELECT grace_started_at FROM public.shops WHERE id = ${ctx.shopId}::uuid`,
+    );
+    const config = await tx.execute<{ value: unknown }>(
+      sql`SELECT value FROM public.platform_config_get() WHERE key = 'graceDays'`,
+    );
+    const value = shop.rows[0]?.grace_started_at ?? null;
+    return {
+      graceStartedAt: value === null ? null : value instanceof Date ? value : new Date(value),
+      graceDays: Number(config.rows[0]?.value),
+    };
+  });
+  const { graceStartedAt, graceDays } = saved;
+  return billingNotice({ status, graceStartedAt, graceDays: Number.isFinite(graceDays) ? graceDays : 7, now });
 }

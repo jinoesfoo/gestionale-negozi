@@ -50,6 +50,7 @@ const PLATFORM_FUNCTIONS: readonly (readonly [signature: string, roles: Role[]])
   ['admin_reopen_shop(uuid)', U],
   ['shops_to_purge(int)', W],
   ['purge_shop(uuid)', W],
+  ['shops_purge_notice_release(uuid)', W],
   ['trials_ending(int)', W],
   ['admin_create_shop(text, text, text, text, text, text, text, jsonb, boolean)', U],
   ['admin_list_shops(text, int, int)', U],
@@ -109,6 +110,13 @@ const MUST_EXIST = [
   'stripe_events_exhausted()',
   'stripe_disputes_with_failure(text[])',
   'billing_state_for_update(uuid)',
+  // BIL-T07: i negozi del controllo orario billing.sweep (05 §Lavori periodici; 02, riga 144).
+  'shops_in_billing_sweep()',
+  // BIL-T09: i negozi da avvisare o cancellare, la cancellazione e il rilascio dell'avviso non accodato (05 BIL-013;
+  // note del piano, decisioni 1, 2, 3 e 14; 02, righe 150-152).
+  'shops_to_purge(int)',
+  'purge_shop(uuid)',
+  'shops_purge_notice_release(uuid)',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -195,8 +203,8 @@ async function checkPlatformFunctions(client: OwnerClient): Promise<string[]> {
 }
 
 describe('funzioni di piattaforma', () => {
-  it('NEG-006: l’elenco trascritto ha 43 firme distinte (BIL-T05 aggiunge stripe_disputes_with_failure e billing_state_for_update), con tipi che esistono in PostgreSQL', async () => {
-    expect(new Set(SIGNATURES).size).toBe(43);
+  it('NEG-006 BIL-013: l’elenco trascritto ha 44 firme distinte (BIL-T09 aggiunge shops_purge_notice_release), con tipi che esistono in PostgreSQL', async () => {
+    expect(new Set(SIGNATURES).size).toBe(44);
     const types = [
       ...new Set(
         SIGNATURES.flatMap((signature) =>
@@ -243,7 +251,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006 BIL-008 BIL-009 BIL-018: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02, di BIL-T02 e di BIL-T05 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record, billing_apply_state, billing_sync_modules, stripe_events_pending, stripe_events_mark, stripe_events_pending_customers, stripe_events_set_customer, stripe_events_exhausted, stripe_disputes_with_failure, billing_state_for_update)', async () => {
+  it('NEG-006 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006 BIL-008 BIL-009 BIL-018 BIL-011 BIL-013: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02, di BIL-T02, di BIL-T05, di BIL-T07 e di BIL-T09 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record, billing_apply_state, billing_sync_modules, stripe_events_pending, stripe_events_mark, stripe_events_pending_customers, stripe_events_set_customer, stripe_events_exhausted, stripe_disputes_with_failure, billing_state_for_update, shops_in_billing_sweep, shops_to_purge, purge_shop, shops_purge_notice_release)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

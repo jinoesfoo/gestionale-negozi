@@ -20,11 +20,17 @@ import { registerJobs } from '@/server/jobs/registry';
 // '*/5 * * * *', null, { tz: 'Europe/Rome' }) (05 §Lavori periodici). I due gestori chiamano billingSyncJob(data,
 // { boss }) per ogni lavoro preso dalla coda e billingEventsRetryJob({ boss }) una volta, con la stessa istanza pg-boss,
 // che serve ad accodare le sincronizzazioni e gli avvisi; qui sono finti, il lavoro vero lo provano i test del worker.
+// BIL-T09 aggiunge per ultimo `shops.purge` (05 BIL-013 e §Lavori periodici; decisione 13 del piano), registrato insieme
+// alla sua pianificazione: ogni giorno alle 3:00 di Roma, senza nuovi tentativi, schedule('shops.purge', '0 3 * * *',
+// null, { tz: 'Europe/Rome', retryLimit: 0 }): un giro non riuscito lo ripete la notte dopo. Il gestore chiama
+// shopsPurgeJob({ boss }) una volta, con la stessa istanza pg-boss che accoda gli avvisi, e senza send() fallisce.
 
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_QUEUE = 'modules.trialReminders';
 const SYNC_QUEUE = 'billing.sync';
 const RETRY_QUEUE = 'billing.events.retry';
+const SWEEP_QUEUE = 'billing.sweep';
+const PURGE_QUEUE = 'shops.purge';
 
 const cleanupLoginFailures = vi.hoisted(() => vi.fn(async () => ({})));
 const sendTrialReminders = vi.hoisted(() => vi.fn(async () => ({ trials: 0, emails: 0 })));
@@ -33,6 +39,12 @@ const billingSyncJob = vi.hoisted(() =>
 );
 const billingEventsRetryJob = vi.hoisted(() =>
   vi.fn<(deps: unknown) => Promise<unknown>>(async () => ({ enqueued: 0 })),
+);
+const billingSweepJob = vi.hoisted(() =>
+  vi.fn<(deps: unknown) => Promise<unknown>>(async () => ({ enqueued: 0, canceled: 0, skipped: 0 })),
+);
+const shopsPurgeJob = vi.hoisted(() =>
+  vi.fn<(deps: unknown) => Promise<unknown>>(async () => ({ notified: 0, purged: 0, failed: 0 })),
 );
 // vi.mock sale in cima al file, prima degli import: il registro riceve i gestori finti.
 vi.mock('@/server/jobs/cleanup-login-failures', async (importOriginal) => ({
@@ -50,6 +62,16 @@ vi.mock('@/server/jobs/billing-sync', async (importOriginal) => ({
 vi.mock('@/server/jobs/billing-events-retry', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   billingEventsRetryJob,
+}));
+// BIL-T07: il controllo orario billing.sweep (05 §Lavori periodici), pianificato ogni ora al minuto 0 nel fuso di Roma.
+vi.mock('@/server/jobs/billing-sweep', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  billingSweepJob,
+}));
+// BIL-T09: la cancellazione dei negozi shops.purge (05 BIL-013), pianificata ogni giorno alle 3:00 nel fuso di Roma.
+vi.mock('@/server/jobs/shops-purge', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  shopsPurgeJob,
 }));
 
 function fakeBoss() {
@@ -70,7 +92,7 @@ function handlerOf(boss: ReturnType<typeof fakeBoss>, queue: string) {
 }
 
 describe('registro dei lavori', () => {
-  it('FON-011 ACC-004 MOD-008 BIL-006: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync e billing.events.retry', async () => {
+  it('FON-011 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep e shops.purge', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     expect(boss.work.mock.calls.map(([name]) => name)).toEqual([
@@ -79,6 +101,8 @@ describe('registro dei lavori', () => {
       TRIAL_QUEUE,
       SYNC_QUEUE,
       RETRY_QUEUE,
+      SWEEP_QUEUE,
+      PURGE_QUEUE,
     ]);
     expect(boss.work).toHaveBeenCalledWith(
       'email.send',
@@ -112,12 +136,12 @@ describe('registro dei lavori', () => {
     expect(calls).toEqual([[TRIAL_QUEUE, '0 9 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
   });
 
-  it('FON-003 ACC-004 MOD-008 BIL-006: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders e billing.events.retry', async () => {
+  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders, billing.events.retry, billing.sweep e shops.purge', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     const workers = new Set(boss.work.mock.calls.map(([name]) => name));
     expect(boss.schedule.mock.calls.map(([name]) => name).sort()).toEqual(
-      [CLEANUP_QUEUE, TRIAL_QUEUE, RETRY_QUEUE].sort(),
+      [CLEANUP_QUEUE, TRIAL_QUEUE, RETRY_QUEUE, SWEEP_QUEUE, PURGE_QUEUE].sort(),
     );
     for (const [name] of boss.schedule.mock.calls) expect(workers.has(name), name).toBe(true);
   });
@@ -197,5 +221,65 @@ describe('registro dei lavori', () => {
     const [args] = billingEventsRetryJob.mock.calls[0] as unknown as [{ boss: unknown }];
     expect(args.boss).toBe(boss);
     expect(result).toEqual({ enqueued: 2 });
+  });
+
+  it('BIL-011 BIL-012: pianifica una sola volta billing.sweep, ogni ora al minuto 0 nel fuso di Roma (cron 0 * * * *, tz Europe/Rome) e senza nuovi tentativi (retryLimit 0, correzione 3 della revisione)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === SWEEP_QUEUE);
+    expect(calls).toEqual([[SWEEP_QUEUE, '0 * * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
+  });
+
+  it('BIL-011 BIL-012: il gestore registrato per billing.sweep esegue il controllo una volta per il lavoro pianificato, con la stessa istanza pg-boss, e restituisce il suo esito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, SWEEP_QUEUE);
+    billingSweepJob.mockClear();
+    billingSweepJob.mockResolvedValueOnce({ enqueued: 3, canceled: 1, skipped: 0 });
+    const result = await handler([{ id: 'lavoro-di-prova', name: SWEEP_QUEUE, data: null }]);
+    expect(billingSweepJob).toHaveBeenCalledTimes(1);
+    const [args] = billingSweepJob.mock.calls[0] as unknown as [{ boss: unknown }];
+    expect(args.boss).toBe(boss);
+    expect(result).toEqual({ enqueued: 3, canceled: 1, skipped: 0 });
+  });
+
+  it('BIL-013: pianifica una sola volta shops.purge, ogni giorno alle 3:00 di Roma (cron 0 3 * * *, tz Europe/Rome), senza nuovi tentativi (retryLimit 0): un giro non riuscito lo ripete la notte dopo', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === PURGE_QUEUE);
+    expect(calls).toEqual([[PURGE_QUEUE, '0 3 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
+  });
+
+  it('BIL-013: il gestore registrato per shops.purge esegue la cancellazione dei negozi (shopsPurgeJob) una volta per il lavoro pianificato, con la stessa istanza pg-boss, e restituisce il suo esito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, PURGE_QUEUE);
+    shopsPurgeJob.mockClear();
+    shopsPurgeJob.mockResolvedValueOnce({ notified: 2, purged: 1, failed: 0 });
+    const result = await handler([{ id: 'lavoro-di-prova', name: PURGE_QUEUE, data: null }]);
+    expect(shopsPurgeJob).toHaveBeenCalledTimes(1);
+    const [args] = shopsPurgeJob.mock.calls[0] as unknown as [{ boss: unknown }];
+    expect(args.boss).toBe(boss);
+    expect(result).toEqual({ notified: 2, purged: 1, failed: 0 });
+  });
+
+  it('BIL-013: un errore della cancellazione dei negozi fa fallire il lavoro (pg-boss lo segna fallito, e con retryLimit 0 non lo ripete)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, PURGE_QUEUE);
+    shopsPurgeJob.mockRejectedValueOnce(new Error('Lavoro shops.purge: 2 negozi non riusciti.'));
+    await expect(handler([{ id: 'lavoro-di-prova', name: PURGE_QUEUE, data: null }])).rejects.toThrow();
+  });
+
+  it('BIL-013: con un’istanza pg-boss che non può accodare (senza send) il gestore di shops.purge fallisce senza cancellare nulla', async () => {
+    const { work, schedule } = fakeBoss();
+    await registerJobs({ work, schedule }, deps);
+    const handler = work.mock.calls.find(([name]) => name === PURGE_QUEUE)?.at(-1);
+    expect(handler, `gestore di ${PURGE_QUEUE}`).toBeTypeOf('function');
+    shopsPurgeJob.mockClear();
+    await expect(
+      (handler as (jobs: unknown[]) => Promise<unknown>)([{ id: 'lavoro-di-prova', name: PURGE_QUEUE, data: null }]),
+    ).rejects.toThrow();
+    expect(shopsPurgeJob).not.toHaveBeenCalled();
   });
 });

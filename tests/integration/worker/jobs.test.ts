@@ -25,26 +25,38 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 // non si registrano davvero (il boss di questo file li salta), perché sul database condiviso prenderebbero i lavori
 // billing.sync accodati dai test del webhook (int-app, stripe-webhook.test.ts) e li eseguirebbero con la chiave Stripe
 // dei test, cambiando le righe di stripe_events che quei test controllano. La sincronizzazione la provano i test di
-// billing-sync*.test.ts e billing-events-retry.test.ts, con un client Stripe finto.
+// billing-sync*.test.ts e billing-events-retry.test.ts, con un client Stripe finto. Da BIL-T07 lo stesso per
+// billing.sweep, che sul database condiviso accoderebbe sincronizzazioni e annullerebbe abbonamenti dei negozi degli
+// altri test: lo provano billing-sweep.test.ts e billing-test-clock-stripe.test.ts, solo sui loro negozi. Da BIL-T09 lo
+// stesso per shops.purge (05 BIL-013): sul database condiviso chiamerebbe shops_to_purge, che prenota gli avvisi di
+// tutti i negozi chiusi, e cancellerebbe negozi e file degli altri test e dello sviluppo; lo prova
+// shops-purge-job.test.ts, solo sui suoi negozi.
 
 const DOMAIN = 'fon-t10-worker.example.com';
 const TEST_QUEUE = `test.fon-t10.${randomUUID()}`;
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_REMINDERS_QUEUE = 'modules.trialReminders';
-/** Le code dei lavori di Stripe, che questo file non registra davvero (vedi sopra). */
-const BILLING_QUEUES: ReadonlySet<string> = new Set(['billing.sync', 'billing.events.retry']);
+/** Le code che questo file non registra davvero (vedi sopra): i lavori di Stripe e, da BIL-T09, shops.purge. */
+const UNREGISTERED_QUEUES: ReadonlySet<string> = new Set([
+  'billing.sync',
+  'billing.events.retry',
+  'billing.sweep',
+  'shops.purge',
+]);
 const address = (tag: string) => `${tag}-${randomUUID()}@${DOMAIN}`;
 
 let boss: PgBoss;
 
 /**
- * Il boss del worker per registerJobs: work() vero, tranne per le code di Stripe (BIL-T05), e schedule() che non scrive
- * nulla nel database condiviso.
+ * Il boss del worker per registerJobs: work() vero, tranne per le code di Stripe (BIL-T05, BIL-T07) e per shops.purge
+ * (BIL-T09), e schedule() che non scrive nulla nel database condiviso.
  */
 function withoutSchedules(): Pick<PgBoss, 'work' | 'schedule'> {
   const realWork = boss.work.bind(boss) as (name: string, ...rest: unknown[]) => Promise<string>;
   const work = ((name: string, ...rest: unknown[]) =>
-    BILLING_QUEUES.has(name) ? Promise.resolve('gestore-non-registrato') : realWork(name, ...rest)) as PgBoss['work'];
+    UNREGISTERED_QUEUES.has(name)
+      ? Promise.resolve('gestore-non-registrato')
+      : realWork(name, ...rest)) as PgBoss['work'];
   return { work, schedule: async () => undefined };
 }
 
