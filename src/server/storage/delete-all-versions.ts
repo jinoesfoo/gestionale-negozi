@@ -27,8 +27,11 @@ import {
 } from '@aws-sdk/client-s3';
 import type { Storage } from './s3';
 
-/** Il passo in cui la cancellazione si è fermata. */
-export type StorageStep = 'prefix' | 'list' | 'delete' | 'verify';
+/**
+ * Il passo in cui l'operazione sull'archivio si è fermata: per la cancellazione prefix, list, delete e verify; per la
+ * scrittura e la lettura di un file (objects.ts, piano rivisto di BIL-T11, R4) key, put e get.
+ */
+export type StorageStep = 'prefix' | 'list' | 'delete' | 'verify' | 'key' | 'put' | 'get';
 
 /**
  * Un errore dell'archivio con il solo passo e il codice: InvalidPrefix, PaginationStuck, UnexpectedKey,
@@ -129,7 +132,7 @@ function safeCode(value: unknown): string | undefined {
  * nome generico (Error, TypeError…). UnknownError per un valore che non è un Error, o se né il nome né `code` si
  * possono scrivere.
  */
-function errorCode(error: unknown): string {
+export function storageErrorCode(error: unknown): string {
   if (!(error instanceof Error)) return 'UnknownError';
   const name = safeCode(error.name);
   if (name !== undefined && !GENERIC_NAMES.has(name)) return name;
@@ -141,7 +144,7 @@ async function atStep<T>(step: StorageStep, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    throw new StorageError(step, errorCode(error));
+    throw new StorageError(step, storageErrorCode(error));
   }
 }
 

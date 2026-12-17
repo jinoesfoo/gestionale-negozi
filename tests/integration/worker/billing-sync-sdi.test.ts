@@ -335,6 +335,41 @@ describe('billing.sync: la fattura elettronica di un invoice.paid (BIL-016)', ()
   });
 });
 
+describe('billing.sync: un documento che non si compone (BIL-016, piano rivisto R14)', () => {
+  it('BIL-016: un invoice.paid con righe che non fanno il totale non ferma la sincronizzazione: l’evento è elaborato e il pagamento registrato, nessuna riga né lavoro invoicing.sdi, e parte l’avviso document_not_composed con fattura, motivo ed evento', async () => {
+    const s = await scenario('noncomposto');
+    const { invoiceId } = s.paidInvoice('a', {
+      total: 8000,
+      lines: [{ description: 'Piano Professionale', amount: 5000 }],
+    });
+    const eventId = s.event('paid', 'invoice.paid', { id: invoiceId, customer: s.customerId });
+
+    expect((await s.sync()).outcome).toBe('synced');
+
+    expect(await eventOf(eventId)).toMatchObject({
+      processed_at: expect.any(Date),
+      error: null,
+      attempts: 0,
+      invoice_id: invoiceId,
+    });
+    const paid = await owner().query<{ last_paid_at: Date | null }>(
+      'SELECT last_paid_at FROM public.subscriptions WHERE shop_id = $1::uuid',
+      [s.shop.id],
+    );
+    expect(paid.rows[0]?.last_paid_at, 'il pagamento è registrato').toBeInstanceOf(Date);
+    expect(await s.rows()).toEqual([]);
+    expect(sdiJobs(s.boss)).toEqual([]);
+    expect(alerts(s.boss).filter((alert) => alert.kind === 'document_not_composed')).toEqual([
+      expect.objectContaining({
+        customerId: s.customerId,
+        invoiceId,
+        reason: 'lines_total_mismatch',
+        eventIds: [eventId],
+      }),
+    ]);
+  });
+});
+
 describe('billing.sync: le note di credito dei rimborsi (BIL-016)', () => {
   /** Una fattura già emessa (riga sent) e la sua charge. */
   async function issuedInvoice(s: Scenario, tag: string, total = 8000) {
@@ -507,6 +542,79 @@ describe('billing.sync: le note di credito dei rimborsi (BIL-016)', () => {
     await s.sync();
     expect(await eventOf(id)).toMatchObject({ error: 'resource_missing', processed_at: expect.any(Date) });
     expect(alerts(s.boss).some((alert) => Array.isArray(alert.eventIds) && alert.eventIds.includes(id))).toBe(true);
+  });
+});
+
+describe('billing.sync: le note di credito di una fattura non di abbonamento (BIL-016, piano rivisto R15)', () => {
+  /** Una fattura senza abbonamento (come quella di recupero creata a mano), pagata con il suo PaymentIntent e la charge. */
+  function manualInvoice(s: Scenario, tag: string, paymentIntentId = `pi_${RUN}_${tag}`) {
+    const invoiceId = `in_${RUN}_${tag}`;
+    const chargeId = `ch_${RUN}_${tag}`;
+    s.stripe.addInvoice({
+      id: invoiceId,
+      customer: s.customerId,
+      status: 'paid',
+      total: 4900,
+      amountPaid: 4900,
+      paidAt: new Date(Date.now() - 60_000),
+      number: `REC-${tag}`,
+      subscription: null,
+      paymentIntent: { id: paymentIntentId, status: 'succeeded', paymentStatus: 'paid' },
+    });
+    s.stripe.addCharge({ id: chargeId, customer: s.customerId, paymentIntent: paymentIntentId });
+    return { invoiceId, chargeId, paymentIntentId };
+  }
+
+  const creditNotes = async (s: Scenario) => (await s.rows()).filter((row) => row.kind === 'credit_note');
+
+  it('BIL-016: il rimborso di una fattura senza abbonamento, già emessa, produce la sua nota di credito, legata a quella fattura Stripe', async () => {
+    const s = await scenario('recupero');
+    const { invoiceId, chargeId } = manualInvoice(s, 'rec');
+    s.event('paid', 'invoice.paid', { id: invoiceId, customer: s.customerId });
+    await s.sync();
+    const invoiceRow = (await s.rows()).find((row) => row.kind === 'invoice' && row.stripeInvoiceId === invoiceId);
+    expect(invoiceRow, 'la fattura elettronica della fattura di recupero').toBeDefined();
+    await setSdiStatus(owner(), invoiceRow!.id, 'sent', { providerId: `fake-${RUN}-rec`, issuedAt: new Date() });
+
+    s.stripe.addRefund({ id: `re_${RUN}_rec`, charge: chargeId, customer: s.customerId, amount: 1900 });
+    const refunded = s.event('ref', 'charge.refunded', { id: chargeId, customer: s.customerId });
+    await s.sync();
+
+    expect((await creditNotes(s)).map((row) => [row.stripeInvoiceId, row.refundId, row.amountCents])).toEqual([
+      [invoiceId, `re_${RUN}_rec`, 1900],
+    ]);
+    expect(sdiJobs(s.boss).filter((job) => job.data.kind === 'credit_note')).toHaveLength(1);
+    expect(await eventOf(refunded)).toMatchObject({ error: null, processed_at: expect.any(Date) });
+  });
+
+  it('BIL-016: con la fattura della piattaforma ancora queued, il rimborso di una fattura senza abbonamento resta in attesa con invoice_not_issued', async () => {
+    const s = await scenario('recupero-att');
+    const { invoiceId, chargeId } = manualInvoice(s, 'reca');
+    s.event('paid', 'invoice.paid', { id: invoiceId, customer: s.customerId });
+    await s.sync();
+    s.stripe.addRefund({ id: `re_${RUN}_reca`, charge: chargeId, customer: s.customerId, amount: 1000 });
+    const refunded = s.event('ref', 'charge.refunded', { id: chargeId, customer: s.customerId });
+    await s.sync();
+    expect(await creditNotes(s)).toEqual([]);
+    expect(await eventOf(refunded)).toMatchObject({ processed_at: null, attempts: 0, error: 'invoice_not_issued' });
+    expect(alerts(s.boss).filter((alert) => alert.kind === 'invoice_not_issued')).toEqual([
+      expect.objectContaining({ invoiceId, eventIds: [refunded] }),
+    ]);
+  });
+
+  it('BIL-016: se il PaymentIntent della charge rimborsata ha più fatture pagate, nessuna nota di credito e l’avviso document_not_composed con multiple_invoices; l’evento si chiude', async () => {
+    const s = await scenario('recupero-due');
+    const paymentIntentId = `pi_${RUN}_due`;
+    const first = manualInvoice(s, 'due1', paymentIntentId);
+    manualInvoice(s, 'due2', paymentIntentId);
+    s.stripe.addRefund({ id: `re_${RUN}_due`, charge: first.chargeId, customer: s.customerId, amount: 500 });
+    const refunded = s.event('ref', 'charge.refunded', { id: first.chargeId, customer: s.customerId });
+    await s.sync();
+    expect(await creditNotes(s)).toEqual([]);
+    expect(alerts(s.boss).filter((alert) => alert.kind === 'document_not_composed')).toEqual([
+      expect.objectContaining({ reason: 'multiple_invoices', eventIds: [refunded] }),
+    ]);
+    expect(await eventOf(refunded)).toMatchObject({ error: null, processed_at: expect.any(Date) });
   });
 });
 

@@ -42,14 +42,14 @@ describe('invoicingProviderFromEnv (BIL-016)', () => {
       const request = new Request(input, init);
       urls.push(request.url);
       authorizations.push(request.headers.get('authorization'));
-      return new Response(JSON.stringify({ data: { uuid: 'u-1', marking: 'sent' } }), { status: 200 });
+      return new Response(JSON.stringify({ data: { id: 'inv-1', state: 'SENT' } }), { status: 200 });
     }) as typeof fetch;
     const provider = invoicingProviderFromEnv(
-      { SDI_PROVIDER: 'openapi', SDI_API_URL: 'https://test.sdi.openapi.it', SDI_API_KEY: 'VALORE-PROVA-TOKEN' },
+      { SDI_PROVIDER: 'openapi', SDI_API_URL: 'https://test.invoice.openapi.com', SDI_API_KEY: 'VALORE-PROVA-TOKEN' },
       { issuer: ISSUER, fetch: fetchFn },
     );
-    expect(await provider.getStatus('u-1')).toEqual({ status: 'sent', reason: null });
-    expect(urls).toEqual(['https://test.sdi.openapi.it/invoices/u-1']);
+    expect(await provider.getStatus('inv-1')).toEqual({ status: 'sent', reason: null });
+    expect(urls).toEqual(['https://test.invoice.openapi.com/IT-invoices/inv-1']);
     expect(authorizations).toEqual(['Bearer VALORE-PROVA-TOKEN']);
   });
 
@@ -59,7 +59,7 @@ describe('invoicingProviderFromEnv (BIL-016)', () => {
       'SDI_PROVIDER',
     ],
     [
-      { SDI_PROVIDER: 'openapi', SDI_API_KEY: 'placeholder-sdi-key', SDI_API_URL: 'https://test.sdi.openapi.it' },
+      { SDI_PROVIDER: 'openapi', SDI_API_KEY: 'placeholder-sdi-key', SDI_API_URL: 'https://test.invoice.openapi.com' },
       'SDI_API_KEY',
     ],
     [{ SDI_PROVIDER: 'openapi', SDI_API_KEY: 'VALORE-PROVA-TOKEN', SDI_API_URL: 'placeholder-sdi-url' }, 'SDI_API_URL'],

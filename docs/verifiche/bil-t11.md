@@ -1,45 +1,48 @@
-# BIL-T11 — Prova manuale nel sandbox del fornitore SDI (Openapi)
+# BIL-T11 — Prova manuale nel sandbox del fornitore SDI (Openapi «Invoice»)
 
 Lista di controllo della prova manuale di BIL-T11 (05, riga del compito: «una prova manuale sul sandbox del fornitore
-(compreso il download di un documento, per il [VERIFICA] sul formato) annotata in `docs/verifiche/bil-t11.md`»; note
-del piano di BIL-T11, decisioni 1, 4, 5, 9, 10 e 15, e «Prova manuale»). Scritta in fase test; dopo la fase test non
-cambia. Si esegue in fase codice, quando l'adattatore esiste; l'esito si annota in `docs/verifiche/bil-t11-esito.md`
-(lo scrive l'utente, o Claude sotto sua dettatura).
+(compreso il download di un documento, per il [VERIFICA] sul formato) annotata in `docs/verifiche/bil-t11.md`»; piano
+rivisto di BIL-T11 del 16/12/2026, decisioni R1, R2, R3, R4 e R8). Riscritta in fase test dopo il piano rivisto: la
+prima prova, sull'API «SDI» (`sdi.openapi.it`), è nella prima parte di `docs/verifiche/bil-t11-esito.md`, e le sue
+scoperte valgono ancora dove non dipendono dall'API (FatturaPA accettato, riga negativa, «€», configurazione per
+partita IVA). Dopo la fase test la lista non cambia. Si esegue in fase codice, quando l'adattatore su Invoice esiste;
+l'esito si annota in una seconda parte di `docs/verifiche/bil-t11-esito.md` (lo scrive l'utente, o Claude sotto sua
+dettatura).
 
-**Chi fa cosa.** Nel pannello di Openapi agisce l'utente: account, sandbox, configurazione dell'azienda, credito e
-token sono suoi, e il token è un segreto. Il token non passa mai in chat, in git, nei file del progetto né nei
-comandi: sta solo nel file di ambiente locale che l'utente scrive (`.env.worker` o un file di ambiente usa e getta, mai
-letto da Claude). Claude prepara i comandi e legge le uscite, che non contengono il token.
+**Chi fa cosa.** Nella console di Openapi agisce l'utente: account, sandbox, credito e token sono suoi, e il token è un
+segreto. Il token non passa mai in chat, in git, nei file del progetto né nei comandi: sta solo in un file di ambiente
+dell'utente fuori dal progetto, mai letto da Claude, insieme al codice fiscale dell'utente che fa da identificativo
+dell'azienda nel sandbox fino alla partita IVA (gennaio 2027). Claude prepara lo script usa e getta e i comandi, e
+legge le uscite, che non contengono il token né il codice fiscale.
 
-**Prima di cominciare** (passi dell'utente, con l'aiuto della guida in `infra/README.md`, sottosezione «BIL-T11» di
-«Dashboard Stripe»):
+**Prima di cominciare** (passi dell'utente, con l'aiuto di `infra/README.md`, sottosezione «BIL-T11» di «Dashboard
+Stripe»):
 
-- account Openapi aperto; sandbox attivato dalla console (Preferences → Sandbox) con il «sandbox credit»;
-- configurazione dell'azienda nel sandbox (`POST /business_registry_configurations`) con la P.IVA della piattaforma
-  e un'email di servizio (unica su tutta la piattaforma e non modificabile);
-- token del sandbox con gli scope di invio, lettura e download delle fatture;
-- dati veri dell'emittente in `invoicing.issuer` di `src/config/platform.ts` (decisione 8), dati dall'utente;
-- risposta dell'assistenza di Openapi alle due domande: il sandbox trasmette mai allo SDI? Per quanto tempo un
-  documento resta scaricabile via API (e vale il limite di 2 anni dell'archivio di A-Cube)?
+- token nuovo del sandbox con il servizio di Invoice (console, «Autenticazione» › «Lista Token Sandbox» › «+ Nuovo
+  token»), nel gestore di password e nel file di ambiente dell'utente con `SDI_API_URL=https://test.invoice.openapi.com`;
+- per il passo 7, le variabili `S3_*` dell'emulatore locale dell'archivio (quelle che l'utente ha già nei suoi file di
+  ambiente locali), passate allo script con un secondo `--env-file`.
 
 ## Passi ed esiti attesi
 
 | # | Passo | Esito atteso |
 |---|---|---|
-| 1 | Con `SDI_PROVIDER=openapi`, `SDI_API_URL=https://test.sdi.openapi.it` e il token del sandbox, emettere con l'adattatore (`issueInvoice`) una fattura TD01 di prova da 80 € (riga di 78 € e «Bollo in fattura» da 2 €), con la P.IVA di prova che Openapi indica per il sandbox come cliente | Risposta 200 con un `uuid`; nessun errore 400 o 422 sul tracciato: lo schema FatturaPA generato da `fatturapa.ts` è accettato |
-| 2 | Leggere il documento (`getStatus`, cioè `GET /invoices/{uuid}`) più volte, a qualche minuto di distanza | La sequenza reale di `marking` (per esempio `waiting`, poi `sent`): annotarla; ogni valore visto è fra quelli di `statusFromMarking` |
-| 3 | Simulare la ricevuta di consegna (`POST /simulate/{type}` con RC sul documento del passo 1), poi `getStatus` | `marking` `delivered` → `accepted` |
-| 4 | Emettere una seconda fattura e simulare lo scarto (NS), poi `getStatus` | `marking` `rejected` → `rejected` con il motivo |
-| 5 | `findByIdempotencyKey` con l'id di riga e il numero del documento del passo 1; poi con un numero che contiene quello del passo 1 (per esempio lo stesso numero con una cifra in più) | La ricerca per `invoiceNumber` trova il documento del passo 1 e solo con il numero esatto; il `payload` contiene l'id della riga scritto in `AltriDatiGestionali` (`ID-RIGA`) |
-| 6 | Emettere una nota di credito TD04 collegata alla fattura del passo 1 (`DatiFattureCollegate`) | Risposta 200 con un `uuid` |
-| 7 | Scaricare il documento del passo 1 con `downloadDocument` (PDF) e, a mano, l'XML (`GET /invoices_download/{uuid}` con `Accept: application/xml`) | Il PDF si apre ed è la copia di cortesia della fattura; il nome del file viene da `sdi_file_name`; l'XML è il FatturaPA inviato |
-| 8 | Emettere una fattura con una riga di ripartizione negativa (per esempio −24,00 €) e totale positivo | Accettata (annotare); se il fornitore la rifiuta, la decisione 10 vuole le ripartizioni compensate in una riga unica: si torna alla fase test |
-| 9 | Emettere una fattura con una descrizione che contiene «€» e una lettera accentata | Accettata; nel PDF «€» è diventato «euro» e la lettera accentata è rimasta |
-| 10 | Con il credito del sandbox a zero, se la console lo permette, un'emissione | InvoicingProviderError `http_402` con il messaggio sul credito; altrimenti annotare che il caso non si può provare nel sandbox |
+| 1 | Configurazione dell'azienda: `POST /IT-configurations` con `fiscal_id` (nel sandbox il codice fiscale dell'utente), `name`, un'email di servizio e `customer_invoice: true`; poi `GET /IT-configurations/{fiscal_id}` | Risposta 200; la configurazione letta ha `customer_invoice` vero |
+| 2 | Con `SDI_PROVIDER=openapi`, `SDI_API_URL=https://test.invoice.openapi.com` e il token del sandbox, emettere con l'adattatore (`issueInvoice`) una fattura TD01 da 80 € (riga di 78 € e «Bollo in fattura» da 2 €) | Risposta 200 con un `id`; nessun 400, 403 o 422: il FatturaPA di `fatturapa.ts` è accettato anche da Invoice |
+| 3 | Leggere il documento (`getStatus`, cioè `GET /IT-invoices/{id}`) più volte, per almeno 15 minuti | La sequenza reale di `state` e di `details.sdi_status` (la OAS dice da `BOOKED` a `SENT` entro 60 secondi): annotarla; ogni `state` visto è fra quelli di `statusFromState`. [VERIFICA: se nel sandbox la fattura arriva da sola a `DONE`; altrimenti annotare che `accepted` e `rejected` si provano solo con i test dell'adattatore] |
+| 4 | `findByIdempotencyKey` con l'id di riga e il numero del documento del passo 2; poi con lo stesso numero con una cifra in più | Con il numero esatto trova il documento del passo 2, confermato dall'`ID-RIGA` nel suo XML; con l'altro numero `null` |
+| 5 | Emettere una nota di credito TD04 collegata alla fattura del passo 2 (`DatiFattureCollegate`) | Risposta 200 con un `id` |
+| 6 | Scaricare il documento del passo 2 con `downloadDocument` nei due formati, PDF e XML (l'adattatore manda `Accept` e `Content-Type`); poi, a mano, le stesse due richieste con una sola delle due intestazioni | PDF che inizia con `%PDF-` ed è la copia di cortesia della fattura; XML che è il FatturaPA inviato. [VERIFICA: quale delle due intestazioni il sandbox guarda davvero: annotarlo] |
+| 7 | Salvare PDF e XML del documento del passo 2 nell'archivio locale (l'emulatore S3) con la stessa funzione di salvataggio di `invoicing.pollStatus`, poi rileggerli dall'archivio | Due file in `platform/invoices/<anno>/<id della riga>.pdf` e `.xml`, con i tipi `application/pdf` e `application/xml` e lo stesso contenuto scaricato al passo 6 |
+| 8 | Emettere una fattura con una riga di ripartizione negativa (per esempio −24,00 €) e totale positivo | Accettata (annotare); se Invoice la rifiuta, la decisione 10 vuole le ripartizioni compensate in una riga unica: si torna alla fase test |
+| 9 | Emettere una fattura con una descrizione che contiene «€» e una lettera accentata, e scaricarne il PDF | Accettata; nel PDF «€» è diventato «euro» e la lettera accentata è rimasta |
+| 10 | Con il credito del sandbox a zero, se la console lo permette, un'emissione | `InvoicingProviderError` `http_402` con il messaggio sul credito; altrimenti annotare che il caso non si può provare nel sandbox (con l'API «SDI» il sandbox non controllava il credito) |
 
 ## Cosa si annota nell'esito
 
-- Data, versione della OAS di Openapi letta quel giorno, esito di ogni passo e la sequenza di `marking` vista.
-- Le risposte dell'assistenza alle due domande (trasmissione dal sandbox, durata del download).
-- Ogni differenza fra quello che fa il sandbox e quello che dicono la specifica o le verifiche anticipate: va anche
-  nella specifica (05, note del piano di BIL-T11), e se cambia un requisito si torna al piano.
+- Data, versione della OAS «Invoice» letta quel giorno, esito di ogni passo, la sequenza di `state` e `sdi_status` vista,
+  e l'esito dei due [VERIFICA] (passi 3 e 6).
+- La risposta dell'assistenza alla domanda su «Oauth V2» (i token della console funzionano senza aderire al programma
+  di accesso anticipato?), se arriva.
+- Ogni differenza fra quello che fa il sandbox e quello che dicono la specifica o la OAS: va anche nella specifica (05,
+  note di BIL-T11), e se cambia un requisito si torna al piano.

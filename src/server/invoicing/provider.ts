@@ -76,12 +76,16 @@ export interface InvoicingProvider {
     document: { documentNumber: string; documentDate: string },
   ): Promise<{ providerId: string } | null>;
   getStatus(providerId: string): Promise<{ status: ProviderStatus; reason: string | null }>;
-  downloadDocument(providerId: string): Promise<DownloadedDocument>;
+  /**
+   * Il documento nel formato chiesto: il PDF di cortesia (predefinito) o l'XML FatturaPA, per il salvataggio
+   * nell'archivio e per la pagina /fatture (piano rivisto di BIL-T11, R4).
+   */
+  downloadDocument(providerId: string, format?: 'pdf' | 'xml'): Promise<DownloadedDocument>;
 }
 
 /**
  * Un errore del fornitore, con un codice senza valori: http_<stato>, network, not_configured, issuer_placeholder,
- * unknown_marking, not_found. Il messaggio dice che cosa fare, senza i dati della risposta.
+ * unknown_state, bad_response, timeout, not_found. Il messaggio dice che cosa fare, senza i dati della risposta.
  */
 export class InvoicingProviderError extends Error {
   readonly code: string;

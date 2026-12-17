@@ -6,6 +6,7 @@ import { createTestUser, deleteTestUsers } from '../../fixtures/auth';
 import { closeRolePools, rolePool } from '../../fixtures/db';
 import {
   archivedInvoicesOf,
+  filesSavedAtOf,
   insertSdiInvoice,
   lastDocumentNumber,
   romeToday,
@@ -40,6 +41,12 @@ import { createTestShop, deleteTestShops, type TestShop } from '../../fixtures/s
 // - admin_list_archived_invoices(ricerca, limite, scarto) (U): le righe dell'archivio a un amministratore, con la ricerca
 //   per P.IVA; a chi non è amministratore → 42501. L'archivio si riempie solo con purge_shop di un negozio non is_test,
 //   e le sue righe non si cancellano più (R-DATI-9): questo file ne lascia due a ogni esecuzione, con una P.IVA casuale.
+// - Piano rivisto di BIL-T11 (R4 e R5, migrazione 0039): files_saved_at si scrive una sola volta, da nullo a un valore
+//   (anche il proprietario non lo cambia né lo azzera dopo); app_worker lo aggiorna con il permesso per colonna, app_user
+//   no; sdi_invoices_without_files(giorni) (W) restituisce (id, shop_id, provider_id, kind, document_number,
+//   document_date) delle righe sent e accepted senza files_saved_at dei negozi non is_test, emesse (issued_at) da più dei
+//   giorni dati (0: tutte), mai le queued, error, rejected, quelle con i file né quelle dei negozi is_test; giorni nulli
+//   o negativi → 22023; app_user → 42501.
 // Il database è condiviso con gli altri file: le funzioni che leggono tutti i negozi si guardano solo sulle righe di
 // questo file. I negozi con righe si cancellano con purge_shop (tests/fixtures/shops.ts, decisione 14).
 
@@ -545,5 +552,139 @@ describe('admin_list_archived_invoices (BIL-016, BIL-013; 02, area 07)', () => {
     expect(anonymous).toBe('42501');
     // Il giorno del documento è quello dell'inserimento delle righe (decisione 2), copiato nell'archivio.
     expect((await archivedInvoicesOf(owner(), shop.id)).every((row) => row.documentDate === romeToday())).toBe(true);
+  });
+});
+
+describe('files_saved_at e sdi_invoices_without_files (BIL-016, piano rivisto R4 e R5)', () => {
+  it('R-DATI-9 BIL-016: files_saved_at si scrive una volta sola: da nullo a un valore riesce, un secondo valore o il ritorno a nullo sono rifiutati anche per il proprietario', async () => {
+    const shop = await newShop();
+    const row = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_files`,
+      status: 'accepted',
+      providerId: `fake-${RUN}-files`,
+    });
+    await owner().query("UPDATE public.sdi_invoices SET files_saved_at = '2026-12-16T10:00:00Z' WHERE id = $1::uuid", [
+      row.id,
+    ]);
+    for (const value of ["'2026-12-17T10:00:00Z'", 'NULL']) {
+      const code = await failureCode(() =>
+        owner().query(`UPDATE public.sdi_invoices SET files_saved_at = ${value} WHERE id = $1::uuid`, [row.id]),
+      );
+      expect(code, value).not.toBeNull();
+    }
+    expect(await filesSavedAtOf(owner(), row.id)).toEqual(new Date('2026-12-16T10:00:00Z'));
+  });
+
+  it('NEG-012 BIL-016: app_worker aggiorna files_saved_at nel contesto del negozio; app_user no (42501)', async () => {
+    const shop = await newShop();
+    const row = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_files_w`,
+      status: 'accepted',
+      providerId: `fake-${RUN}-files-w`,
+    });
+    await rolledBack('worker', { shopId: shop.id }, async (client) => {
+      expect(
+        await inSavepoint(client, 'UPDATE public.sdi_invoices SET files_saved_at = now() WHERE id = $1::uuid', [
+          row.id,
+        ]),
+      ).toBeNull();
+    });
+    await rolledBack('app', { shopId: shop.id }, async (client) => {
+      expect(
+        await inSavepoint(client, 'UPDATE public.sdi_invoices SET files_saved_at = now() WHERE id = $1::uuid', [
+          row.id,
+        ]),
+      ).toBe('42501');
+    });
+  });
+
+  it('BIL-016: sdi_invoices_without_files(0) restituisce le sent e le accepted senza file dei negozi non is_test, con i dati del salvataggio; (1) solo quelle emesse da più di un giorno', async () => {
+    const shop = await newShop();
+    const testShop = await newShop();
+    await owner().query('UPDATE public.shops SET is_test = true WHERE id = $1::uuid', [testShop.id]);
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const oldSent = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_wf1`,
+      status: 'sent',
+      providerId: `fake-${RUN}-wf1`,
+      issuedAt: twoDaysAgo,
+    });
+    const recentAccepted = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_wf2`,
+      kind: 'credit_note',
+      refundId: `re_${RUN}_wf2`,
+      status: 'accepted',
+      providerId: `fake-${RUN}-wf2`,
+      issuedAt: new Date(),
+    });
+    const excluded = [
+      await insertSdiInvoice(owner(), { shopId: shop.id, stripeInvoiceId: `in_${RUN}_wf3` }),
+      await insertSdiInvoice(owner(), { shopId: shop.id, stripeInvoiceId: `in_${RUN}_wf4`, status: 'error' }),
+      await insertSdiInvoice(owner(), {
+        shopId: shop.id,
+        stripeInvoiceId: `in_${RUN}_wf5`,
+        status: 'rejected',
+        providerId: `fake-${RUN}-wf5`,
+        issuedAt: twoDaysAgo,
+      }),
+      await insertSdiInvoice(owner(), {
+        shopId: shop.id,
+        stripeInvoiceId: `in_${RUN}_wf6`,
+        status: 'accepted',
+        providerId: `fake-${RUN}-wf6`,
+        issuedAt: twoDaysAgo,
+        filesSavedAt: new Date(),
+      }),
+      await insertSdiInvoice(owner(), {
+        shopId: testShop.id,
+        stripeInvoiceId: `in_${RUN}_wf7`,
+        status: 'accepted',
+        providerId: `fake-${RUN}-wf7`,
+        issuedAt: twoDaysAgo,
+      }),
+    ];
+    const mine = new Set([oldSent.id, recentAccepted.id, ...excluded.map((row) => row.id)]);
+    const read = async (days: number) =>
+      rolledBack('worker', {}, async (client) => {
+        const result = await client.query<{
+          id: string;
+          shop_id: string;
+          provider_id: string;
+          kind: string;
+          document_number: string;
+          document_date: string;
+        }>(
+          `SELECT id::text AS id, shop_id::text AS shop_id, provider_id, kind, document_number,
+                  document_date::text AS document_date
+             FROM public.sdi_invoices_without_files($1::int)`,
+          [days],
+        );
+        return result.rows.filter((row) => mine.has(row.id));
+      });
+    const all = await read(0);
+    expect(all.map((row) => row.id).sort()).toEqual([oldSent.id, recentAccepted.id].sort());
+    expect(all.find((row) => row.id === recentAccepted.id)).toEqual({
+      id: recentAccepted.id,
+      shop_id: shop.id,
+      provider_id: `fake-${RUN}-wf2`,
+      kind: 'credit_note',
+      document_number: recentAccepted.documentNumber,
+      document_date: recentAccepted.documentDate,
+    });
+    expect((await read(1)).map((row) => row.id)).toEqual([oldSent.id]);
+  });
+
+  it('NEG-006 BIL-016: sdi_invoices_without_files rifiuta giorni nulli o negativi (22023) ed è negata ad app_user (42501)', async () => {
+    await rolledBack('worker', {}, async (client) => {
+      expect(await inSavepoint(client, 'SELECT * FROM public.sdi_invoices_without_files(NULL)')).toBe('22023');
+      expect(await inSavepoint(client, 'SELECT * FROM public.sdi_invoices_without_files(-1)')).toBe('22023');
+    });
+    await rolledBack('app', {}, async (client) => {
+      expect(await inSavepoint(client, 'SELECT * FROM public.sdi_invoices_without_files(0)')).toBe('42501');
+    });
   });
 });

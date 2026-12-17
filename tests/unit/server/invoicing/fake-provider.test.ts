@@ -13,9 +13,12 @@ import { createFakeInvoicingProvider } from '@/server/invoicing/providers/fake';
 //   rejectNext() il prossimo documento emesso, alla seconda interrogazione, è { status: 'rejected', reason: 'rejected' };
 //   setStatus(providerId, status, reason) fissa la risposta; un providerId sconosciuto → DocumentNotFoundError.
 // - failNext(code): la prossima emissione fallisce con InvoicingProviderError di quel codice e non salva nulla.
-// - downloadDocument(providerId): senza stato (la usa anche l'app, che non ha la memoria del worker): un PDF fittizio
-//   che contiene il providerId, contentType application/pdf, filename <providerId>.pdf; un providerId che comincia con
-//   «fake-missing» → DocumentNotFoundError, con «fake-error» → InvoicingProviderError http_500 (per i test della route).
+// - downloadDocument(providerId, formato): senza stato (la usa anche l'app, che non ha la memoria del worker): con il
+//   formato pdf (predefinito) un PDF fittizio che contiene il providerId, contentType application/pdf, filename
+//   <providerId>.pdf; con xml (piano rivisto di BIL-T11, R4: il salvataggio nell'archivio) un XML fittizio che contiene il
+//   providerId, contentType application/xml, filename <providerId>.xml; un providerId che comincia con «fake-missing» →
+//   DocumentNotFoundError, con «fake-error» → InvoicingProviderError http_500 (per i test della route e del
+//   salvataggio).
 
 const INPUT: DocumentInput = {
   kind: 'invoice',
@@ -116,9 +119,19 @@ describe('fornitore SDI finto (BIL-016)', () => {
     }
   });
 
+  it('BIL-016: downloadDocument con il formato xml restituisce un XML fittizio con l’id del documento (R4)', async () => {
+    const document = await createFakeInvoicingProvider().downloadDocument('fake-7', 'xml');
+    expect(document.contentType).toBe('application/xml');
+    expect(document.filename).toBe('fake-7.xml');
+    const text = Buffer.from(document.body).toString('utf8');
+    expect(text.startsWith('<?xml')).toBe(true);
+    expect(text).toContain('fake-7');
+  });
+
   it('BIL-016: downloadDocument di «fake-missing…» rifiuta con DocumentNotFoundError, di «fake-error…» con InvoicingProviderError http_500', async () => {
     const fake = createFakeInvoicingProvider();
     await expect(fake.downloadDocument('fake-missing-1')).rejects.toBeInstanceOf(DocumentNotFoundError);
+    await expect(fake.downloadDocument('fake-missing-1', 'xml')).rejects.toBeInstanceOf(DocumentNotFoundError);
     const error = await fake.downloadDocument('fake-error-1').catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(InvoicingProviderError);
     expect(error).not.toBeInstanceOf(DocumentNotFoundError);

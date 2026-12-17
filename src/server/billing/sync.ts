@@ -40,6 +40,7 @@ import { sendOwnerBillingEmail } from './owner-emails';
 import { DOCUMENT_EVENT_TYPES, type DocumentIntent, type EventDocuments, readEventDocuments } from './sdi-documents';
 import { computeBillingState, type BillingTransition, type ShopBillingStatus } from './state';
 import { CANCEL_RETRY_SECONDS, enqueueBillingSync, MAX_CANCEL_ATTEMPTS } from './sync-queue';
+import { DocumentError } from '@/server/invoicing/document';
 import { enqueueInvoicingSdi, type InvoicingSdiJobData, sdiJobDataOf } from '@/server/invoicing/queue';
 
 /** La sola operazione di pg-boss che serve: accodare gli avvisi (email.send) e le sincronizzazioni. */
@@ -344,6 +345,9 @@ export async function runBillingSync(
   let shopId: string | null;
   let snapshot: SubscriptionSnapshot | null;
   const documents = new Map<string, EventDocuments>();
+  // I documenti che non si compongono (DocumentError): l'evento si elabora senza documenti, e dopo il commit parte
+  // l'avviso document_not_composed (piano rivisto di BIL-T11, R14).
+  const notComposed: BillingAlertData[] = [];
   try {
     shopId = await shopIdForStripeCustomer(customerId);
     if (shopId === null) {
@@ -411,7 +415,21 @@ export async function runBillingSync(
     if (withDocuments.length > 0) {
       const config = await invoicingConfig();
       for (const { event, facts } of withDocuments) {
-        documents.set(event.id, await readEventDocuments(stripe, event.type, facts, config));
+        try {
+          documents.set(event.id, await readEventDocuments(stripe, event.type, facts, config));
+        } catch (error) {
+          // Solo un documento che non si compone si lascia passare; gli errori di Stripe fanno fallire il giro (passo 8).
+          if (!(error instanceof DocumentError)) throw error;
+          console.error(`billing.sync: documento della fattura elettronica non composto (${error.code}).`);
+          notComposed.push({
+            kind: 'document_not_composed',
+            customerId,
+            ...(facts.invoiceId === null ? {} : { invoiceId: facts.invoiceId }),
+            ...(facts.refundId === null ? {} : { refundId: facts.refundId }),
+            reason: error.code,
+            eventIds: [event.id],
+          });
+        }
       }
     }
   } catch (error) {
@@ -421,7 +439,7 @@ export async function runBillingSync(
 
   // Passi 3–7: una sola transazione, senza chiamate a Stripe.
   const now = (deps.now ?? (() => new Date()))();
-  const alerts: BillingAlertData[] = [];
+  const alerts: BillingAlertData[] = [...notComposed];
   const after: { cancelId: string | null; ownerEmail: OwnerBillingEmail | null; sdiJobs: InvoicingSdiJobData[] } = {
     cancelId: null,
     ownerEmail: null,
@@ -590,6 +608,12 @@ export async function runBillingSync(
           // Il saldo del cliente applicato: si fattura il totale, e lo decide il commercialista (decisione 10).
           if (intent.kind === 'invoice' && intent.amounts.amountMismatch) {
             alerts.push({ kind: 'invoice_amount_mismatch', customerId, invoiceId: intent.stripeInvoiceId });
+          }
+        } else if (inserted.outcome === 'exists') {
+          // Una riga già presente ancora queued o error si riaccoda (05, passo 6): la coda singleton e
+          // findByIdempotencyKey garantiscono una sola emissione (correzione 4 della revisione di BIL-T11).
+          if (inserted.row.status === 'queued' || inserted.row.status === 'error') {
+            after.sdiJobs.push(sdiJobDataOf(inserted.row));
           }
         } else if (inserted.outcome === 'rejected_only') {
           alerts.push({

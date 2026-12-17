@@ -22,6 +22,8 @@ export const BILLING_ALERT_KINDS = [
   'document_rejected_only',
   'invoice_amount_mismatch',
   'refund_failed_after_credit_note',
+  // Piano rivisto di BIL-T11, R14: un documento che non si compone (DocumentError) non ferma billing.sync.
+  'document_not_composed',
 ] as const;
 
 export type BillingAlertKind = (typeof BILLING_ALERT_KINDS)[number];
@@ -38,6 +40,8 @@ export type BillingAlertData = {
   invoiceId?: string;
   /** BIL-T11: il rimborso Stripe della nota di credito. */
   refundId?: string;
+  /** BIL-T11, R14: il codice dell'errore di composizione del documento (lines_total_mismatch, bollo_split). */
+  reason?: string;
 };
 
 export interface BillingAlertInput {
@@ -136,6 +140,17 @@ const MESSAGES: Record<BillingAlertKind, { subject: string; body: string; action
     action:
       'Controlla il rimborso nel Dashboard di Stripe e decidi con il commercialista se emettere una fattura di storno.',
   },
+  document_not_composed: {
+    subject: 'Fattura elettronica: documento non composto',
+    body:
+      'Un pagamento o un rimborso registrato su Stripe non ha prodotto il suo documento della fattura elettronica: le ' +
+      'righe della fattura Stripe non si possono comporre in un documento valido. Il pagamento è stato registrato lo ' +
+      'stesso.',
+    action:
+      'Controlla la fattura nel Dashboard di Stripe ed emetti il documento a mano presso il fornitore SDI, con un ' +
+      'numero preso dal contatore (infra/README.md, «Dashboard Stripe», BIL-T11, punto 5); chiedi una correzione del ' +
+      'codice se il motivo non è un caso isolato.',
+  },
 };
 
 export function billingAlert({ data }: BillingAlertInput) {
@@ -174,6 +189,7 @@ export function billingAlert({ data }: BillingAlertInput) {
       url: `https://dashboard.stripe.com/refunds/${encodeURIComponent(data.refundId)}`,
     });
   }
+  if (data.reason !== undefined) parts.push(`Motivo: ${data.reason}.`);
   if (data.eventIds !== undefined && data.eventIds.length > 0) {
     parts.push(`Eventi: ${data.eventIds.join(', ')}.`);
   }

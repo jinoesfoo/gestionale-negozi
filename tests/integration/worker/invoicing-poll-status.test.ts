@@ -6,7 +6,14 @@ import { runInvoicingPollStatus } from '@/server/invoicing/poll-status';
 import type { DocumentInput } from '@/server/invoicing/provider';
 import { createFakeInvoicingProvider } from '@/server/invoicing/providers/fake';
 import { closeRolePools, rolePool } from '../../fixtures/db';
-import { insertSdiInvoice, sdiInvoiceById } from '../../fixtures/sdi-invoices';
+import {
+  closeInvoiceFilesClient,
+  deleteObjectsEverywhere,
+  expectedInvoiceKey,
+  readObject,
+  testStorage,
+} from '../../fixtures/invoice-files';
+import { filesSavedAtOf, insertSdiInvoice, sdiInvoiceById } from '../../fixtures/sdi-invoices';
 import { COMPLETE_FISCAL_DATA, setFiscalData } from '../../fixtures/shop-billing';
 import { createTestShop, deleteTestShops, type TestShop } from '../../fixtures/shops';
 import { FakeStripe } from '../../fixtures/stripe-fake';
@@ -24,6 +31,14 @@ import { FakeStripe } from '../../fixtures/stripe-fake';
 // L'esito è { accepted, rejected, stillSent, requeued, errors }. Il database è condiviso: la funzione restituisce anche
 // le righe degli altri file, che il fornitore finto di questo file non conosce (errore contato, riga intatta); le prove
 // guardano solo le proprie righe. Il tempo si sposta retrodatando created_at (00 §5).
+// Dal piano rivisto di BIL-T11 (R4) il giro salva anche i documenti: con l'archivio fra le dipendenze (`storage`, quello
+// del worker: createStorage sulle variabili S3_*), dopo gli stati legge con sdi_invoices_without_files(0) le righe sent e
+// accepted senza files_saved_at dei negozi non is_test, scarica dal fornitore PDF e XML (downloadDocument con il formato
+// pdf e xml), li scrive in platform/invoices/<anno di document_date>/<id>.pdf e .xml con il loro tipo, poi segna
+// files_saved_at; un errore del fornitore o dell'archivio su una riga si conta in filesErrors, lascia files_saved_at
+// nullo e non ferma le altre righe; filesSaved conta le righe salvate. Senza `storage` (le prove qui sopra) non salva
+// nulla. `shopIds`, solo per i test, limita il salvataggio ai negozi dati: il database e il bucket sono condivisi con
+// gli altri file. I file scritti si cancellano alla fine con un client indipendente.
 
 const owner = () => rolePool('owner');
 const RUN = randomBytes(4).toString('hex');
@@ -31,7 +46,11 @@ const ADMIN = 'avvisi-bilt11-poll@example.com';
 const shops: TestShop[] = [];
 let counter = 0;
 
+const writtenKeys: string[] = [];
+
 afterAll(async () => {
+  await deleteObjectsEverywhere(writtenKeys);
+  closeInvoiceFilesClient();
   await deleteTestShops(
     owner(),
     shops.map((shop) => shop.id),
@@ -220,5 +239,186 @@ describe('invoicing.pollStatus (BIL-016)', () => {
     expect(result.errors).toBeGreaterThanOrEqual(1);
     expect((await sdiInvoiceById(owner(), unknown.id))?.status).toBe('sent');
     expect((await sdiInvoiceById(owner(), known.id))?.status).toBe('accepted');
+  });
+});
+
+describe('invoicing.pollStatus: il salvataggio dei documenti nell’archivio (BIL-016, piano rivisto R4)', () => {
+  const keysOf = (row: { id: string; documentDate: string }) => {
+    const keys = [expectedInvoiceKey(row, 'pdf'), expectedInvoiceKey(row, 'xml')];
+    writtenKeys.push(...keys);
+    return keys;
+  };
+
+  it('BIL-016: salva PDF e XML di una riga appena consegnata e di una già accepted, nelle chiavi platform/invoices/<anno>/<id>, e segna files_saved_at', async () => {
+    const shop = await newShop();
+    const provider = createFakeInvoicingProvider();
+    const issued = await provider.issueInvoice(INPUT, `chiave-${RUN}-f1`);
+    provider.setStatus(issued.providerId, 'accepted');
+    const justDelivered = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_f1`,
+      status: 'sent',
+      providerId: issued.providerId,
+      issuedAt: new Date(),
+    });
+    const accepted = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_f2`,
+      status: 'accepted',
+      providerId: `fake-${RUN}-f2`,
+      documentDate: '2025-12-31',
+      issuedAt: new Date('2025-12-31T10:00:00Z'),
+    });
+    const result = await runInvoicingPollStatus({
+      provider,
+      boss: fakeBoss(),
+      adminAlertEmail: ADMIN,
+      storage: testStorage(),
+      shopIds: [shop.id],
+    });
+    expect(result.filesSaved).toBe(2);
+    expect(result.filesErrors).toBe(0);
+    for (const [row, providerId] of [
+      [justDelivered, issued.providerId],
+      [accepted, `fake-${RUN}-f2`],
+    ] as const) {
+      const [pdfKey, xmlKey] = keysOf(row);
+      const pdf = await readObject(pdfKey!);
+      expect(pdf?.contentType).toBe('application/pdf');
+      expect(pdf?.body.toString('latin1').startsWith('%PDF-')).toBe(true);
+      expect(pdf?.body.toString('latin1')).toContain(providerId);
+      const xml = await readObject(xmlKey!);
+      expect(xml?.contentType).toBe('application/xml');
+      expect(xml?.body.toString('utf8')).toContain(providerId);
+      expect(await filesSavedAtOf(owner(), row.id)).toBeInstanceOf(Date);
+    }
+    expect(keysOf(accepted)[0]).toBe(`platform/invoices/2025/${accepted.id}.pdf`);
+  });
+
+  it('BIL-016: non salva le righe queued, error e rejected, quelle che hanno già i file né quelle di un negozio is_test', async () => {
+    const shop = await newShop();
+    const testShop = await newShop();
+    await owner().query('UPDATE public.shops SET is_test = true WHERE id = $1::uuid', [testShop.id]);
+    const skipped = [
+      await insertSdiInvoice(owner(), { shopId: shop.id, stripeInvoiceId: `in_${RUN}_s1` }),
+      await insertSdiInvoice(owner(), {
+        shopId: shop.id,
+        stripeInvoiceId: `in_${RUN}_s2`,
+        status: 'error',
+        error: 'http_503',
+      }),
+      await insertSdiInvoice(owner(), {
+        shopId: shop.id,
+        stripeInvoiceId: `in_${RUN}_s3`,
+        status: 'rejected',
+        providerId: `fake-${RUN}-s3`,
+      }),
+      await insertSdiInvoice(owner(), {
+        shopId: shop.id,
+        stripeInvoiceId: `in_${RUN}_s4`,
+        status: 'accepted',
+        providerId: `fake-${RUN}-s4`,
+        filesSavedAt: new Date('2026-01-01T00:00:00Z'),
+      }),
+      await insertSdiInvoice(owner(), {
+        shopId: testShop.id,
+        stripeInvoiceId: `in_${RUN}_s5`,
+        status: 'accepted',
+        providerId: `fake-${RUN}-s5`,
+      }),
+    ];
+    const result = await runInvoicingPollStatus({
+      provider: createFakeInvoicingProvider(),
+      boss: fakeBoss(),
+      adminAlertEmail: ADMIN,
+      storage: testStorage(),
+      shopIds: [shop.id, testShop.id],
+    });
+    expect(result.filesSaved).toBe(0);
+    for (const row of skipped) {
+      for (const key of keysOf(row)) expect(await readObject(key)).toBeNull();
+    }
+    expect(await filesSavedAtOf(owner(), skipped[3]!.id)).toEqual(new Date('2026-01-01T00:00:00Z'));
+    expect(await filesSavedAtOf(owner(), skipped[4]!.id)).toBeNull();
+  });
+
+  it('BIL-016: un errore del fornitore nel download si conta in filesErrors, lascia files_saved_at nullo e non ferma le altre righe', async () => {
+    const shop = await newShop();
+    const failing = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_d1`,
+      status: 'accepted',
+      providerId: `fake-error-${RUN}-d1`,
+    });
+    const good = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_d2`,
+      status: 'accepted',
+      providerId: `fake-${RUN}-d2`,
+    });
+    const result = await runInvoicingPollStatus({
+      provider: createFakeInvoicingProvider(),
+      boss: fakeBoss(),
+      adminAlertEmail: ADMIN,
+      storage: testStorage(),
+      shopIds: [shop.id],
+    });
+    expect(result.filesErrors).toBe(1);
+    expect(result.filesSaved).toBe(1);
+    expect(await filesSavedAtOf(owner(), failing.id)).toBeNull();
+    for (const key of keysOf(failing)) expect(await readObject(key)).toBeNull();
+    expect(await filesSavedAtOf(owner(), good.id)).toBeInstanceOf(Date);
+    for (const key of keysOf(good)) expect(await readObject(key)).not.toBeNull();
+  });
+
+  it('BIL-016: un errore dell’archivio si conta in filesErrors e lascia files_saved_at nullo; gli stati si aggiornano lo stesso', async () => {
+    const shop = await newShop();
+    const provider = createFakeInvoicingProvider();
+    const issued = await provider.issueInvoice(INPUT, `chiave-${RUN}-a1`);
+    provider.setStatus(issued.providerId, 'accepted');
+    const row = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_a1`,
+      status: 'sent',
+      providerId: issued.providerId,
+    });
+    const brokenStorage = {
+      bucket: 'bucket-di-prova',
+      client: {
+        send: async () => {
+          throw Object.assign(new Error('archivio non raggiungibile'), { name: 'Error', code: 'ECONNREFUSED' });
+        },
+      },
+    } as unknown as ReturnType<typeof testStorage>;
+    const result = await runInvoicingPollStatus({
+      provider,
+      boss: fakeBoss(),
+      adminAlertEmail: ADMIN,
+      storage: brokenStorage,
+      shopIds: [shop.id],
+    });
+    expect(result.filesErrors).toBe(1);
+    expect(result.filesSaved).toBe(0);
+    expect((await sdiInvoiceById(owner(), row.id))?.status).toBe('accepted');
+    expect(await filesSavedAtOf(owner(), row.id)).toBeNull();
+  });
+
+  it('BIL-016: senza archivio fra le dipendenze non salva nulla e non conta errori dei file', async () => {
+    const shop = await newShop();
+    const row = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${RUN}_n1`,
+      status: 'accepted',
+      providerId: `fake-${RUN}-n1`,
+    });
+    const result = await runInvoicingPollStatus({
+      provider: createFakeInvoicingProvider(),
+      boss: fakeBoss(),
+      adminAlertEmail: ADMIN,
+      shopIds: [shop.id],
+    });
+    expect(result.filesSaved).toBe(0);
+    expect(result.filesErrors).toBe(0);
+    expect(await filesSavedAtOf(owner(), row.id)).toBeNull();
   });
 });

@@ -8,6 +8,7 @@
 import { runBillingSync, type BillingJobSender, type BillingSyncResult } from '@/server/billing/sync';
 import { BILLING_SYNC_QUEUE, MAX_CANCEL_ATTEMPTS, type BillingSyncJobData } from '@/server/billing/sync-queue';
 import { adminAlertEmail, workerStripe } from './billing-env';
+import { publicStripeError } from './stripe-error';
 
 export { BILLING_SYNC_QUEUE };
 
@@ -21,20 +22,6 @@ function cancelAttemptOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_CANCEL_ATTEMPTS
     ? value
     : undefined;
-}
-
-/** Un identificativo che si può scrivere: solo lettere, cifre e «_». */
-const SAFE_NAME = /^[A-Za-z0-9_]+$/;
-
-/**
- * L'errore da lasciare a pg-boss: uno di Stripe (`type` che comincia con «Stripe», il nome della classe dell'errore
- * in stripe-node) diventa un errore nuovo con il solo tipo e il codice; gli altri restano come sono.
- */
-function publicError(error: unknown): unknown {
-  const { type, code } = (error ?? {}) as { type?: unknown; code?: unknown };
-  if (typeof type !== 'string' || !type.startsWith('Stripe')) return error;
-  const detail = [type, code].filter((part) => typeof part === 'string' && SAFE_NAME.test(part)).join(', ');
-  return new Error(`${BILLING_SYNC_QUEUE}: errore di Stripe${detail === '' ? '' : ` (${detail})`}`);
 }
 
 /** Esegue la sincronizzazione del cliente del lavoro. */
@@ -53,6 +40,6 @@ export async function billingSyncJob(data: BillingSyncJobData, deps: BillingJobD
       },
     );
   } catch (error) {
-    throw publicError(error);
+    throw publicStripeError(BILLING_SYNC_QUEUE, error);
   }
 }

@@ -28,7 +28,10 @@ import { FakeStripe, stripeError } from '../../fixtures/stripe-fake';
 // che parte in [8:00, 8:05) di Roma, il lavoro legge sdi_invoices_stale(1) e, se ci sono righe, accoda un solo avviso
 // stale_daily (modello invoicing-alert) con i loro id; l'esito ha staleReported, il numero delle righe segnalate (0
 // fuori dalla finestra). La finestra si valuta in JavaScript: qui, e solo qui, con l'orologio iniettato nel gestore
-// (deps.now, 00 §5); l'età delle righe si sposta retrodatando created_at.
+// (deps.now, 00 §5); l'età delle righe si sposta retrodatando created_at. Dal piano rivisto di BIL-T11 (R4) lo stesso
+// avviso porta anche filesMissingIds, le righe sent o accepted senza i file salvati nell'archivio emesse da più di un
+// giorno (sdi_invoices_without_files(1), negozi non is_test); l'avviso parte se almeno una delle due liste non è vuota,
+// e l'esito ha filesMissingReported (0 fuori dalla finestra).
 
 const owner = () => rolePool('owner');
 const RUN = randomBytes(4).toString('hex');
@@ -434,5 +437,65 @@ describe('billing.events.retry: la segnalazione giornaliera delle fatture elettr
     });
     expect(staleAlerts(boss)).toEqual([]);
     expect(result.staleReported).toBe(0);
+  });
+});
+
+describe('billing.events.retry: i documenti rimasti senza file nella segnalazione giornaliera (BIL-016, piano rivisto R4)', () => {
+  it('BIL-016: alle 8:02 di Roma l’avviso stale_daily elenca in filesMissingIds le righe accepted senza file emesse da più di un giorno, non quelle con i file né quelle di un’ora fa', async () => {
+    const shop = await createTestShop(owner(), `rfiles-${shops.length + 1}`);
+    shops.push(shop);
+    const tag = randomBytes(4).toString('hex');
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const missing = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_fm1`,
+      status: 'accepted',
+      providerId: `fake-${tag}-fm1`,
+      issuedAt: twoDaysAgo,
+    });
+    const saved = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_fm2`,
+      status: 'accepted',
+      providerId: `fake-${tag}-fm2`,
+      issuedAt: twoDaysAgo,
+      filesSavedAt: new Date(),
+    });
+    const recent = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_fm3`,
+      status: 'sent',
+      providerId: `fake-${tag}-fm3`,
+      issuedAt: new Date(),
+    });
+    const boss = fakeBoss();
+    const result = await runBillingEventsRetry({
+      stripe: new FakeStripe(),
+      boss,
+      adminAlertEmail: ADMIN,
+      now: () => new Date('2026-12-15T07:02:00Z'),
+    });
+    const alerts = boss.sent
+      .filter((job) => job.name === 'email.send' && job.data.template === 'invoicing-alert')
+      .map((job) => job.data.data as { kind: string; filesMissingIds?: string[] });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.kind).toBe('stale_daily');
+    const ids = alerts[0]?.filesMissingIds ?? [];
+    expect(ids).toContain(missing.id);
+    expect(ids).not.toContain(saved.id);
+    expect(ids).not.toContain(recent.id);
+    expect(result.filesMissingReported).toBe(ids.length);
+  });
+
+  it('BIL-016: fuori dalla finestra delle 8:00 filesMissingReported è 0 e non parte nessun avviso stale_daily', async () => {
+    const boss = fakeBoss();
+    const result = await runBillingEventsRetry({
+      stripe: new FakeStripe(),
+      boss,
+      adminAlertEmail: ADMIN,
+      now: () => new Date('2026-12-15T10:02:00Z'),
+    });
+    expect(result.filesMissingReported).toBe(0);
+    expect(boss.sent.filter((job) => job.data.template === 'invoicing-alert')).toEqual([]);
   });
 });

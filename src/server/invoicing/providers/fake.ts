@@ -2,8 +2,10 @@
 // nei test dei lavori: tiene in memoria i documenti per chiave di idempotenza (un'emissione con una chiave già usata
 // restituisce lo stesso documento), risponde sent alla prima interrogazione e accepted alla seconda, può simulare uno
 // scarto (rejectNext, setStatus) e un errore (failNext). downloadDocument non ha stato, perché la usa anche l'app, che
-// non ha la memoria del worker: un PDF fittizio con l'id del documento; un id che comincia con «fake-missing» non c'è
-// più, uno con «fake-error» dà un errore del fornitore (per le prove della route di download).
+// non ha la memoria del worker: un PDF fittizio con l'id del documento o, con il formato xml (piano rivisto di BIL-T11,
+// R4), un XML fittizio; un id che comincia con «fake-missing» non c'è più, uno con «fake-error» dà un errore del
+// fornitore (per le prove della route di download e del salvataggio).
+import { randomInt } from 'node:crypto';
 import {
   type DocumentInput,
   DocumentNotFoundError,
@@ -54,7 +56,16 @@ function fakePdf(content: string): Uint8Array {
   return new TextEncoder().encode(pdf);
 }
 
+/** Un XML minimo che contiene il testo dato (il FatturaPA fittizio del fornitore finto). */
+function fakeXml(content: string): Uint8Array {
+  return new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>\n<FatturaFinta>${content}</FatturaFinta>\n`);
+}
+
 export function createFakeInvoicingProvider(): FakeInvoicingProvider {
+  // Gli id partono da una base casuale (da un miliardo in su): due fornitori finti, anche in file di test che girano
+  // insieme sullo stesso database, non danno lo stesso id a documenti diversi (punto 1 della seconda revisione di
+  // BIL-T11). Restano nella forma fake-<cifre>.
+  const idBase = randomInt(1_000_000_000, 1_000_000_000_000);
   const issued: IssuedDocument[] = [];
   const byKey = new Map<string, IssuedDocument>();
   const statuses = new Map<string, StoredStatus>();
@@ -69,7 +80,7 @@ export function createFakeInvoicingProvider(): FakeInvoicingProvider {
       failure = null;
       throw new InvoicingProviderError(code, 'Errore simulato dal fornitore SDI finto.');
     }
-    const providerId = `fake-${issued.length + 1}`;
+    const providerId = `fake-${idBase + issued.length + 1}`;
     const document = { providerId, idempotencyKey, kind, input };
     issued.push(document);
     byKey.set(idempotencyKey, document);
@@ -104,10 +115,13 @@ export function createFakeInvoicingProvider(): FakeInvoicingProvider {
       if (stored.queries < 2) return { status: 'sent', reason: null };
       return stored.rejectOnSecond ? { status: 'rejected', reason: 'rejected' } : { status: 'accepted', reason: null };
     },
-    async downloadDocument(providerId): Promise<DownloadedDocument> {
+    async downloadDocument(providerId, format = 'pdf'): Promise<DownloadedDocument> {
       if (providerId.startsWith('fake-missing')) throw new DocumentNotFoundError();
       if (providerId.startsWith('fake-error')) {
         throw new InvoicingProviderError('http_500', 'Errore simulato dal fornitore SDI finto.');
+      }
+      if (format === 'xml') {
+        return { contentType: 'application/xml', filename: `${providerId}.xml`, body: fakeXml(providerId) };
       }
       return { contentType: 'application/pdf', filename: `${providerId}.pdf`, body: fakePdf(providerId) };
     },

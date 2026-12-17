@@ -323,4 +323,10 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Stati di lavorazione del documento verso il fornitore SDI; si registrano l’emissione riuscita ' +
       '(sdi_invoice_issued) e il rifiuto (sdi_invoice_rejected).',
   },
+  {
+    write: 'sdi_invoices.files_saved_at, scritta una volta da invoicing.pollStatus (piano rivisto di BIL-T11, R4)',
+    reason:
+      'Segno tecnico del salvataggio di PDF e XML del documento nell’archivio della piattaforma: il documento è già ' +
+      'registrato con sdi_invoice_issued.',
+  },
 ];

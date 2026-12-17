@@ -60,6 +60,7 @@ const PLATFORM_FUNCTIONS: readonly (readonly [signature: string, roles: Role[]])
   ['sdi_invoices_pending_status()', W],
   ['sdi_invoices_stale(int)', UW],
   ['sdi_document_number_next(int)', W],
+  ['sdi_invoices_without_files(int)', W],
   ['two_factor_purge_unverified()', W],
   ['audit_platform(text, text, text, text, text, jsonb, jsonb, inet, text)', UW],
   ['admin_platform_audit(jsonb, int, int)', U],
@@ -124,6 +125,9 @@ const MUST_EXIST = [
   'sdi_invoices_stale(int)',
   'admin_list_archived_invoices(text, int, int)',
   'sdi_document_number_next(int)',
+  // Piano rivisto di BIL-T11 (R4 e R5): le righe senza i file salvati nell'archivio (02, riga di
+  // sdi_invoices_without_files).
+  'sdi_invoices_without_files(int)',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -210,8 +214,8 @@ async function checkPlatformFunctions(client: OwnerClient): Promise<string[]> {
 }
 
 describe('funzioni di piattaforma', () => {
-  it('NEG-006 BIL-013 BIL-016: l’elenco trascritto ha 45 firme distinte (BIL-T11 aggiunge sdi_document_number_next), con tipi che esistono in PostgreSQL', async () => {
-    expect(new Set(SIGNATURES).size).toBe(45);
+  it('NEG-006 BIL-013 BIL-016: l’elenco trascritto ha 46 firme distinte (BIL-T11 aggiunge sdi_document_number_next e, con il piano rivisto, sdi_invoices_without_files), con tipi che esistono in PostgreSQL', async () => {
+    expect(new Set(SIGNATURES).size).toBe(46);
     const types = [
       ...new Set(
         SIGNATURES.flatMap((signature) =>

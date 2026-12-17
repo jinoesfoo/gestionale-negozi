@@ -48,19 +48,20 @@ export const platform = {
     /**
      * La piattaforma come cedente nelle fatture elettroniche (05, note del piano di BIL-T11, decisione 8): denominazione
      * (oppure nome e cognome di una persona fisica, con companyName nullo), P.IVA, codice fiscale, sede in Italia e regime
-     * fiscale (RF19, forfettario). I valori li dà l'utente: finché restano CAMBIA, l'adattatore del fornitore reale non
-     * invia nulla (il fornitore finto sì).
+     * fiscale (RF19, forfettario). I valori li dà l'utente: con CAMBIA l'adattatore del fornitore reale non invia
+     * nulla (il fornitore finto sì). Fino all'apertura della partita IVA (gennaio 2027) partita IVA e codice fiscale
+     * sono provvisori, fatti di soli zeri: l'adattatore li accetta solo nel sandbox (note della fase codice di BIL-T11).
      */
     issuer: {
-      companyName: 'CAMBIA' as string | null,
-      firstName: null as string | null,
-      lastName: null as string | null,
-      vatNumber: 'CAMBIA',
-      taxCode: 'CAMBIA',
-      street: 'CAMBIA',
-      zip: 'CAMBIA',
-      city: 'CAMBIA',
-      province: 'CAMBIA',
+      companyName: null as string | null,
+      firstName: 'Piero Maria' as string | null,
+      lastName: 'Giuliani' as string | null,
+      vatNumber: '00000000000',
+      taxCode: '00000000000',
+      street: 'Via Tommaso Maestrelli, 26',
+      zip: '00142',
+      city: 'Roma',
+      province: 'RM',
       regime: 'RF19',
     },
   },

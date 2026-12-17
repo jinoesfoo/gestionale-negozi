@@ -12,6 +12,7 @@ import type Stripe from 'stripe';
 import {
   creditNoteDocument,
   type DocumentAmounts,
+  DocumentError,
   invoiceDocument,
   type InvoicingConfig,
 } from '@/server/invoicing/document';
@@ -95,6 +96,36 @@ function creditNoteIntent(
   return { kind: 'credit_note', stripeInvoiceId: invoiceId, refundId: refund.id, stripeInvoiceNumber, amounts };
 }
 
+/**
+ * La fattura pagata del PaymentIntent della charge, senza il filtro su `parent.type` (piano rivisto di BIL-T11, R15): per
+ * il rimborso di una fattura non di abbonamento, come quella di recupero creata a mano. null senza charge, senza
+ * PaymentIntent o senza fatture pagate; più di una è un documento che non si compone (multiple_invoices, R14).
+ */
+async function paidInvoiceOfCharge(stripe: BillingStripe, chargeId: string | null): Promise<string | null> {
+  if (chargeId === null) return null;
+  const charge = await stripe.charges.retrieve(chargeId);
+  const paymentIntentId = idOf(charge.payment_intent);
+  if (paymentIntentId === null) return null;
+  const found = new Set<string>();
+  const payments = stripe.invoicePayments.list({
+    payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+    status: 'paid',
+    expand: ['data.invoice'],
+    limit: 100,
+  });
+  for await (const payment of payments) {
+    const invoice =
+      typeof payment.invoice === 'string' ? await stripe.invoices.retrieve(payment.invoice) : payment.invoice;
+    if ((invoice as Stripe.DeletedInvoice | null)?.deleted === true) continue;
+    const id = idOf((invoice as Stripe.Invoice | null)?.id);
+    if (id !== null) found.add(id);
+  }
+  if (found.size > 1) {
+    throw new DocumentError('multiple_invoices', 'Il pagamento della charge rimborsata ha più fatture pagate.');
+  }
+  return [...found][0] ?? null;
+}
+
 /** I documenti che l'evento riletto chiede (nessuno per gli altri tipi o per un evento con un errore di rilettura). */
 export async function readEventDocuments(
   stripe: BillingStripe,
@@ -114,8 +145,10 @@ export async function readEventDocuments(
     return { ...NO_DOCUMENTS, failedRefundIds: facts.refundId === null ? [] : [facts.refundId] };
   }
 
-  // charge.refunded e refund.updated: senza fattura collegata nessuna nota di credito.
-  if (facts.invoiceId === null) return NO_DOCUMENTS;
+  // charge.refunded e refund.updated: la fattura di abbonamento della charge o, se non c'è, la fattura pagata del suo
+  // PaymentIntent (R15); senza fattura collegata nessuna nota di credito.
+  const invoiceId = facts.invoiceId ?? (await paidInvoiceOfCharge(stripe, facts.chargeId));
+  if (invoiceId === null) return NO_DOCUMENTS;
   const refunds: Stripe.Refund[] = [];
   if (type === 'charge.refunded') {
     if (facts.chargeId === null) return NO_DOCUMENTS;
@@ -130,9 +163,8 @@ export async function readEventDocuments(
   }
   const succeeded = refunds.filter((refund) => refund.status === 'succeeded');
   if (succeeded.length === 0) return NO_DOCUMENTS;
-  const invoice = await stripe.invoices.retrieve(facts.invoiceId);
+  const invoice = await stripe.invoices.retrieve(invoiceId);
   const number = invoice.number ?? null;
-  const invoiceId = facts.invoiceId;
   const creditNotes = succeeded.flatMap((refund) => {
     const intent = creditNoteIntent(refund, idOf(invoice.id) ?? invoiceId, number, config);
     return intent === null ? [] : [intent];

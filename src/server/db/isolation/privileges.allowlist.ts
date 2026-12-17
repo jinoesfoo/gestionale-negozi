@@ -98,7 +98,11 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
   // purge_shop e sdi_document_number_next; l'archivio si legge con admin_list_archived_invoices).
   sdi_invoices: {
     app_user: { table: ['SELECT'] },
-    app_worker: { table: ['SELECT', 'INSERT'], columns: { UPDATE: ['provider_id', 'status', 'issued_at', 'error'] } },
+    // files_saved_at dalla migrazione 0039 (piano rivisto di BIL-T11, R4 e R5).
+    app_worker: {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['provider_id', 'status', 'issued_at', 'error', 'files_saved_at'] },
+    },
   },
   issued_invoices_archive: {},
   sdi_document_counters: {},

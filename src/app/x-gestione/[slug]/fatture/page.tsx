@@ -1,7 +1,9 @@
 // La pagina Fatture del negozio, /n/<slug>/fatture (05 §Endpoint e BIL-016; 03 ACC-010; note del piano di BIL-T11,
 // decisione 16). La vede chi ha invoices.view (titolare e contabile; il responsabile riceve 403 con la riga
 // access_denied). Elenca le fatture e le note di credito della piattaforma già emesse (sent, accepted), dalla più
-// recente, con numero, data di emissione, tipo, importo bollo compreso, stato e il collegamento al download.
+// recente, con numero, data di emissione, tipo, importo bollo compreso, stato e il collegamento al download. La data è
+// quella del documento (document_date), la stessa del PDF e del nome del file, non l'ora d'invio (piano rivisto di
+// BIL-T11, R11).
 import { platform } from '@/config/platform';
 import { requireShopAccess } from '@/server/auth/access';
 import { can } from '@/server/auth/permissions';
@@ -10,12 +12,8 @@ import { shopInvoices } from '@/server/invoicing/shop-invoices';
 import { BillingNoticeBanner } from '../billing-notice';
 
 const EURO = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
-const DATE = new Intl.DateTimeFormat('it-IT', {
-  timeZone: 'Europe/Rome',
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-});
+/** La data del documento (AAAA-MM-GG, già il giorno di Roma) come gg/mm/aaaa, senza conversioni di fuso. */
+const documentDay = (date: string) => `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`;
 
 const KIND_LABELS = { invoice: 'Fattura', credit_note: 'Nota di credito' } as const;
 const STATUS_LABELS = { sent: 'Inviata', accepted: 'Consegnata' } as const;
@@ -55,7 +53,7 @@ export default async function InvoicesPage({
             {invoices.map((invoice) => (
               <tr key={invoice.id}>
                 <td>{invoice.documentNumber}</td>
-                <td>{invoice.issuedAt === null ? '' : DATE.format(invoice.issuedAt)}</td>
+                <td>{documentDay(invoice.documentDate)}</td>
                 <td>{KIND_LABELS[invoice.kind]}</td>
                 <td>{EURO.format(invoice.amountCents / 100)}</td>
                 <td>{STATUS_LABELS[invoice.status]}</td>

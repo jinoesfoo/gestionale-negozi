@@ -13,6 +13,12 @@ import { stopAppBoss } from '@/server/jobs/app-boss';
 import { APP_HOST, createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
 import { changeSession, deleteQueuedEmails, signIn } from '../../fixtures/auth-flows';
 import { closeRolePools, rolePool } from '../../fixtures/db';
+import {
+  closeInvoiceFilesClient,
+  deleteObjectsEverywhere,
+  expectedInvoiceKey,
+  writeObject,
+} from '../../fixtures/invoice-files';
 import { insertSdiInvoice } from '../../fixtures/sdi-invoices';
 import {
   addShopMember,
@@ -33,13 +39,35 @@ import {
 // - entrambe chiamano requireShopAccess(slug, { action: 'invoices.view' }): titolare e contabile sì; il responsabile
 //   riceve 403 (forbidden() nella pagina, ACCESS_DENIED nella route) con la riga access_denied su invoices.view;
 // - la pagina ha in cima il banner di fatturazione (03, ogni pagina nuova del gestionale), <h1>Fatture</h1> e un elenco
-//   delle sole righe sent e accepted del negozio, dalla più recente (issued_at): numero, data di emissione (gg/mm/aaaa,
-//   Roma), tipo («Fattura», «Nota di credito»), importo bollo compreso (euro it-IT), stato («Inviata», «Consegnata»),
+//   delle sole righe sent e accepted del negozio, dalla più recente (issued_at): numero, data di emissione (la data del
+//   documento, document_date, gg/mm/aaaa: la stessa del PDF e del nome del file, non l'ora d'invio issued_at; piano
+//   rivisto di BIL-T11, R11), tipo («Fattura», «Nota di credito»), importo bollo compreso (euro it-IT), stato («Inviata», «Consegnata»),
 //   sorgente («Abbonamento {{PRODOTTO}}») e il collegamento al download; senza righe dice «Nessuna fattura»;
 // - la route rilegge la riga nel contesto del negozio: un'altra riga (di un altro negozio, in un altro stato, un id che
-//   non esiste o non è un uuid) → 404; poi chiede il documento al fornitore e lo restituisce con il suo contentType e
-//   Content-Disposition attachment con il nome del file; un documento che il fornitore non ha più → 404
-//   DOCUMENT_NOT_AVAILABLE; un altro errore del fornitore → 502 PROVIDER_ERROR; nessuna riga di registro (è una lettura).
+//   non esiste o non è un uuid) → 404; poi (piano rivisto di BIL-T11, R4) restituisce il PDF salvato nell'archivio
+//   della piattaforma (platform/invoices/<anno>/<id>.pdf, sull'emulatore S3 delle variabili dei test) se la riga ha
+//   files_saved_at e il file c'è, altrimenti lo chiede al fornitore; Content-Disposition attachment con il nome
+//   fattura-<numero>-<data>.pdf o nota-di-credito-<numero>-<data>.pdf; un documento che non c'è né nell'archivio né
+//   presso il fornitore → 404 DOCUMENT_NOT_AVAILABLE; un altro errore del fornitore → 502 PROVIDER_ERROR, dell'archivio
+//   → 502 STORAGE_ERROR; nessuna riga di registro (è una lettura). L'errore dell'archivio si provoca qui sostituendo
+//   getObject di src/server/storage/objects.ts con una versione che, a richiesta, rifiuta come un archivio guasto.
+
+const storageFailure = vi.hoisted(() => ({ next: false }));
+
+vi.mock('@/server/storage/objects', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/server/storage/objects')>();
+  const { StorageError } = await import('@/server/storage/delete-all-versions');
+  return {
+    ...original,
+    getObject: async (...args: Parameters<typeof original.getObject>) => {
+      if (storageFailure.next) {
+        storageFailure.next = false;
+        throw new StorageError('get', 'SlowDown');
+      }
+      return original.getObject(...args);
+    },
+  };
+});
 
 const requestStore = await vi.hoisted(async () => {
   const { AsyncLocalStorage } = await import('node:async_hooks');
@@ -60,6 +88,7 @@ const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Fir
 const IP = '198.51.100.64';
 const createdUsers: TestUser[] = [];
 const createdShopIds: string[] = [];
+const writtenKeys: string[] = [];
 
 beforeAll(() => {
   vi.stubEnv('__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS', 'true');
@@ -67,6 +96,8 @@ beforeAll(() => {
 
 afterAll(async () => {
   vi.unstubAllEnvs();
+  await deleteObjectsEverywhere(writtenKeys);
+  closeInvoiceFilesClient();
   await deleteTestShops(owner(), createdShopIds);
   await deleteTestUsers(
     owner(),
@@ -152,7 +183,7 @@ async function download(shop: TestShop, member: Member, id: string) {
 const euro = (cents: number) => new RegExp(`${(cents / 100).toFixed(2).replace('.', ',')}\\s€`, 'u');
 
 describe('pagina /n/<slug>/fatture (ACC-010, BIL-016)', () => {
-  it('BIL-016 ACC-010: il titolare vede le sole fatture e note di credito sent e accepted del negozio, dalla più recente, con numero, data di Roma, tipo, importo bollo compreso, stato, sorgente e collegamento al download', async () => {
+  it('BIL-016 ACC-010: il titolare vede le sole fatture e note di credito sent e accepted del negozio, dalla più recente, con numero, data del documento, tipo, importo bollo compreso, stato, sorgente e collegamento al download', async () => {
     const shop = await newShop('fa-elenco');
     const other = await newShop('fa-altro');
     const titolare = await newMember(shop, 'fa-el-tit', 'owner');
@@ -163,8 +194,8 @@ describe('pagina /n/<slug>/fatture (ACC-010, BIL-016)', () => {
       providerId: 'fake-fa-1',
       amountCents: 8000,
       bolloCents: 200,
-      // 23:30 UTC del 14/12 = 00:30 del 15/12 a Roma.
-      issuedAt: new Date('2026-12-14T23:30:00Z'),
+      documentDate: '2026-12-15',
+      issuedAt: new Date('2026-12-15T09:00:00Z'),
     });
     const newer = await insertSdiInvoice(owner(), {
       shopId: shop.id,
@@ -174,6 +205,7 @@ describe('pagina /n/<slug>/fatture (ACC-010, BIL-016)', () => {
       status: 'sent',
       providerId: 'fake-fa-2',
       amountCents: 3000,
+      documentDate: '2026-12-16',
       issuedAt: new Date('2026-12-16T10:00:00Z'),
     });
     const hidden = await Promise.all(
@@ -206,6 +238,22 @@ describe('pagina /n/<slug>/fatture (ACC-010, BIL-016)', () => {
     expect(html).toContain('Consegnata');
     expect(html).toContain('Inviata');
     expect(html).toContain(`Abbonamento ${platform.productName}`);
+  });
+
+  it('BIL-016: la data mostrata è quella del documento, non l’ora d’invio: un documento del 31/12/2026 inviato il 02/01/2027 dice 31/12/2026 (R11)', async () => {
+    const shop = await newShop('fa-data');
+    const titolare = await newMember(shop, 'fa-da-tit', 'owner');
+    await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: 'in_fa_capodanno',
+      status: 'accepted',
+      providerId: 'fake-fa-capodanno',
+      documentDate: '2026-12-31',
+      issuedAt: new Date('2027-01-02T09:00:00Z'),
+    });
+    const html = await htmlOf(shop, titolare);
+    expect(html).toContain('31/12/2026');
+    expect(html).not.toContain('02/01/2027');
   });
 
   it('ACC-010: il contabile vede la pagina; senza righe dice «Nessuna fattura»', async () => {
@@ -260,7 +308,9 @@ describe('route GET /n/<slug>/api/invoices/<id>/download (ACC-010, BIL-016)', ()
       const response = await download(shop, member, row.id);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe('application/pdf');
-      expect(response.headers.get('content-disposition')).toBe(`attachment; filename="fake-fd-${role}.pdf"`);
+      expect(response.headers.get('content-disposition')).toBe(
+        `attachment; filename="fattura-${row.documentNumber}-${row.documentDate}.pdf"`,
+      );
       const body = Buffer.from(await response.arrayBuffer()).toString('latin1');
       expect(body.startsWith('%PDF-')).toBe(true);
       expect(body).toContain(`fake-fd-${role}`);
@@ -337,5 +387,73 @@ describe('route GET /n/<slug>/api/invoices/<id>/download (ACC-010, BIL-016)', ()
     const providerError = await download(shop, titolare, failing.id);
     expect(providerError.status).toBe(502);
     expect(await providerError.json()).toEqual({ code: 'PROVIDER_ERROR', message: expect.any(String) });
+  });
+
+  it('BIL-016: una riga con files_saved_at restituisce il PDF salvato nell’archivio, senza chiedere al fornitore; una nota di credito si chiama nota-di-credito-<numero>-<data>.pdf (R4)', async () => {
+    const shop = await newShop('fd-arch');
+    const titolare = await newMember(shop, 'fd-ar-tit', 'owner');
+    const row = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: 'in_fd_archivio',
+      kind: 'credit_note',
+      refundId: 're_fd_archivio',
+      status: 'accepted',
+      // Un fornitore che fallirebbe: la risposta può venire solo dall'archivio.
+      providerId: 'fake-error-fd-archivio',
+      filesSavedAt: new Date(),
+    });
+    const key = expectedInvoiceKey(row, 'pdf');
+    writtenKeys.push(key);
+    await writeObject(key, `%PDF-1.4 copia salvata ${row.id}`, 'application/pdf');
+    const response = await download(shop, titolare, row.id);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/pdf');
+    expect(response.headers.get('content-disposition')).toBe(
+      `attachment; filename="nota-di-credito-${row.documentNumber}-${row.documentDate}.pdf"`,
+    );
+    expect(Buffer.from(await response.arrayBuffer()).toString('latin1')).toBe(`%PDF-1.4 copia salvata ${row.id}`);
+  });
+
+  it('BIL-016: con files_saved_at ma senza il file nell’archivio chiede al fornitore; se nemmeno lui l’ha → 404 DOCUMENT_NOT_AVAILABLE (R4)', async () => {
+    const shop = await newShop('fd-noarch');
+    const titolare = await newMember(shop, 'fd-na-tit', 'owner');
+    const fromProvider = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: 'in_fd_ripiego',
+      status: 'accepted',
+      providerId: 'fake-fd-ripiego',
+      filesSavedAt: new Date(),
+    });
+    const nowhere = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: 'in_fd_da_nessuna_parte',
+      status: 'accepted',
+      providerId: 'fake-missing-fd-nessuno',
+      filesSavedAt: new Date(),
+    });
+    const fallback = await download(shop, titolare, fromProvider.id);
+    expect(fallback.status).toBe(200);
+    expect(Buffer.from(await fallback.arrayBuffer()).toString('latin1')).toContain('fake-fd-ripiego');
+    const missing = await download(shop, titolare, nowhere.id);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ code: 'DOCUMENT_NOT_AVAILABLE', message: expect.any(String) });
+  });
+
+  it('BIL-016: un errore dell’archivio → 502 STORAGE_ERROR, senza dettagli dell’archivio (R4)', async () => {
+    const shop = await newShop('fd-guasto');
+    const titolare = await newMember(shop, 'fd-gu-tit', 'owner');
+    const row = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: 'in_fd_guasto',
+      status: 'accepted',
+      providerId: 'fake-fd-guasto',
+      filesSavedAt: new Date(),
+    });
+    storageFailure.next = true;
+    const response = await download(shop, titolare, row.id);
+    expect(response.status).toBe(502);
+    const body = (await response.json()) as { code: string; message: string };
+    expect(body).toEqual({ code: 'STORAGE_ERROR', message: expect.any(String) });
+    expect(body.message).not.toContain('SlowDown');
   });
 });

@@ -1,7 +1,8 @@
 // Accesso al database della fattura elettronica (05 BIL-016, §Tabelle e §Fattura elettronica; 02 §Funzioni di
 // piattaforma; note del piano di BIL-T11, decisioni 2, 3, 6 e 15). Le righe di sdi_invoices si leggono e si scrivono
 // dentro withShop, nella transazione che riceve chi chiama; le funzioni di piattaforma senza contesto
-// (sdi_invoices_pending_status, sdi_invoices_stale, platform_config_get) si chiamano con il pool del processo. Il numero
+// (sdi_invoices_pending_status, sdi_invoices_stale, sdi_invoices_without_files, platform_config_get) si chiamano con il
+// pool del processo. Il numero
 // del documento si prende solo quando la riga nasce davvero: prima un blocco consultivo sul documento, poi la rilettura
 // delle sue righe, poi sdi_document_number_next nella stessa transazione (decisione 3). Gli errori fuori da una
 // transazione escono come DbError, senza valori (00 §4.2).
@@ -119,7 +120,13 @@ export async function insertSdiDocumentTx(
   if (options.reuseNumberOf !== undefined) {
     ({ documentNumber, documentDate } = options.reuseNumberOf);
   } else {
-    const day = await tx.execute<{ day: string }>(sql`SELECT ((now() AT TIME ZONE 'Europe/Rome')::date)::text AS day`);
+    // Prima un blocco consultivo unico per la numerazione, tenuto fino al commit, poi il giorno con l'ora vera
+    // (clock_timestamp, non l'inizio della transazione) e il numero: due emissioni a cavallo della mezzanotte non danno
+    // un numero più alto con una data più vecchia (correzione 3 della terza revisione di BIL-T11; decisione 2).
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('sdi:numbering', 0))`);
+    const day = await tx.execute<{ day: string }>(
+      sql`SELECT ((clock_timestamp() AT TIME ZONE 'Europe/Rome')::date)::text AS day`,
+    );
     documentDate = day.rows[0]?.day ?? '';
     const next = await tx.execute<{ n: number }>(
       sql`SELECT public.sdi_document_number_next(${Number(documentDate.slice(0, 4))}::int) AS n`,
@@ -291,6 +298,37 @@ export async function staleSdiRowIds(days: number): Promise<string[]> {
   }
 }
 
+/** Una riga di sdi_invoices_without_files: un documento emesso senza i file salvati (piano rivisto, R4). */
+export interface SdiRowWithoutFiles {
+  id: string;
+  shopId: string;
+  providerId: string;
+  kind: SdiKind;
+  documentNumber: string;
+  documentDate: string;
+}
+
+/** sdi_invoices_without_files(giorni): le righe sent e accepted senza file dei negozi non is_test (W). */
+export async function sdiRowsWithoutFiles(days: number): Promise<SdiRowWithoutFiles[]> {
+  try {
+    const result = await getPool().query<SdiRowWithoutFiles>(
+      `SELECT id::text AS "id", shop_id::text AS "shopId", provider_id AS "providerId", kind,
+              document_number AS "documentNumber", document_date::text AS "documentDate"
+         FROM public.sdi_invoices_without_files($1::int)`,
+      [days],
+    );
+    return result.rows;
+  } catch (error) {
+    throw toDbError(error);
+  }
+}
+
+/** Segna files_saved_at della riga, se non è già segnato (il trigger lo lascia scrivere una volta sola). */
+export async function markSdiFilesSavedTx(tx: Tx, id: string): Promise<void> {
+  await tx.execute(sql`
+    UPDATE public.sdi_invoices SET files_saved_at = now() WHERE id = ${id}::uuid AND files_saved_at IS NULL`);
+}
+
 /** Una riga dell'elenco della pagina /fatture. */
 export interface ShopInvoiceRow {
   id: string;
@@ -298,24 +336,38 @@ export interface ShopInvoiceRow {
   status: 'sent' | 'accepted';
   amountCents: number;
   documentNumber: string;
+  /** La data del documento, AAAA-MM-GG: quella mostrata dalla pagina (piano rivisto di BIL-T11, R11). */
+  documentDate: string;
   issuedAt: Date | null;
 }
 
-/** Le fatture e le note di credito emesse (sent, accepted) del negozio del contesto, dalla più recente. */
+/** Le fatture e le note di credito emesse (sent, accepted) del negozio del contesto, dalla più recente (issued_at). */
 export async function shopInvoicesTx(tx: Tx): Promise<ShopInvoiceRow[]> {
   const result = await tx.execute<Omit<ShopInvoiceRow, 'issuedAt'> & { issuedAt: Date | string | null }>(sql`
     SELECT id::text AS "id", kind AS "kind", status AS "status", amount_cents AS "amountCents",
-           document_number AS "documentNumber", issued_at AS "issuedAt"
+           document_number AS "documentNumber", document_date::text AS "documentDate", issued_at AS "issuedAt"
       FROM public.sdi_invoices
      WHERE status IN ('sent', 'accepted')
      ORDER BY issued_at DESC NULLS LAST, created_at DESC, id DESC`);
   return result.rows.map((row) => ({ ...row, issuedAt: row.issuedAt === null ? null : toDate(row.issuedAt) }));
 }
 
-/** Il provider_id di una riga sent o accepted del negozio del contesto, per il download; null altrimenti. */
-export async function downloadableProviderIdTx(tx: Tx, id: string): Promise<string | null> {
-  const result = await tx.execute<{ providerId: string | null }>(sql`
-    SELECT provider_id AS "providerId" FROM public.sdi_invoices
+/** Il documento da scaricare: una riga sent o accepted del negozio del contesto (un tipo letterale, per execute). */
+export type DownloadableInvoice = {
+  id: string;
+  providerId: string | null;
+  kind: SdiKind;
+  documentNumber: string;
+  documentDate: string;
+  filesSaved: boolean;
+};
+
+/** La riga sent o accepted del negozio del contesto, per il download; null altrimenti. */
+export async function downloadableInvoiceTx(tx: Tx, id: string): Promise<DownloadableInvoice | null> {
+  const result = await tx.execute<DownloadableInvoice>(sql`
+    SELECT id::text AS "id", provider_id AS "providerId", kind AS "kind", document_number AS "documentNumber",
+           document_date::text AS "documentDate", files_saved_at IS NOT NULL AS "filesSaved"
+      FROM public.sdi_invoices
      WHERE id = ${id}::uuid AND status IN ('sent', 'accepted')`);
-  return result.rows[0]?.providerId ?? null;
+  return result.rows[0] ?? null;
 }

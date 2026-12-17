@@ -429,7 +429,29 @@ describe('modelli delle email', () => {
     'document_rejected_only',
     'invoice_amount_mismatch',
     'refund_failed_after_credit_note',
+    // Piano rivisto di BIL-T11, R14: un documento che non si compone.
+    'document_not_composed',
   ] as const;
+
+  it('BIL-016: l’avviso di un documento che non si compone (document_not_composed) nomina fattura Stripe, rimborso, motivo ed evento, e dice di emettere il documento a mano (R14)', () => {
+    const email = renderEmail('billing-alert', {
+      data: {
+        kind: 'document_not_composed',
+        customerId: 'cus_123',
+        invoiceId: 'in_456',
+        refundId: 're_789',
+        reason: 'lines_total_mismatch',
+        eventIds: ['evt_000'],
+      },
+    });
+    expect(email.text).toContain('in_456');
+    expect(email.text).toContain('re_789');
+    expect(email.text).toContain('lines_total_mismatch');
+    expect(email.text).toContain('evt_000');
+    expect(email.text).toMatch(/a mano/i);
+    const odd = renderEmail('billing-alert', { data: { kind: 'document_not_composed', reason: 'motivo-<x>' } });
+    expect(odd.html).not.toContain('motivo-<x>');
+  });
 
   it('BIL-016: l’avviso di una nota di credito in attesa della fattura (invoice_not_issued) nomina gli eventi e la fattura Stripe, dice che la nota si emette quando la fattura elettronica è emessa e ha il link alla fattura nel Dashboard di Stripe', () => {
     const email = renderEmail('billing-alert', {
@@ -547,6 +569,23 @@ describe('modelli delle email', () => {
     });
     expect(email.text).toContain('riga-a');
     expect(email.text).toContain('riga-b');
+  });
+
+  it('BIL-016: dal piano rivisto di BIL-T11 (R4) la segnalazione giornaliera elenca a parte, in filesMissingIds, le righe emesse senza i file salvati nell’archivio, e dice di controllare l’archivio; anche senza righe in errore', () => {
+    const both = renderEmail('invoicing-alert', {
+      data: { kind: 'stale_daily', sdiInvoiceIds: ['riga-a'], filesMissingIds: ['riga-f1', 'riga-f2'] },
+    });
+    expect(both.text).toContain('riga-a');
+    expect(both.text).toContain('riga-f1');
+    expect(both.text).toContain('riga-f2');
+    expect(both.text).toMatch(/archivio/i);
+    const onlyFiles = renderEmail('invoicing-alert', {
+      data: { kind: 'stale_daily', filesMissingIds: ['riga-f3'] },
+    });
+    expect(onlyFiles.text).toContain('riga-f3');
+    expect(onlyFiles.text).not.toMatch(/undefined|null|NaN/);
+    const odd = renderEmail('invoicing-alert', { data: { kind: 'stale_daily', filesMissingIds: ['riga-<f>'] } });
+    expect(odd.html).not.toContain('riga-<f>');
   });
 
   it('BIL-016: gli avvisi del lavoro invoicing.sdi senza riga da emettere (rejected_only, row_missing) nominano il documento Stripe', () => {

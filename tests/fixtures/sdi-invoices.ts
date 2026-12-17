@@ -36,6 +36,11 @@ export interface SdiRowInput {
   error?: string | null;
   /** created_at = now() meno tanti minuti (00 §5); senza, now(). */
   createdMinutesAgo?: number;
+  /**
+   * files_saved_at (piano rivisto di BIL-T11, R4): solo se dato, così le prove che non lo usano non dipendono dalla
+   * colonna.
+   */
+  filesSavedAt?: Date;
 }
 
 export interface SdiRow {
@@ -131,7 +136,22 @@ export async function insertSdiInvoice(client: Client, input: SdiRowInput): Prom
   );
   const row = result.rows[0];
   if (row === undefined) throw new Error('Riga di sdi_invoices non inserita.');
+  if (input.filesSavedAt !== undefined) {
+    await client.query('UPDATE public.sdi_invoices SET files_saved_at = $2 WHERE id = $1::uuid', [
+      row.id,
+      input.filesSavedAt,
+    ]);
+  }
   return row;
+}
+
+/** files_saved_at della riga (piano rivisto di BIL-T11, R4), o undefined se la riga non c'è. */
+export async function filesSavedAtOf(client: Client, id: string): Promise<Date | null | undefined> {
+  const result = await client.query<{ files_saved_at: Date | null }>(
+    'SELECT files_saved_at FROM public.sdi_invoices WHERE id = $1::uuid',
+    [id],
+  );
+  return result.rows[0]?.files_saved_at;
 }
 
 /** Le righe di sdi_invoices del negozio, dalla più vecchia (created_at, poi id). */

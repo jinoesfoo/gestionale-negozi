@@ -14,6 +14,8 @@ export type InvoicingAlertData = {
   shopId?: string;
   sdiInvoiceId?: string;
   sdiInvoiceIds?: readonly string[];
+  /** Le righe emesse senza i file salvati nell'archivio da più di un giorno (stale_daily; piano rivisto, R4). */
+  filesMissingIds?: readonly string[];
   documentNumber?: string;
   stripeInvoiceId?: string;
   refundId?: string;
@@ -50,8 +52,10 @@ const MESSAGES: Record<InvoicingAlertKind, { subject: string; body: string; acti
     action: 'Controlla nel pannello e nel Dashboard di Stripe se la fattura elettronica del documento manca davvero.',
   },
   stale_daily: {
-    subject: 'Fattura elettronica: documenti in errore o scartati',
-    body: 'Ci sono documenti della fattura elettronica in errore o scartati da più di un giorno.',
+    subject: 'Fattura elettronica: documenti da controllare',
+    body:
+      'Ci sono documenti della fattura elettronica da controllare: in errore o scartati da più di un giorno, oppure ' +
+      'emessi senza i file salvati nell’archivio.',
     action: 'Controllali nel pannello: «ritenta» per quelli in errore, «riemetti» per quelli scartati.',
   },
 };
@@ -72,6 +76,13 @@ export function invoicingAlert({ data }: InvoicingAlertInput) {
   if (data.refundId !== undefined) parts.push(`Rimborso Stripe: ${data.refundId}.`);
   if (data.sdiInvoiceIds !== undefined && data.sdiInvoiceIds.length > 0) {
     parts.push(`Righe: ${data.sdiInvoiceIds.join(', ')}.`);
+  }
+  if (data.filesMissingIds !== undefined && data.filesMissingIds.length > 0) {
+    parts.push(
+      `Documenti emessi da più di un giorno senza PDF e XML nell’archivio della piattaforma: ` +
+        `${data.filesMissingIds.join(', ')}. Controlla che l’archivio dei file risponda e il registro del lavoro ` +
+        `invoicing.pollStatus: il fornitore tiene i documenti solo per un tempo limitato.`,
+    );
   }
   parts.push(message.action);
   return composeEmail(message.subject, parts);

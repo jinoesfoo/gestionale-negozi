@@ -425,6 +425,51 @@ describe('invoicing.sdi: i rami del passo 2 senza sdiInvoiceId, per fatture e no
     ]);
   });
 
+  it('BIL-016: (d) la riemissione di una nota di credito rejected inserisce una riga nuova con numero e data della rejected, la emette con la chiave nuova e lascia la rejected com’era; un secondo «riemetti» ritrova la riga riemessa (already_issued), senza una terza nota né una seconda emissione (piano rivisto di BIL-T11, R13)', async () => {
+    const s = await setup();
+    const stripeInvoiceId = `in_${RUN}_rdn2`;
+    const refundId = `re_${RUN}_rdn2`;
+    s.stripe.addCharge({ id: `ch_${RUN}_rdn2`, customer: s.customerId, paymentIntent: null });
+    s.stripe.addRefund({ id: refundId, charge: `ch_${RUN}_rdn2`, customer: s.customerId, amount: 1500 });
+    await insertSdiInvoice(owner(), {
+      shopId: s.shop.id,
+      stripeInvoiceId,
+      status: 'sent',
+      providerId: `fake-${RUN}-rdn2-f`,
+      documentDate: '2026-12-05',
+    });
+    const rejected = await insertSdiInvoice(owner(), {
+      shopId: s.shop.id,
+      stripeInvoiceId,
+      kind: 'credit_note',
+      refundId,
+      status: 'rejected',
+      providerId: `fake-${RUN}-rdn2`,
+      error: 'rejected',
+      amountCents: 1500,
+      documentDate: '2026-12-11',
+    });
+    const job = { shopId: s.shop.id, stripeInvoiceId, kind: 'credit_note' as const, refundId, reissue: true };
+
+    expect(await runInvoicingSdi(s.deps, job)).toMatchObject({ outcome: 'issued' });
+    const notes = (await s.rows()).filter((row) => row.kind === 'credit_note');
+    expect(notes).toHaveLength(2);
+    expect(notes.find((row) => row.id === rejected.id)).toEqual(rejected);
+    const reissued = notes.find((row) => row.id !== rejected.id)!;
+    expect(reissued).toMatchObject({
+      status: 'sent',
+      refundId,
+      documentNumber: rejected.documentNumber,
+      documentDate: '2026-12-11',
+      amountCents: 1500,
+    });
+    expect(s.provider.issued.map((item) => [item.kind, item.idempotencyKey])).toEqual([['credit_note', reissued.id]]);
+
+    expect(await runInvoicingSdi(s.deps, job)).toMatchObject({ outcome: 'already_issued' });
+    expect((await s.rows()).filter((row) => row.kind === 'credit_note')).toHaveLength(2);
+    expect(s.provider.issued).toHaveLength(1);
+  });
+
   it('BIL-016: la riemissione di una fattura di un altro cliente Stripe è rifiutata (customer_mismatch), senza righe', async () => {
     const s = await setup();
     const stripeInvoiceId = `in_${RUN}_rcm`;

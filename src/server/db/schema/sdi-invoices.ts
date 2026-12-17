@@ -2,7 +2,8 @@
 // decisione 2, e correzione di dettaglio 1 della fase test):
 // - sdi_invoices: tabella di negozio, solo in aggiunta. Importo, bollo, righe, numero e data del documento e numero
 //   della fattura Stripe si scrivono all'inserimento e non cambiano più; cambiano solo le colonne di stato tecnico
-//   (provider_id una volta sola, status, issued_at, error). I due indici unici parziali tengono un solo documento non
+//   (provider_id una volta sola, status, issued_at, error) e, dal piano rivisto, files_saved_at (una volta sola: PDF e
+//   XML salvati nell'archivio della piattaforma, R4). I due indici unici parziali tengono un solo documento non
 //   rejected per fattura Stripe e per rimborso; quello sul numero del documento per anno sta nella migrazione scritta a
 //   mano, perché è su un'espressione.
 // - issued_invoices_archive: tabella di piattaforma, senza shop_id (non è una tabella di negozio, e purge_shop non la
@@ -44,6 +45,8 @@ export const sdiInvoices = pgTable(
     lines: jsonb('lines').$type<SdiDocumentLine[]>().notNull(),
     issuedAt: timestamptz('issued_at'),
     error: text('error'),
+    /** Quando PDF e XML del documento sono stati salvati nell'archivio (piano rivisto di BIL-T11, R4). */
+    filesSavedAt: timestamptz('files_saved_at'),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
   },
   (table) => [
