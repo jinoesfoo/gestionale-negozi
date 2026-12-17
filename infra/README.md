@@ -2830,7 +2830,7 @@ set +o history
 unset HISTFILE
 grep -v '^STRIPE_WEBHOOK_SECRET=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
 read -rs V && printf 'STRIPE_WEBHOOK_SECRET=%s\n' "${V#STRIPE_WEBHOOK_SECRET=}" >> /srv/app/env/app.env.nuovo && unset V        # il segreto whsec_ della destinazione
-grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20: una riga per nome dell'esempio
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 23 (20 prima di BIL-T11): una riga per nome dell'esempio
 mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
 ```
 
@@ -2842,7 +2842,7 @@ mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
 stat -c '%U %a' /srv/app/env/app.env | grep -vx 'deploy 600'
 grep -c '^STRIPE_WEBHOOK_SECRET=' /srv/app/env/app.env | grep -vx 1
 grep -qxE 'STRIPE_WEBHOOK_SECRET=whsec_[A-Za-z0-9]+' /srv/app/env/app.env || echo 'forma del segreto sbagliata'
-grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env | grep -vx 20
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env | grep -vx 23
 echo 'fine del controllo'
 exit
 ```
@@ -2854,7 +2854,7 @@ Atteso: nessuna riga prima di `fine del controllo`. Detta a Claude quello che co
 | proprietario e permessi diversi da `deploy 600` | la copia è nata senza `umask 077`: rifai i comandi della riga dall'inizio |
 | un numero diverso da `1` | la riga manca (`0`) o è ripetuta: rifai i comandi della riga |
 | `forma del segreto sbagliata` | il valore non è `whsec_` seguito da lettere e cifre (spazi, apici, un pezzo mancante, il segnaposto rimasto): rifai i comandi della riga, ricopiando il segreto dal gestore di password |
-| un numero diverso da `20` | il file ha perso o guadagnato righe: fermati e dillo a Claude |
+| un numero diverso da `23` (`20` prima di BIL-T11) | il file ha perso o guadagnato righe: fermati e dillo a Claude |
 
 **Il riavvio di `app`.** La sessione aperta con `ssh -t test-admin sudo -iu deploy` l'`exit` del controllo la chiude del tutto («Connection to … closed.»): sei di nuovo sul tuo computer. Rientra con il tuo utente amministrativo, `ssh -t test-admin` (in produzione `ssh -t prod-admin`), e da lì, un comando alla volta; `cd /` serve perché dalla tua cartella personale `dc` si ferma con «stat .: permission denied», dato che `deploy` non legge quella cartella (prove di BIL-T02, R4 e R11; correzione di BIL-T06):
 
@@ -2871,7 +2871,80 @@ Se un giorno il segreto va cambiato, si rifà questa sottosezione con il segreto
 
 ### BIL-T11
 
-_Da scrivere in BIL-T11:_ variabili del fornitore SDI.
+Le variabili del fornitore SDI, Openapi (05 §Fattura elettronica; note del piano di BIL-T11, decisioni 1 e 16), in `app.env` e in `worker.env` di ciascun server, con gli stessi valori nei due file:
+
+| Nome | Valore |
+|---|---|
+| `SDI_PROVIDER` | `openapi` |
+| `SDI_API_URL` | `https://test.invoice.openapi.com`, il sandbox, su tutti e due i server fino al passaggio alle chiavi reali (09); poi, solo in produzione, `https://invoice.openapi.com` |
+| `SDI_API_KEY` | il token di Openapi del sandbox (poi quello di produzione), creato nella console («Dashboard Stripe», BIL-T11). È un segreto: non passa in chat, nelle schermate né in git; si copia dal gestore di password |
+
+Da BIL-T11 `app.env` ha 23 righe, le 20 di prima più le tre `SDI_`; `worker.env` resta a 21, perché le tre righe prendono il posto dei segnaposto `placeholder-sdi…` dell'avvio iniziale (E8).
+
+**Fino alla partita IVA (gennaio 2027), il server di test usa il fornitore finto.** Openapi non accetta un'azienda con la partita IVA provvisoria di soli zeri di `src/config/platform.ts` (già registrata da un altro utente; `docs/verifiche/bil-t11-esito.md`), quindi i server non possono emettere nel sandbox prima della partita IVA vera. Scelta dell'utente del 17/12/2026: sul server di test (`APP_ENV=test`, dove `fake` è ammesso) le tre righe sono `SDI_PROVIDER=fake`, `SDI_API_KEY=placeholder-sdi-key` e `SDI_API_URL=placeholder-sdi-url`, senza token. Si scrivono con i comandi qui sotto, mettendo nel `printf` queste tre righe al posto delle due e saltando il `read -rs V`; nel controllo della forma `grep -qx 'SDI_PROVIDER=fake'` prende il posto delle tre righe su `SDI_PROVIDER`, `SDI_API_URL` e il token. In produzione (`APP_ENV=prod`, dove `fake` non è ammesso) le righe sono quelle della tabella, con il sandbox: prima del collaudo lì non arrivano pagamenti, e un'emissione fallita finirebbe in `error` e nell'avviso delle 8:00. A gennaio, con la partita IVA in `src/config/platform.ts` e la configurazione dell'azienda presso Openapi rifatta con quella («Dashboard Stripe», BIL-T11, punto 2), il server di test passa alle righe della tabella.
+
+**Quando: prima dell'unione della pull request di BIL-T11, su tutti e due i server.** L'immagine di BIL-T11 vuole `SDI_PROVIDER` anche in `app.env`, per il download delle fatture: senza, il rilascio si ferma prima dello scambio (`deploy.sh`, punto 5, uscita 3) e resta la versione di prima. Con i segnaposto in `worker.env` il worker parte, ma ogni emissione fallisce con `not_configured`. L'immagine di prima ignora le righe in più, quindi scriverle prima non cambia nulla finché il rilascio non arriva.
+
+**Le righe (utente).** Come `deploy`: `ssh -t test-admin sudo -iu deploy` (in produzione `prod-admin`), poi, un comando alla volta:
+
+```bash
+hostname                      # srv2155002 per il test, srv1874119 per la produzione
+whoami                        # deploy
+umask 077
+set +o history
+unset HISTFILE
+grep -v '^SDI_' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
+printf 'SDI_PROVIDER=openapi\nSDI_API_URL=https://test.invoice.openapi.com\n' >> /srv/app/env/app.env.nuovo
+read -rs V && printf 'SDI_API_KEY=%s\n' "${V#SDI_API_KEY=}" >> /srv/app/env/app.env.nuovo && unset V        # il token di Openapi
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 23
+mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
+grep -v '^SDI_' /srv/app/env/worker.env > /srv/app/env/worker.env.nuovo
+grep '^SDI_' /srv/app/env/app.env >> /srv/app/env/worker.env.nuovo
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env.nuovo      # 21
+mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env
+```
+
+`grep -v` copia tutte le righe tranne quelle `SDI_`, senza mostrarle; in `worker.env` le tre righe nuove si copiano da `app.env`, così il token si incolla una volta sola. Dopo il `read -rs V` il terminale aspetta: incolli il token (non si vede) e premi Invio; va bene anche la riga intera `SDI_API_KEY=…`. Se un conteggio non torna, non fare il `mv` che segue: cancella il file `.nuovo` con `rm` e rifai dall'inizio.
+
+**Il controllo della forma.** Subito dopo, nella stessa shell. Nessun comando stampa il token.
+
+```bash
+stat -c '%U %a' /srv/app/env/app.env /srv/app/env/worker.env | grep -vx 'deploy 600'
+grep -c '^SDI_' /srv/app/env/app.env | grep -vx 3
+grep -c '^SDI_' /srv/app/env/worker.env | grep -vx 3
+grep -qx 'SDI_PROVIDER=openapi' /srv/app/env/app.env || echo 'SDI_PROVIDER sbagliata'
+grep -qx 'SDI_API_URL=https://test.invoice.openapi.com' /srv/app/env/app.env || echo 'SDI_API_URL sbagliata'
+grep -qxE 'SDI_API_KEY=[A-Za-z0-9._~-]{16,}' /srv/app/env/app.env || echo 'forma del token sbagliata'
+grep '^SDI_' /srv/app/env/app.env | cmp -s - <(grep '^SDI_' /srv/app/env/worker.env) || echo 'righe SDI diverse nei due file'
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env | grep -vx 23
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env | grep -vx 21
+echo 'fine del controllo'
+exit
+```
+
+Atteso: nessuna riga prima di `fine del controllo`. Detta a Claude quello che compare prima di `fine del controllo`, oppure «nessuna riga»:
+
+| Riga prima di `fine del controllo` | Che cosa vuol dire, e che cosa fai |
+|---|---|
+| proprietario e permessi diversi da `deploy 600` | la copia è nata senza `umask 077`: rifai i comandi dall'inizio |
+| un numero diverso da `3` | una riga `SDI_` manca o è ripetuta: rifai i comandi dall'inizio |
+| `SDI_PROVIDER sbagliata` o `SDI_API_URL sbagliata` | un errore di battitura nel `printf`: rifai i comandi dall'inizio |
+| `forma del token sbagliata` | il token non è fatto di almeno 16 lettere, cifre o `._~-` (spazi, apici, un pezzo mancante): rifai i comandi, ricopiando il token dal gestore di password. Se il token di Openapi ha davvero un'altra forma, dillo a Claude, che corregge questo controllo |
+| `righe SDI diverse nei due file` | la copia in `worker.env` non è riuscita: rifai i comandi dall'inizio |
+| un numero diverso da `23` o da `21` | un file ha perso o guadagnato righe: fermati e dillo a Claude |
+
+Non serve riavviare nulla: il rilascio dopo l'unione ricrea `app` e `worker` con l'immagine nuova, che legge le righe. In produzione, al passaggio alle chiavi reali, si rifà questa sottosezione con `https://invoice.openapi.com` nel `printf` e nel controllo, e il token di produzione.
+
+**Il rinnovo del token.** Un token di Openapi scade alla data scelta quando lo si crea (al più un anno). Prima della scadenza se ne crea uno nuovo con gli stessi permessi («Dashboard Stripe», BIL-T11, punto 3), si rifà questa sottosezione con il token nuovo e poi, dal tuo utente amministrativo (`ssh -t test-admin`, in produzione `prod-admin`), si ricreano i due container, perché l'immagine non cambia:
+
+```bash
+cd /
+sudo -u deploy /srv/app/dc up -d --force-recreate app worker
+sudo -u deploy /srv/app/dc ps app worker     # tutti e due «Up» da pochi secondi
+exit
+```
+
+Solo dopo si revoca il token vecchio nella console. La data di scadenza si annota nel gestore di password, accanto al token.
 
 ### OPS-T01b
 
@@ -3919,7 +3992,41 @@ L'esito si legge nella pagina della destinazione (Workbench › «Webhooks» ›
 
 ### BIL-T11
 
-_Da scrivere in BIL-T11:_ impostazioni del Dashboard per la fattura elettronica.
+La fattura elettronica della piattaforma (05 BIL-016 e §Fattura elettronica; note del piano di BIL-T11). Nel Dashboard di Stripe non c'è niente di nuovo da impostare; il resto si fa nella console di Openapi, il fornitore SDI scelto il 15/12/2026, con l'API «Invoice» dal 16/12/2026 (l'API «SDI», provata per prima, è in via di dismissione: 05, piano rivisto di BIL-T11). Agisce l'utente, con il suo account; Claude annota gli esiti in `docs/verifiche/bil-t11-esito.md`. I nomi delle voci della console si annotano dalle schermate alla prima volta: se Openapi li cambia, valgono quelli che mostra, e si correggono qui.
+
+#### 1. Stripe: gli eventi dei rimborsi (controllo, nelle sandbox dei server)
+
+Le note di credito nascono da `charge.refunded`, `refund.updated` e `refund.failed`, già fra i 17 eventi della destinazione di BIL-T02 (punto 2). Nella sandbox di ciascun server: Workbench › «Webhooks» › la destinazione › il riepilogo dice «Listening to: 17 events», e nell'elenco ci sono i tre eventi. Se ne manca uno, si aggiunge alla destinazione con «Edit destination», senza toccare gli altri.
+
+#### 2. Openapi: account, sandbox e azienda (utente, prima della prova manuale)
+
+1. Account su `https://console.openapi.com`. Per un account con partita IVA la console la chiede: il 15/12/2026, prima della partita IVA della piattaforma (gennaio 2027), l'account è stato aperto come privato, che per il sandbox basta. Al passaggio alle chiavi reali l'account deve avere la partita IVA (da chiedere all'assistenza se un account privato si può trasformare o se ne serve uno nuovo).
+2. Il sandbox: nella console (in italiano il 15/12/2026), «Preferenze» › «Sandbox», con il credito di prova, che lì si può anche cambiare: con l'API «SDI» il sandbox non lo controllava (con 0 € la prima prova manuale ha emesso lo stesso), quindi il caso del credito finito si vede solo in produzione. Le chiamate vanno a `https://test.invoice.openapi.com`; nessun documento del sandbox arriva allo SDI reale (risposta dell'assistenza del 16/12/2026, `docs/verifiche/bil-t11-esito.md`).
+3. La configurazione dell'azienda (`POST /IT-configurations` dell'API «Invoice»), con `fiscal_id` uguale alla partita IVA di `invoicing.issuer.vatNumber` in `src/config/platform.ts`, il nome dell'emittente, un'email di servizio e `customer_invoice: true` (l'invio delle fatture; gli altri servizi spenti, e `legal_storage` su Invoice non c'è ancora). Openapi riconosce il cedente dall'`IdFiscaleIVA` della fattura: se il `fiscal_id` è un altro, ogni emissione risponde 403 («Permission denied for this fiscal_id» su Invoice; errore 389 «Missing configuration for fiscal Id» con l'API «SDI») e le righe restano in `error`. Openapi vuole `fiscal_id` ed email unici su tutta la sua piattaforma e non lascia cambiare l'email: si sceglie una casella che resti della piattaforma (non quella personale), e la si annota nel gestore di password. Nel sandbox, prima della partita IVA, la configurazione è a nome del codice fiscale dell'utente, e lo script della prova manuale mette il codice fiscale anche nell'`IdFiscaleIVA`. Claude prepara la chiamata; il token lo mette l'utente. **Fino alla partita IVA, per i server:** `src/config/platform.ts` ha partita IVA e codice fiscale provvisori (soli zeri). La configurazione con `fiscal_id` `00000000000` Openapi non la accetta: «This fiscal_id already exists» (422, errore 112, prova del 17/12/2026 con il passo `azienda-provvisoria` dello script), e un'emissione con i dati provvisori riceve 404. Fino alla partita IVA il server di test usa quindi il fornitore finto e la produzione non emette («File di ambiente dei server», BIL-T11), e la prova C06 del collaudo aspetta la partita IVA.
+
+#### 3. Openapi: il token (utente)
+
+Nella console, «Autenticazione»: in alto ci sono le due «API Key» dell'account (Prod e Sandbox), che non servono e non si copiano da nessuna parte. Sotto, «Lista Token Sandbox» › «+ Nuovo token» (al passaggio alle chiavi reali, «Lista Token Produzione» › «+ Nuovo token»). Nella finestra:
+
+- il nome del token (per esempio `gestionale-sandbox`, `gestionale-produzione`);
+- la scadenza, proposta a un mese: per i server la si porta a un anno al più, e la data si annota nel gestore di password;
+- il solo servizio «Invoice», con tutte le sue voci (la freccia a destra le mostra): configurazione dell'azienda, invio, lettura e download delle fatture. Non «Fatturazione Elettronica SDI» (l'API in dismissione, usata per la prima prova) né «Legalinvoice», e non «Tutti gli scopes». I nomi delle voci si annotano qui alla prima creazione.
+
+Il token compare nella lista: si copia con l'icona dei due fogli nel gestore di password, nella voce «Openapi sandbox» (poi «Openapi produzione»), e si scrive nei server con «File di ambiente dei server», BIL-T11; in locale, per la prova manuale, in un file di ambiente dell'utente fuori dal progetto (`docs/verifiche/bil-t11.md`, «Chi fa cosa»).
+
+#### 4. Openapi in produzione (al passaggio alle chiavi reali, 09)
+
+Credito nel portafoglio della console («Ricarica»): ogni documento costa (0,07 € il 24/11/2026); con il credito finito Openapi risponde 402 e il documento resta in errore, finché il credito non torna e un «ritenta» del pannello lo riemette. La configurazione dell'azienda del punto 2 si rifà in produzione, con la partita IVA vera, la stessa scritta in `src/config/platform.ts` al posto degli zeri provvisori.
+
+**La numerazione delle fatture vere (09, passaggio alle chiavi reali).** Le emissioni del collaudo nel sandbox usano lo stesso contatore annuo (`sdi_document_counters`) delle fatture vere: senza un intervento, la prima fattura reale dell'anno avrebbe il numero «documenti del collaudo + 1», un buco all'inizio della serie fiscale. Al passaggio, da confermare con il commercialista e solo dopo la cancellazione dei negozi del collaudo (`admin:purge-test-shops`), Claude prepara e l'utente lancia sul server di produzione, con le credenziali del proprietario (`migrate`), due controlli e un aggiornamento: nessuna riga non `rejected` di `sdi_invoices` con `document_date` nell'anno in corso (altrimenti ci si ferma, perché l'indice unico sul numero per anno rifiuterebbe i numeri già usati); poi `last_number = 0` per la riga dell'anno in `sdi_document_counters`, e la sua rilettura. Se il passaggio cade in un anno diverso da quello del collaudo, il contatore dell'anno nuovo parte già da 1 e non serve nulla.
+
+#### 5. Un documento da emettere a mano (avviso `document_not_composed`)
+
+L'avviso `document_not_composed` (05, passo 6 di `billing.sync`, R14) dice che un pagamento o un rimborso non ha prodotto il suo documento, perché le righe della fattura Stripe non si compongono. Il documento si emette a mano, ma il numero non si sceglie a caso: deve venire dal contatore annuo, altrimenti il contatore potrebbe darlo più tardi a un altro documento dello stesso anno e la numerazione non sarebbe più univoca.
+
+1. Claude prepara, e l'utente lancia sul server (con le credenziali del proprietario, `migrate`), una transazione che prenota il numero: `SELECT public.sdi_document_number_next(<anno di oggi>)`, confermata con il commit. Il numero stampato esce dal contatore e nessun altro documento lo avrà.
+2. Il documento si emette con quel numero e la data di oggi, presso Openapi (con lo script della prova manuale adattato da Claude, o dalla console), con la fattura Stripe dell'avviso come riferimento nella causale.
+3. Numero, data, fattura Stripe e id del documento presso Openapi si annotano nel gestore di password o nel registro delle operazioni, finché il pannello (ADM-T03) non avrà una funzione per farlo.
 
 ## Monitoraggio (OPS-T04)
 

@@ -24,6 +24,13 @@ import { registerJobs } from '@/server/jobs/registry';
 // alla sua pianificazione: ogni giorno alle 3:00 di Roma, senza nuovi tentativi, schedule('shops.purge', '0 3 * * *',
 // null, { tz: 'Europe/Rome', retryLimit: 0 }): un giro non riuscito lo ripete la notte dopo. Il gestore chiama
 // shopsPurgeJob({ boss }) una volta, con la stessa istanza pg-boss che accoda gli avvisi, e senza send() fallisce.
+// BIL-T11 aggiunge, dopo, `invoicing.sdi` e `invoicing.pollStatus` (05 BIL-016, §Fattura elettronica e §Lavori
+// periodici; note del piano di BIL-T11, decisione 18): invoicing.sdi senza pianificazione (lo accodano billing.sync,
+// invoicing.pollStatus e il pannello), un lavoro alla volta con i predefiniti di work(), con invoicingSdiJob(data,
+// { boss }) per ogni lavoro preso dalla coda; invoicing.pollStatus ogni ora al minuto 20 nel fuso di Roma, senza nuovi
+// tentativi (il giro dell'ora dopo riprova): schedule('invoicing.pollStatus', '20 * * * *', null, { tz: 'Europe/Rome',
+// retryLimit: 0 }), con invoicingPollStatusJob({ boss }) una volta. Tutti e due accodano (avvisi, lavori riaccodati)
+// con send() della stessa istanza, e senza send() falliscono.
 
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_QUEUE = 'modules.trialReminders';
@@ -31,6 +38,8 @@ const SYNC_QUEUE = 'billing.sync';
 const RETRY_QUEUE = 'billing.events.retry';
 const SWEEP_QUEUE = 'billing.sweep';
 const PURGE_QUEUE = 'shops.purge';
+const SDI_QUEUE = 'invoicing.sdi';
+const POLL_QUEUE = 'invoicing.pollStatus';
 
 const cleanupLoginFailures = vi.hoisted(() => vi.fn(async () => ({})));
 const sendTrialReminders = vi.hoisted(() => vi.fn(async () => ({ trials: 0, emails: 0 })));
@@ -45,6 +54,18 @@ const billingSweepJob = vi.hoisted(() =>
 );
 const shopsPurgeJob = vi.hoisted(() =>
   vi.fn<(deps: unknown) => Promise<unknown>>(async () => ({ notified: 0, purged: 0, failed: 0 })),
+);
+const invoicingSdiJob = vi.hoisted(() =>
+  vi.fn<(data: unknown, deps: unknown) => Promise<unknown>>(async () => ({ outcome: 'issued' })),
+);
+const invoicingPollStatusJob = vi.hoisted(() =>
+  vi.fn<(deps: unknown) => Promise<unknown>>(async () => ({
+    accepted: 0,
+    rejected: 0,
+    stillSent: 0,
+    requeued: 0,
+    errors: 0,
+  })),
 );
 // vi.mock sale in cima al file, prima degli import: il registro riceve i gestori finti.
 vi.mock('@/server/jobs/cleanup-login-failures', async (importOriginal) => ({
@@ -73,6 +94,15 @@ vi.mock('@/server/jobs/shops-purge', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   shopsPurgeJob,
 }));
+// BIL-T11: l'emissione dei documenti invoicing.sdi e il controllo orario invoicing.pollStatus (05 BIL-016).
+vi.mock('@/server/jobs/invoicing-sdi', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  invoicingSdiJob,
+}));
+vi.mock('@/server/jobs/invoicing-poll-status', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  invoicingPollStatusJob,
+}));
 
 function fakeBoss() {
   return {
@@ -92,7 +122,7 @@ function handlerOf(boss: ReturnType<typeof fakeBoss>, queue: string) {
 }
 
 describe('registro dei lavori', () => {
-  it('FON-011 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep e shops.purge', async () => {
+  it('FON-011 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 BIL-016: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, invoicing.sdi e invoicing.pollStatus', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     expect(boss.work.mock.calls.map(([name]) => name)).toEqual([
@@ -103,6 +133,8 @@ describe('registro dei lavori', () => {
       RETRY_QUEUE,
       SWEEP_QUEUE,
       PURGE_QUEUE,
+      SDI_QUEUE,
+      POLL_QUEUE,
     ]);
     expect(boss.work).toHaveBeenCalledWith(
       'email.send',
@@ -136,12 +168,12 @@ describe('registro dei lavori', () => {
     expect(calls).toEqual([[TRIAL_QUEUE, '0 9 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
   });
 
-  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders, billing.events.retry, billing.sweep e shops.purge', async () => {
+  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 BIL-016: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders, billing.events.retry, billing.sweep, shops.purge e invoicing.pollStatus', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     const workers = new Set(boss.work.mock.calls.map(([name]) => name));
     expect(boss.schedule.mock.calls.map(([name]) => name).sort()).toEqual(
-      [CLEANUP_QUEUE, TRIAL_QUEUE, RETRY_QUEUE, SWEEP_QUEUE, PURGE_QUEUE].sort(),
+      [CLEANUP_QUEUE, TRIAL_QUEUE, RETRY_QUEUE, SWEEP_QUEUE, PURGE_QUEUE, POLL_QUEUE].sort(),
     );
     for (const [name] of boss.schedule.mock.calls) expect(workers.has(name), name).toBe(true);
   });
@@ -281,5 +313,79 @@ describe('registro dei lavori', () => {
       (handler as (jobs: unknown[]) => Promise<unknown>)([{ id: 'lavoro-di-prova', name: PURGE_QUEUE, data: null }]),
     ).rejects.toThrow();
     expect(shopsPurgeJob).not.toHaveBeenCalled();
+  });
+
+  it('BIL-016: invoicing.sdi non si pianifica: lo accodano billing.sync, invoicing.pollStatus e il pannello', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    expect(boss.schedule.mock.calls.filter(([name]) => name === SDI_QUEUE)).toEqual([]);
+  });
+
+  it('BIL-016: il gestore registrato per invoicing.sdi, con i predefiniti di work() (un lavoro alla volta), emette un documento per ogni lavoro preso dalla coda, con i suoi dati e la stessa istanza pg-boss, e restituisce gli esiti', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const call = boss.work.mock.calls.find(([name]) => name === SDI_QUEUE);
+    // Nessuna opzione di concorrenza: batchSize e localConcurrency restano 1 (decisione 18 del piano).
+    expect(call).toHaveLength(2);
+    const handler = handlerOf(boss, SDI_QUEUE);
+    invoicingSdiJob.mockClear();
+    invoicingSdiJob.mockResolvedValueOnce({ outcome: 'issued' }).mockResolvedValueOnce({ outcome: 'already_issued' });
+    const first = { shopId: 'negozio-1', stripeInvoiceId: 'in_uno', kind: 'invoice', sdiInvoiceId: 'riga-1' };
+    const second = { shopId: 'negozio-2', stripeInvoiceId: 'in_due', kind: 'credit_note', refundId: 're_due' };
+    const result = await handler([
+      { id: 'lavoro-1', name: SDI_QUEUE, data: first },
+      { id: 'lavoro-2', name: SDI_QUEUE, data: second },
+    ]);
+    expect(invoicingSdiJob.mock.calls.map(([data]) => data)).toEqual([first, second]);
+    const [, jobDeps] = invoicingSdiJob.mock.calls[0] as unknown as [unknown, { boss: unknown }];
+    expect(jobDeps.boss).toBe(boss);
+    expect(result).toEqual([{ outcome: 'issued' }, { outcome: 'already_issued' }]);
+  });
+
+  it('BIL-016: un errore dell’emissione fa fallire il lavoro, così pg-boss lo ritenta con i 5 tentativi della coda', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, SDI_QUEUE);
+    invoicingSdiJob.mockRejectedValueOnce(new Error('Fornitore SDI non raggiungibile'));
+    await expect(
+      handler([{ id: 'lavoro-1', name: SDI_QUEUE, data: { shopId: 'n', stripeInvoiceId: 'in_x', kind: 'invoice' } }]),
+    ).rejects.toThrow();
+  });
+
+  it('BIL-016: pianifica una sola volta invoicing.pollStatus, ogni ora al minuto 20 nel fuso di Roma (cron 20 * * * *, tz Europe/Rome), senza nuovi tentativi (retryLimit 0): il giro dell’ora dopo riprova', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === POLL_QUEUE);
+    expect(calls).toEqual([[POLL_QUEUE, '20 * * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
+  });
+
+  it('BIL-016: il gestore registrato per invoicing.pollStatus esegue il controllo una volta per il lavoro pianificato, con la stessa istanza pg-boss, e restituisce il suo esito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, POLL_QUEUE);
+    invoicingPollStatusJob.mockClear();
+    const outcome = { accepted: 2, rejected: 1, stillSent: 0, requeued: 1, errors: 0 };
+    invoicingPollStatusJob.mockResolvedValueOnce(outcome);
+    const result = await handler([{ id: 'lavoro-di-prova', name: POLL_QUEUE, data: null }]);
+    expect(invoicingPollStatusJob).toHaveBeenCalledTimes(1);
+    const [args] = invoicingPollStatusJob.mock.calls[0] as unknown as [{ boss: unknown }];
+    expect(args.boss).toBe(boss);
+    expect(result).toEqual(outcome);
+  });
+
+  it('BIL-016: con un’istanza pg-boss che non può accodare (senza send) i gestori di invoicing.sdi e invoicing.pollStatus falliscono senza emettere né interrogare nulla', async () => {
+    const { work, schedule } = fakeBoss();
+    await registerJobs({ work, schedule }, deps);
+    invoicingSdiJob.mockClear();
+    invoicingPollStatusJob.mockClear();
+    for (const queue of [SDI_QUEUE, POLL_QUEUE]) {
+      const handler = work.mock.calls.find(([name]) => name === queue)?.at(-1);
+      expect(handler, `gestore di ${queue}`).toBeTypeOf('function');
+      await expect(
+        (handler as (jobs: unknown[]) => Promise<unknown>)([{ id: 'lavoro-di-prova', name: queue, data: null }]),
+      ).rejects.toThrow();
+    }
+    expect(invoicingSdiJob).not.toHaveBeenCalled();
+    expect(invoicingPollStatusJob).not.toHaveBeenCalled();
   });
 });

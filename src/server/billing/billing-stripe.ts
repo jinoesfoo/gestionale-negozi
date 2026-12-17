@@ -15,10 +15,18 @@ export interface InvoicePaymentListFilter {
 
 export interface BillingStripe {
   events: { retrieve(id: string): Promise<Stripe.Event> };
-  invoices: { retrieve(id: string, params?: { expand?: string[] }): Promise<Stripe.Invoice> };
+  invoices: {
+    retrieve(id: string, params?: { expand?: string[] }): Promise<Stripe.Invoice>;
+    /** Le righe della fattura oltre la prima pagina di `lines` (BIL-T11). */
+    listLineItems(id: string, params?: { limit?: number }): AsyncIterable<Stripe.InvoiceLineItem>;
+  };
   invoicePayments: { list(params: InvoicePaymentListFilter): AsyncIterable<Stripe.InvoicePayment> };
   charges: { retrieve(id: string): Promise<Stripe.Charge> };
-  refunds: { retrieve(id: string): Promise<Stripe.Refund> };
+  refunds: {
+    retrieve(id: string): Promise<Stripe.Refund>;
+    /** I rimborsi di una charge, tutte le pagine con for await (BIL-T11, decisione 11). */
+    list(params: { charge: string; limit?: number }): AsyncIterable<Stripe.Refund>;
+  };
   customers: { retrieve(id: string): Promise<Stripe.Customer | Stripe.DeletedCustomer> };
   subscriptions: {
     list(params: { customer: string; status: 'all'; limit?: number }): AsyncIterable<Stripe.Subscription>;

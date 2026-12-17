@@ -149,6 +149,11 @@ function serverValues(server: Server): Record<AnyFile, Record<string, string>> {
       EMAIL_WEBHOOK_TOKEN,
       SENTRY_DSN: 'placeholder-VALORE-PROVA-sentry',
       HEALTH_TOKEN,
+      // BIL-T11 (joo, eccezione decisa dall'utente il 15/12/2026; 05, note del piano di BIL-T11, decisione 16): l'app
+      // riceve le variabili SDI del worker, e l'esempio app.env le elenca.
+      SDI_PROVIDER: 'placeholder-VALORE-PROVA-sdi',
+      SDI_API_KEY: 'placeholder-VALORE-PROVA-sdi-chiave',
+      SDI_API_URL: 'placeholder-VALORE-PROVA-sdi-indirizzo',
     },
     'worker.env': {
       ...shared,
@@ -701,6 +706,10 @@ describe('controllo dei file di ambiente dei server (infra/scripts/check-env-app
       expect(withPlaceholder).toEqual([
         'app.env STRIPE_WEBHOOK_SECRET',
         'app.env SENTRY_DSN',
+        // BIL-T11: le variabili SDI dell'app, in fondo all'esempio app.env.
+        'app.env SDI_PROVIDER',
+        'app.env SDI_API_KEY',
+        'app.env SDI_API_URL',
         'worker.env SDI_PROVIDER',
         'worker.env SDI_API_KEY',
         'worker.env SDI_API_URL',
@@ -716,6 +725,9 @@ describe('controllo dei file di ambiente dei server (infra/scripts/check-env-app
         setValue(fx, 'app.env', 'STRIPE_WEBHOOK_SECRET', 'whsec_VALORE-PROVA-webhook');
         setValue(fx, 'app.env', 'SENTRY_DSN', 'https://VALORE-PROVA@o1.ingest.sentry.example/42');
         setValue(fx, 'app.env', 'STRIPE_PORTAL_CONFIGURATION_ID', 'bpc_VALORE-PROVA-portale');
+        setValue(fx, 'app.env', 'SDI_PROVIDER', 'VALORE-PROVA-fornitore');
+        setValue(fx, 'app.env', 'SDI_API_KEY', 'VALORE-PROVA-chiave-sdi');
+        setValue(fx, 'app.env', 'SDI_API_URL', 'https://sdi-VALORE-PROVA.example/api/v1');
         setValue(fx, 'worker.env', 'SDI_PROVIDER', 'VALORE-PROVA-fornitore');
         setValue(fx, 'worker.env', 'SDI_API_KEY', 'VALORE-PROVA-chiave-sdi');
         setValue(fx, 'worker.env', 'SDI_API_URL', 'https://sdi-VALORE-PROVA.example/api/v1');

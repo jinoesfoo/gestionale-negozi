@@ -58,6 +58,11 @@ export interface EventFacts {
   dispute: DisputeFact | null;
   /** unsupported_type o multiple_invoices; null se l'evento si elabora normalmente. */
   error: string | null;
+  /**
+   * La fattura riletta di un invoice.paid (BIL-T11): il documento della fattura elettronica si calcola da questa, senza
+   * una seconda rilettura (sdi-documents.ts).
+   */
+  invoice?: Stripe.Invoice;
 }
 
 export type EventReading = { kind: 'missing' } | { kind: 'read'; facts: EventFacts };
@@ -150,6 +155,7 @@ async function invoiceFacts(
   if (type === 'invoice.paid') {
     facts.paidAt = fromStripeTime(invoice.status_transitions?.paid_at) ?? createdAtStripe;
     facts.amountCents = invoice.amount_paid;
+    facts.invoice = invoice;
   } else if (type === 'invoice.payment_failed') {
     facts.failedAt = createdAtStripe;
   }

@@ -306,4 +306,27 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'shops.purge)',
     reason: 'Rilascio della stessa riserva, perché l’avviso si riprovi al giro dopo: nessun cambio di stato.',
   },
+  // BIL-T11 (05 BIL-016 e §Fattura elettronica; 08 OPS-020; note del piano, requisiti coperti).
+  {
+    write:
+      'sdi_invoices, riga queued inserita da billing.sync (passo 6) e contatore sdi_document_counters ' +
+      '(sdi_document_number_next)',
+    reason:
+      'Prenotazione tecnica del documento da emettere: l’emissione riuscita si registra con sdi_invoice_issued ' +
+      '(lavoro invoicing.sdi).',
+  },
+  {
+    write:
+      'sdi_invoices, cambi di stato tecnici: error con il codice (invoicing.sdi), accepted (invoicing.pollStatus) e ' +
+      'la riga queued di una riemissione',
+    reason:
+      'Stati di lavorazione del documento verso il fornitore SDI; si registrano l’emissione riuscita ' +
+      '(sdi_invoice_issued) e il rifiuto (sdi_invoice_rejected).',
+  },
+  {
+    write: 'sdi_invoices.files_saved_at, scritta una volta da invoicing.pollStatus (piano rivisto di BIL-T11, R4)',
+    reason:
+      'Segno tecnico del salvataggio di PDF e XML del documento nell’archivio della piattaforma: il documento è già ' +
+      'registrato con sdi_invoice_issued.',
+  },
 ];

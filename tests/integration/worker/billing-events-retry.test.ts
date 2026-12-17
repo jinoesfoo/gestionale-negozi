@@ -4,6 +4,7 @@ import { runBillingEventsRetry } from '@/server/billing/events-retry';
 import { runBillingSync } from '@/server/billing/sync';
 import { closeDb } from '@/server/db/client';
 import { closeRolePools, rolePool } from '../../fixtures/db';
+import { insertSdiInvoice } from '../../fixtures/sdi-invoices';
 import { createTestShop, deleteTestShops, type TestShop } from '../../fixtures/shops';
 import { FakeStripe, stripeError } from '../../fixtures/stripe-fake';
 
@@ -23,6 +24,14 @@ import { FakeStripe, stripeError } from '../../fixtures/stripe-fake';
 // stripe_events_exhausted stanno solo qui, i test di questo file girano in fila e ognuno controlla solo le proprie righe
 // e i propri clienti. Il tempo si sposta retrodatando received_at (00 §5), mai con un orologio finto. pg-boss e il client
 // Stripe sono finti; gli eventi e i clienti portano un suffisso casuale di questo file e si cancellano alla fine.
+// Da BIL-T11 (05 §Lavori periodici; BIL-016; note del piano, decisione 19): una volta al giorno, solo nell'esecuzione
+// che parte in [8:00, 8:05) di Roma, il lavoro legge sdi_invoices_stale(1) e, se ci sono righe, accoda un solo avviso
+// stale_daily (modello invoicing-alert) con i loro id; l'esito ha staleReported, il numero delle righe segnalate (0
+// fuori dalla finestra). La finestra si valuta in JavaScript: qui, e solo qui, con l'orologio iniettato nel gestore
+// (deps.now, 00 §5); l'età delle righe si sposta retrodatando created_at. Dal piano rivisto di BIL-T11 (R4) lo stesso
+// avviso porta anche filesMissingIds, le righe sent o accepted senza i file salvati nell'archivio emesse da più di un
+// giorno (sdi_invoices_without_files(1), negozi non is_test); l'avviso parte se almeno una delle due liste non è vuota,
+// e l'esito ha filesMissingReported (0 fuori dalla finestra).
 
 const owner = () => rolePool('owner');
 const RUN = randomBytes(4).toString('hex');
@@ -233,7 +242,7 @@ describe('billing.events.retry: eventi senza cliente (BIL-018)', () => {
     expect(alertsOf(boss).map((alert) => alert.kind)).toEqual(['dispute_opened']);
   });
 
-  it('BIL-018: charge.refunded senza cliente lo prende dalla charge, refund.updated senza cliente dalla charge del rimborso (decisione 7)', async () => {
+  it('BIL-018 BIL-016: charge.refunded senza cliente lo prende dalla charge, refund.updated senza cliente dalla charge del rimborso (decisione 7)', async () => {
     const cus = customer('refund');
     const stripe = new FakeStripe();
     stripe.addCharge({ id: 'ch_retry_refund', customer: cus, paymentIntent: null });
@@ -336,5 +345,157 @@ describe('billing.events.retry: eventi esauriti (BIL-006)', () => {
     await run(new FakeStripe(), again);
     expect(alertsOf(again).flatMap((alert) => alert.eventIds ?? [])).not.toContain(eventId('x-job'));
     expect(syncedCustomers(boss).filter((id) => id === cus)).toEqual([]);
+  });
+});
+
+describe('billing.events.retry: la segnalazione giornaliera delle fatture elettroniche (BIL-016)', () => {
+  /** Righe di questo file: una error e una rejected di più di un giorno, una rejected riemessa, una error recente. */
+  async function staleRows() {
+    const shop = await createTestShop(owner(), `retry-sdi-${shops.length + 1}`);
+    shops.push(shop);
+    const tag = randomBytes(4).toString('hex');
+    const errorOld = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_e`,
+      status: 'error',
+      error: 'http_503',
+      createdMinutesAgo: 1500,
+    });
+    const rejectedOld = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_r`,
+      status: 'rejected',
+      createdMinutesAgo: 1500,
+    });
+    const reissued = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_rr`,
+      status: 'rejected',
+      createdMinutesAgo: 1500,
+    });
+    await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_rr`,
+      status: 'sent',
+      providerId: `fake-${tag}`,
+    });
+    const errorNew = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_en`,
+      status: 'error',
+      createdMinutesAgo: 60,
+    });
+    return { errorOld, rejectedOld, reissued, errorNew };
+  }
+
+  const staleAlerts = (boss: Boss) =>
+    boss.sent
+      .filter((job) => job.name === 'email.send' && job.data.template === 'invoicing-alert')
+      .map((job) => job.data.data as { kind: string; sdiInvoiceIds?: string[] });
+
+  // Dicembre: Roma è UTC+1, quindi le 8:02 di Roma sono le 7:02 UTC; luglio: UTC+2.
+  it.each([
+    ['8:02 di dicembre', '2026-12-15T07:02:00Z'],
+    ['8:00 in punto', '2026-12-15T07:00:00Z'],
+    ['8:04 di luglio (ora legale)', '2026-07-15T06:04:00Z'],
+  ])(
+    'BIL-016: alle %s di Roma accoda un solo avviso stale_daily con le righe error e rejected di più di un giorno, senza la rejected già riemessa né quella recente',
+    async (_label, iso) => {
+      const rows = await staleRows();
+      const boss = fakeBoss();
+      const result = await runBillingEventsRetry({
+        stripe: new FakeStripe(),
+        boss,
+        adminAlertEmail: ADMIN,
+        now: () => new Date(iso),
+      });
+      const alerts = staleAlerts(boss);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]?.kind).toBe('stale_daily');
+      const ids = alerts[0]?.sdiInvoiceIds ?? [];
+      expect(ids).toEqual(expect.arrayContaining([rows.errorOld.id, rows.rejectedOld.id]));
+      expect(ids).not.toContain(rows.reissued.id);
+      expect(ids).not.toContain(rows.errorNew.id);
+      expect(result.staleReported).toBe(ids.length);
+      const email = boss.sent.find((job) => job.data.template === 'invoicing-alert');
+      expect(email?.data.to).toBe(ADMIN);
+    },
+  );
+
+  it.each([
+    ['8:05 (fuori dall’intervallo semiaperto)', '2026-12-15T07:05:00Z'],
+    ['7:55', '2026-12-15T06:55:00Z'],
+    ['20:02', '2026-12-15T19:02:00Z'],
+  ])('BIL-016: alle %s di Roma non accoda la segnalazione giornaliera', async (_label, iso) => {
+    await staleRows();
+    const boss = fakeBoss();
+    const result = await runBillingEventsRetry({
+      stripe: new FakeStripe(),
+      boss,
+      adminAlertEmail: ADMIN,
+      now: () => new Date(iso),
+    });
+    expect(staleAlerts(boss)).toEqual([]);
+    expect(result.staleReported).toBe(0);
+  });
+});
+
+describe('billing.events.retry: i documenti rimasti senza file nella segnalazione giornaliera (BIL-016, piano rivisto R4)', () => {
+  it('BIL-016: alle 8:02 di Roma l’avviso stale_daily elenca in filesMissingIds le righe accepted senza file emesse da più di un giorno, non quelle con i file né quelle di un’ora fa', async () => {
+    const shop = await createTestShop(owner(), `rfiles-${shops.length + 1}`);
+    shops.push(shop);
+    const tag = randomBytes(4).toString('hex');
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const missing = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_fm1`,
+      status: 'accepted',
+      providerId: `fake-${tag}-fm1`,
+      issuedAt: twoDaysAgo,
+    });
+    const saved = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_fm2`,
+      status: 'accepted',
+      providerId: `fake-${tag}-fm2`,
+      issuedAt: twoDaysAgo,
+      filesSavedAt: new Date(),
+    });
+    const recent = await insertSdiInvoice(owner(), {
+      shopId: shop.id,
+      stripeInvoiceId: `in_${tag}_fm3`,
+      status: 'sent',
+      providerId: `fake-${tag}-fm3`,
+      issuedAt: new Date(),
+    });
+    const boss = fakeBoss();
+    const result = await runBillingEventsRetry({
+      stripe: new FakeStripe(),
+      boss,
+      adminAlertEmail: ADMIN,
+      now: () => new Date('2026-12-15T07:02:00Z'),
+    });
+    const alerts = boss.sent
+      .filter((job) => job.name === 'email.send' && job.data.template === 'invoicing-alert')
+      .map((job) => job.data.data as { kind: string; filesMissingIds?: string[] });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.kind).toBe('stale_daily');
+    const ids = alerts[0]?.filesMissingIds ?? [];
+    expect(ids).toContain(missing.id);
+    expect(ids).not.toContain(saved.id);
+    expect(ids).not.toContain(recent.id);
+    expect(result.filesMissingReported).toBe(ids.length);
+  });
+
+  it('BIL-016: fuori dalla finestra delle 8:00 filesMissingReported è 0 e non parte nessun avviso stale_daily', async () => {
+    const boss = fakeBoss();
+    const result = await runBillingEventsRetry({
+      stripe: new FakeStripe(),
+      boss,
+      adminAlertEmail: ADMIN,
+      now: () => new Date('2026-12-15T10:02:00Z'),
+    });
+    expect(result.filesMissingReported).toBe(0);
+    expect(boss.sent.filter((job) => job.data.template === 'invoicing-alert')).toEqual([]);
   });
 });

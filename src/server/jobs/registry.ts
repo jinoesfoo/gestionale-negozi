@@ -10,12 +10,15 @@
 // e sincronizzazioni con send() della stessa istanza. billing.sync usa i predefiniti di work() (batchSize 1,
 // localConcurrency 1): con un solo processo worker due sincronizzazioni dello stesso cliente non girano mai insieme
 // (05, nota della riga 120; decisione 5 del piano di BIL-T05). BIL-T07 registra dopo `billing.sweep`, ogni ora al
-// minuto 0, che accoda le sincronizzazioni forzate con send() della stessa istanza. BIL-T09 registra per ultimo
+// minuto 0, che accoda le sincronizzazioni forzate con send() della stessa istanza. BIL-T09 registra dopo
 // `shops.purge`, ogni giorno alle 3:00, senza nuovi tentativi (05 BIL-013), che accoda gli avvisi con send() della
-// stessa istanza.
+// stessa istanza. BIL-T11 registra per ultimi `invoicing.sdi`, senza pianificazione (lo accodano billing.sync,
+// invoicing.pollStatus e il pannello), un lavoro alla volta, e `invoicing.pollStatus`, ogni ora al minuto 20, senza
+// nuovi tentativi (05 BIL-016 e §Lavori periodici); tutti e due accodano con send() della stessa istanza.
 import type { PgBoss } from 'pg-boss';
 import type { BillingSyncJobData } from '@/server/billing/sync-queue';
 import { EMAIL_SEND_QUEUE, type EmailJobData, type JobSender } from '@/server/email/enqueue';
+import type { InvoicingSdiJobData } from '@/server/invoicing/queue';
 import { BILLING_EVENTS_RETRY_CRON, BILLING_EVENTS_RETRY_QUEUE, billingEventsRetryJob } from './billing-events-retry';
 import { BILLING_SWEEP_CRON, BILLING_SWEEP_QUEUE, billingSweepJob } from './billing-sweep';
 import { BILLING_SYNC_QUEUE, billingSyncJob } from './billing-sync';
@@ -25,6 +28,12 @@ import {
   cleanupLoginFailures,
 } from './cleanup-login-failures';
 import { createEmailSendHandler, type EmailSendDeps } from './email-send';
+import {
+  INVOICING_POLL_STATUS_CRON,
+  INVOICING_POLL_STATUS_QUEUE,
+  invoicingPollStatusJob,
+} from './invoicing-poll-status';
+import { INVOICING_SDI_QUEUE, invoicingSdiJob } from './invoicing-sdi';
 import { SHOPS_PURGE_CRON, SHOPS_PURGE_QUEUE, shopsPurgeJob } from './shops-purge';
 import { TRIAL_REMINDERS_CRON, TRIAL_REMINDERS_QUEUE, sendTrialReminders } from './trial-reminders';
 
@@ -90,4 +99,22 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
     return shopsPurgeJob({ boss });
   });
   await boss.schedule(SHOPS_PURGE_QUEUE, SHOPS_PURGE_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
+  // L'emissione dei documenti della fattura elettronica, uno per ogni lavoro preso dalla coda (con i predefiniti, uno
+  // alla volta); un errore del fornitore fa fallire il lavoro, che pg-boss ritenta con i tentativi della coda.
+  await boss.work<InvoicingSdiJobData>(INVOICING_SDI_QUEUE, async (jobs) => {
+    if (!canSend(boss)) throw new Error(`Lavoro ${INVOICING_SDI_QUEUE}: l'istanza pg-boss non può accodare.`);
+    const results = [];
+    for (const job of jobs) results.push(await invoicingSdiJob(job.data, { boss }));
+    return results;
+  });
+  // Il controllo orario degli stati delle fatture elettroniche e la ripresa delle righe queued; l'esito (conteggi)
+  // resta in pgboss.job. Senza nuovi tentativi: il giro dell'ora dopo riprova.
+  await boss.work(INVOICING_POLL_STATUS_QUEUE, async () => {
+    if (!canSend(boss)) throw new Error(`Lavoro ${INVOICING_POLL_STATUS_QUEUE}: l'istanza pg-boss non può accodare.`);
+    return invoicingPollStatusJob({ boss });
+  });
+  await boss.schedule(INVOICING_POLL_STATUS_QUEUE, INVOICING_POLL_STATUS_CRON, null, {
+    tz: JOBS_TIME_ZONE,
+    retryLimit: 0,
+  });
 }

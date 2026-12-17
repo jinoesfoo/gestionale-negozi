@@ -23,7 +23,9 @@ import { addShopMember, addShopOwner, createTestShop, deleteTestShops, type Test
 // accodata libera l'avviso; un negozio i cui file non si cancellano, o con un abbonamento Stripe ancora attivo, resta
 // intero. Negozi, utenti, file e righe del registro di piattaforma di questo file hanno id e sottodomini casuali e si
 // tolgono alla fine. Le funzioni nascono con la migrazione 0036 e i moduli del lavoro e dell'archivio in fase codice:
-// finché mancano, le prove falliscono.
+// finché mancano, le prove falliscono. Dal piano rivisto di BIL-T11 (R4; punto 5 della revisione del 17/12/2026): PDF e
+// XML dei documenti della fattura elettronica stanno in platform/invoices/<anno>/<id della riga>, fuori da shops/<id>/,
+// e la cancellazione del negozio non li tocca: restano, con la riga copiata in issued_invoices_archive.
 
 const owner = () => rolePool('owner');
 const RUN = randomBytes(4).toString('hex');
@@ -335,11 +337,49 @@ describe('lavoro shops.purge con il database e l’archivio veri', () => {
         actor_type: 'system',
         actor_user_id: null,
         object_type: 'shop',
-        after: { isTest: false, deletedUsers: 1, archivedInvoices: 0 },
+        // BIL-T11: la fattura accepted della fixture di sdi_invoices finisce nell'archivio.
+        after: { isTest: false, deletedUsers: 1, archivedInvoices: 1 },
       },
     ]);
     // Un negozio da cancellare non riceve email, e senza errori non parte l'avviso purge_failed.
     expect(boss.send).not.toHaveBeenCalled();
+  });
+
+  it('BIL-013 BIL-016: la cancellazione di un negozio lascia PDF e XML delle sue fatture in platform/invoices/<anno>/<id>, e la riga del documento passa nell’archivio con lo stesso id (piano rivisto di BIL-T11, R4)', async () => {
+    const shop = await fixtureShop('fatture');
+    await closeLongAgo(shop.id);
+    const invoice = await owner().query<{ id: string; document_date: string }>(
+      'SELECT id::text AS id, document_date::text AS document_date FROM public.sdi_invoices WHERE shop_id = $1::uuid',
+      [shop.id],
+    );
+    expect(invoice.rows, 'la fixture di sdi_invoices: una fattura accepted').toHaveLength(1);
+    const [row] = invoice.rows;
+    const keys = ['pdf', 'xml'].map(
+      (format) => `platform/invoices/${row!.document_date.slice(0, 4)}/${row!.id}.${format}`,
+    );
+    prefixes.push(...keys);
+    const { client, bucket } = storage();
+    for (const key of keys) {
+      await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: `copia di ${key}` }));
+    }
+    const filesBefore = await Promise.all(keys.map((key) => listVersions(key)));
+
+    const result = await runShopsPurge({
+      boss: fakeBoss(),
+      rows: async () => [await purgeRow(shop.id, false)],
+      adminEmail: ADMIN,
+    });
+
+    expect(result).toEqual({ notified: 0, purged: 1, failed: 0 });
+    expect(await Promise.all(keys.map((key) => listVersions(key))), 'i file delle fatture restano').toEqual(
+      filesBefore,
+    );
+    for (const listing of filesBefore) expect(listing.versions).toHaveLength(1);
+    const archived = await owner().query<{ source_shop_id: string }>(
+      'SELECT source_shop_id::text AS source_shop_id FROM public.issued_invoices_archive WHERE id = $1::uuid',
+      [row!.id],
+    );
+    expect(archived.rows).toEqual([{ source_shop_id: shop.id }]);
   });
 
   it('BIL-013: per un negozio da avvisare il lavoro, come app_worker, accoda shop-purge-notice a ciascun titolare attivo (non al titolare disattivato né agli altri ruoli), con il giorno della cancellazione e il link /n/<sottodominio>, e l’avviso purge_notice all’amministratore; il negozio resta e l’avviso resta prenotato', async () => {

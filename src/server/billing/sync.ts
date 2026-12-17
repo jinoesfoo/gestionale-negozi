@@ -8,7 +8,9 @@
 // ai titolari (BIL-010 entrando in payment_failed, BIL-011 entrando in suspended, BIL-014 tornando ad active da
 // payment_failed o suspended) e il secondo avviso, 2 giorni o meno prima della sospensione, riservato nella transizione
 // del passo 4 con failure_reminder_sent_at (passi 4 e 6), scelti dalla funzione pura ownerBillingEmailFor di notice.ts;
-// la fattura elettronica arriva con BIL-T11. Nei log solo conteggi e codici, mai id dei clienti o valori (00 §4.2).
+// da BIL-T11 la fattura elettronica (BIL-016): al passo 0 i documenti che gli eventi chiedono (sdi-documents.ts), al
+// passo 6 le righe queued di sdi_invoices e gli eventi di rimborso lasciati in attesa con invoice_not_issued, dopo il
+// commit i lavori invoicing.sdi. Nei log solo conteggi e codici, mai id dei clienti o valori (00 §4.2).
 import type Stripe from 'stripe';
 import { plans, purchasableModules, stripeProductId } from '@/config/plans';
 import { errorMessage } from '@/lib/errors';
@@ -28,14 +30,18 @@ import {
   syncShopModules,
 } from '@/server/db/billing-sync';
 import { withShop } from '@/server/db/context';
+import { hasCreditNoteTx, insertSdiDocumentTx, invoicingConfig, issuedInvoiceTx } from '@/server/db/sdi-invoices';
 import { enqueueEmail } from '@/server/email/enqueue';
 import type { BillingAlertData } from '@/server/email/templates/billing-alert';
 import { type BillingStripe, fromStripeTime, idOf, isResourceMissing } from './billing-stripe';
 import { type EventFacts, type PendingEvent, readEventFacts, WAITING_ERRORS } from './event-facts';
 import { type OwnerBillingEmail, ownerBillingEmailFor } from './notice';
 import { sendOwnerBillingEmail } from './owner-emails';
+import { DOCUMENT_EVENT_TYPES, type DocumentIntent, type EventDocuments, readEventDocuments } from './sdi-documents';
 import { computeBillingState, type BillingTransition, type ShopBillingStatus } from './state';
 import { CANCEL_RETRY_SECONDS, enqueueBillingSync, MAX_CANCEL_ATTEMPTS } from './sync-queue';
+import { DocumentError } from '@/server/invoicing/document';
+import { enqueueInvoicingSdi, type InvoicingSdiJobData, sdiJobDataOf } from '@/server/invoicing/queue';
 
 /** La sola operazione di pg-boss che serve: accodare gli avvisi (email.send) e le sincronizzazioni. */
 export interface BillingJobSender {
@@ -335,9 +341,13 @@ export async function runBillingSync(
   const markAll = (fields: (facts: EventFacts) => StripeEventMark) =>
     markStripeEvents(Object.fromEntries(read.map(({ event, facts }) => [event.id, fields(facts)])));
 
-  // Passi 1 e 2: il negozio, il cliente e l'abbonamento scelto.
+  // Passi 1 e 2: il negozio, il cliente e l'abbonamento scelto; poi i documenti della fattura elettronica (passo 0).
   let shopId: string | null;
   let snapshot: SubscriptionSnapshot | null;
+  const documents = new Map<string, EventDocuments>();
+  // I documenti che non si compongono (DocumentError): l'evento si elabora senza documenti, e dopo il commit parte
+  // l'avviso document_not_composed (piano rivisto di BIL-T11, R14).
+  const notComposed: BillingAlertData[] = [];
   try {
     shopId = await shopIdForStripeCustomer(customerId);
     if (shopId === null) {
@@ -396,6 +406,32 @@ export async function runBillingSync(
     }
     const chosen = open[0] ?? subs[0] ?? null;
     snapshot = chosen === null ? null : await readSubscription(stripe, chosen, listino);
+
+    // I documenti che gli eventi chiedono (fatture, note di credito, rimborsi falliti), letti prima della transazione;
+    // i valori invoicing.* di platform_config una volta sola, e solo se servono.
+    const withDocuments = read.filter(
+      ({ event, facts }) => !isMismatch(facts) && facts.error === null && DOCUMENT_EVENT_TYPES.has(event.type),
+    );
+    if (withDocuments.length > 0) {
+      const config = await invoicingConfig();
+      for (const { event, facts } of withDocuments) {
+        try {
+          documents.set(event.id, await readEventDocuments(stripe, event.type, facts, config));
+        } catch (error) {
+          // Solo un documento che non si compone si lascia passare; gli errori di Stripe fanno fallire il giro (passo 8).
+          if (!(error instanceof DocumentError)) throw error;
+          console.error(`billing.sync: documento della fattura elettronica non composto (${error.code}).`);
+          notComposed.push({
+            kind: 'document_not_composed',
+            customerId,
+            ...(facts.invoiceId === null ? {} : { invoiceId: facts.invoiceId }),
+            ...(facts.refundId === null ? {} : { refundId: facts.refundId }),
+            reason: error.code,
+            eventIds: [event.id],
+          });
+        }
+      }
+    }
   } catch (error) {
     await failEvents(readEvents, error);
     throw error;
@@ -403,10 +439,11 @@ export async function runBillingSync(
 
   // Passi 3–7: una sola transazione, senza chiamate a Stripe.
   const now = (deps.now ?? (() => new Date()))();
-  const alerts: BillingAlertData[] = [];
-  const after: { cancelId: string | null; ownerEmail: OwnerBillingEmail | null } = {
+  const alerts: BillingAlertData[] = [...notComposed];
+  const after: { cancelId: string | null; ownerEmail: OwnerBillingEmail | null; sdiJobs: InvoicingSdiJobData[] } = {
     cancelId: null,
     ownerEmail: null,
+    sdiJobs: [],
   };
   let state: ShopBillingStatus;
   const shop = shopId;
@@ -428,6 +465,8 @@ export async function runBillingSync(
       const alertedDisputes = new Set<string>();
 
       const marks: Record<string, StripeEventMark> = {};
+      const intents: DocumentIntent[] = [];
+      const failedRefundIds: string[] = [];
       let lastPaidAt: Date | null = null;
       let lastFailedAt: Date | null = null;
       for (const { event, facts } of read) {
@@ -444,6 +483,27 @@ export async function runBillingSync(
           // giro dopo rilegge l'evento e l'errore si ripete fino all'esaurimento (correzione 2).
           marks[event.id] = { processed: false, error: facts.error };
           continue;
+        }
+        // Le note di credito si inseriscono solo se la fattura della piattaforma è già emessa (sent o accepted):
+        // altrimenti l'evento resta in attesa con invoice_not_issued, senza consumare tentativi e con i campi salvati,
+        // così la ripresa lo rilegge per id; l'avviso alla prima rilevazione (05 passo 6; decisione 13).
+        const eventDocuments = documents.get(event.id);
+        const firstNote = eventDocuments?.creditNotes[0];
+        if (firstNote !== undefined && (await issuedInvoiceTx(tx, firstNote.stripeInvoiceId)) === null) {
+          marks[event.id] = { ...derivedFields(facts), processed: false, error: 'invoice_not_issued' };
+          if (event.error !== 'invoice_not_issued') {
+            alerts.push({
+              kind: 'invoice_not_issued',
+              customerId,
+              invoiceId: firstNote.stripeInvoiceId,
+              eventIds: [event.id],
+            });
+          }
+          continue;
+        }
+        if (eventDocuments !== undefined) {
+          intents.push(...eventDocuments.invoices, ...eventDocuments.creditNotes);
+          failedRefundIds.push(...eventDocuments.failedRefundIds);
         }
         let failedAt = facts.failedAt;
         const dispute = facts.dispute;
@@ -530,6 +590,47 @@ export async function runBillingSync(
         });
       }
 
+      // Passo 6 (BIL-016): le righe queued dei documenti, una per documento che non ha già una riga non rejected; un
+      // documento con sole righe rejected non ne riceve (lo riemette il pannello) e avvisa; i lavori dopo il commit.
+      for (const intent of intents) {
+        const inserted = await insertSdiDocumentTx(tx, {
+          shopId: shop,
+          kind: intent.kind,
+          stripeInvoiceId: intent.stripeInvoiceId,
+          refundId: intent.refundId,
+          amountCents: intent.amounts.amountCents,
+          bolloCents: intent.amounts.bolloCents,
+          lines: intent.amounts.lines,
+          stripeInvoiceNumber: intent.stripeInvoiceNumber,
+        });
+        if (inserted.outcome === 'inserted') {
+          after.sdiJobs.push(sdiJobDataOf(inserted.row));
+          // Il saldo del cliente applicato: si fattura il totale, e lo decide il commercialista (decisione 10).
+          if (intent.kind === 'invoice' && intent.amounts.amountMismatch) {
+            alerts.push({ kind: 'invoice_amount_mismatch', customerId, invoiceId: intent.stripeInvoiceId });
+          }
+        } else if (inserted.outcome === 'exists') {
+          // Una riga già presente ancora queued o error si riaccoda (05, passo 6): la coda singleton e
+          // findByIdempotencyKey garantiscono una sola emissione (correzione 4 della revisione di BIL-T11).
+          if (inserted.row.status === 'queued' || inserted.row.status === 'error') {
+            after.sdiJobs.push(sdiJobDataOf(inserted.row));
+          }
+        } else if (inserted.outcome === 'rejected_only') {
+          alerts.push({
+            kind: 'document_rejected_only',
+            customerId,
+            invoiceId: intent.stripeInvoiceId,
+            ...(intent.refundId === null ? {} : { refundId: intent.refundId }),
+          });
+        }
+      }
+      // Un rimborso fallito o annullato che ha già una nota di credito (decisione 12).
+      for (const refundId of new Set(failedRefundIds)) {
+        if (await hasCreditNoteTx(tx, refundId)) {
+          alerts.push({ kind: 'refund_failed_after_credit_note', customerId, refundId });
+        }
+      }
+
       // Passo 7.
       if (deps.beforeMark !== undefined) await deps.beforeMark();
       await markStripeEventsTx(tx, marks);
@@ -540,7 +641,18 @@ export async function runBillingSync(
     throw error;
   }
 
-  // Dopo il commit: gli avvisi, le email ai titolari e l'annullamento dell'abbonamento di un negozio closed.
+  // Dopo il commit: i lavori invoicing.sdi, gli avvisi, le email ai titolari e l'annullamento dell'abbonamento di un
+  // negozio closed. Un lavoro invoicing.sdi non accodato non ferma la sincronizzazione: la riga resta queued e la
+  // riaccoda invoicing.pollStatus.
+  for (const data of after.sdiJobs) {
+    try {
+      await enqueueInvoicingSdi(deps.boss, data);
+    } catch (error) {
+      console.error(
+        `billing.sync: invoicing.sdi non accodato, lo riaccoda invoicing.pollStatus (${errorMessage(error)}).`,
+      );
+    }
+  }
   await sendAlerts(deps, alerts);
   if (after.ownerEmail !== null) await sendOwnerBillingEmail(deps.boss, shop, after.ownerEmail);
   if (after.cancelId !== null) {

@@ -35,6 +35,7 @@ const appEnv = (): Env => ({
   SENTRY_DSN: 'placeholder-sentry-dsn',
   HEALTH_TOKEN: 'VALORE-PROVA-HEALTH-TOKEN',
   ADMIN_ALERT_EMAIL: 'avvisi@example.com',
+  SDI_PROVIDER: 'fake',
 });
 
 const workerEnv = (): Env => ({
@@ -63,10 +64,20 @@ const cliEnv = (): Env => ({
 /** Il worker con un fornitore SDI vero: SDI_API_KEY e SDI_API_URL diventano obbligatorie e il loro formato conta. */
 const workerWithSdi = (): Env => ({
   ...workerEnv(),
-  SDI_PROVIDER: 'fornitore-vero',
+  SDI_PROVIDER: 'openapi',
   SDI_API_KEY: 'VALORE-PROVA-SDI-KEY',
   SDI_API_URL: 'https://sdi.example.com',
 });
+
+/**
+ * Un fornitore SDI vero, per gli ambienti di prod: dal piano rivisto di BIL-T11 (R12; 01, riga di SDI_PROVIDER) app e
+ * worker rifiutano SDI_PROVIDER=fake con APP_ENV=prod, come EMAIL_PROVIDER=fake.
+ */
+const realSdi = {
+  SDI_PROVIDER: 'openapi',
+  SDI_API_KEY: 'VALORE-PROVA-SDI-KEY',
+  SDI_API_URL: 'https://test.invoice.openapi.com',
+};
 
 /** Esegue il parser e restituisce l'errore, che deve essere un EnvError. */
 function envError(parse: (env: Env) => unknown, env: Env): EnvError {
@@ -170,7 +181,7 @@ describe("schema dell'app", () => {
   });
 
   it('FON-002: APP_VERSION è obbligatoria in prod e facoltativa in test', () => {
-    const prod = { ...appEnv(), NODE_ENV: 'production', APP_ENV: 'prod' };
+    const prod = { ...appEnv(), ...realSdi, NODE_ENV: 'production', APP_ENV: 'prod' };
     expect(envError(parseAppEnv, prod).variables).toContain('APP_VERSION');
     expect(parseAppEnv({ ...prod, APP_VERSION: 'a'.repeat(40) }).APP_VERSION).toBe('a'.repeat(40));
     expect(parseAppEnv({ ...appEnv(), NODE_ENV: 'test', APP_ENV: 'test' }).APP_VERSION).toBe('dev');
@@ -226,6 +237,35 @@ describe("schema dell'app", () => {
     );
   });
 
+  // BIL-T11 (05 §Fattura elettronica e note del piano, decisione 16; 01 §Variabili d'ambiente): l'app riceve le
+  // variabili SDI del worker, perché la route di download chiede il documento al fornitore, con la stessa regola.
+  it('FON-002 BIL-016: senza SDI_PROVIDER l’app rifiuta l’avvio con il nome della variabile, senza valori', () => {
+    const env = appEnv();
+    delete env.SDI_PROVIDER;
+    const error = envError(parseAppEnv, env);
+    expect(error.variables).toEqual(['SDI_PROVIDER']);
+    expect(error.details.SDI_PROVIDER).toBe('mancante');
+    expectNoValues(error.message, env);
+  });
+
+  it('FON-002 BIL-016: con SDI_PROVIDER=fake l’app non chiede SDI_API_KEY né SDI_API_URL', () => {
+    const env = parseAppEnv(appEnv());
+    expect(env.SDI_PROVIDER).toBe('fake');
+    expect(env.SDI_API_KEY).toBeUndefined();
+    expect(env.SDI_API_URL).toBeUndefined();
+  });
+
+  it('FON-002 BIL-016: con il fornitore openapi e SDI_API_KEY mancante l’app rifiuta l’avvio nominando SDI_API_KEY, senza valori; con le due variabili parte', () => {
+    const env = { ...appEnv(), SDI_PROVIDER: 'openapi', SDI_API_URL: 'https://test.invoice.openapi.com' };
+    const error = envError(parseAppEnv, env);
+    expect(error.variables).toEqual(['SDI_API_KEY']);
+    expect(error.details.SDI_API_KEY).toBe('mancante');
+    expectNoValues(error.message, env);
+    expect(parseAppEnv({ ...env, SDI_API_KEY: 'VALORE-PROVA-SDI-KEY' }).SDI_API_URL).toBe(
+      'https://test.invoice.openapi.com',
+    );
+  });
+
   it('FON-002: STRIPE_PORTAL_CONFIGURATION_ID è facoltativa', () => {
     expect(parseAppEnv(appEnv()).STRIPE_PORTAL_CONFIGURATION_ID).toBeUndefined();
     expect(parseAppEnv({ ...appEnv(), STRIPE_PORTAL_CONFIGURATION_ID: 'bpc_123' }).STRIPE_PORTAL_CONFIGURATION_ID).toBe(
@@ -260,17 +300,51 @@ describe('schema del worker', () => {
     expect(error.details.DATABASE_OWNER_URL).toBe('vietata');
   });
 
+  it('FON-002 BIL-016: SDI_PROVIDER accetta solo fake, openapi o un segnaposto dell’avvio iniziale; un altro valore è rifiutato dall’app e dal worker con «non valida», senza valori (sesta revisione di BIL-T11)', () => {
+    for (const value of ['openAPI', 'Openapi', 'fornitore-vero', 'CAMBIA', ' openapi']) {
+      const app = { ...appEnv(), SDI_PROVIDER: value };
+      const appError = envError(parseAppEnv, app);
+      expect(appError.variables, value).toContain('SDI_PROVIDER');
+      expect(appError.details.SDI_PROVIDER, value).toBe('non valida');
+      expectNoValues(appError.message, app);
+      const worker = { ...workerEnv(), SDI_PROVIDER: value };
+      const workerError = envError(parseWorkerEnv, worker);
+      expect(workerError.variables, value).toContain('SDI_PROVIDER');
+      expect(workerError.details.SDI_PROVIDER, value).toBe('non valida');
+    }
+    const credentials = { SDI_API_KEY: 'VALORE-PROVA-SDI-KEY', SDI_API_URL: 'https://test.invoice.openapi.com' };
+    for (const value of ['fake', 'openapi', 'placeholder-sdi']) {
+      const placeholders = value.startsWith('placeholder')
+        ? { SDI_API_KEY: 'placeholder-sdi-key', SDI_API_URL: 'placeholder-sdi-url' }
+        : credentials;
+      expect(parseAppEnv({ ...appEnv(), ...placeholders, SDI_PROVIDER: value }).SDI_PROVIDER, `app ${value}`).toBe(
+        value,
+      );
+      expect(
+        parseWorkerEnv({ ...workerEnv(), ...placeholders, SDI_PROVIDER: value }).SDI_PROVIDER,
+        `worker ${value}`,
+      ).toBe(value);
+    }
+  });
+
   it('FON-002: con un fornitore SDI diverso da fake servono SDI_API_KEY e SDI_API_URL', () => {
-    const error = envError(parseWorkerEnv, { ...workerEnv(), SDI_PROVIDER: 'fornitore-vero' });
+    const error = envError(parseWorkerEnv, { ...workerEnv(), SDI_PROVIDER: 'openapi' });
     expect(error.variables).toEqual(expect.arrayContaining(['SDI_API_KEY', 'SDI_API_URL']));
     expect(() =>
       parseWorkerEnv({
         ...workerEnv(),
-        SDI_PROVIDER: 'fornitore-vero',
+        SDI_PROVIDER: 'openapi',
         SDI_API_KEY: 'VALORE-PROVA-SDI-KEY',
         SDI_API_URL: 'https://sdi.example.com',
       }),
     ).not.toThrow();
+  });
+
+  it('FON-002 BIL-016: con il fornitore openapi e SDI_API_KEY mancante il worker rifiuta l’avvio nominando SDI_API_KEY, senza valori', () => {
+    const env = { ...workerEnv(), SDI_PROVIDER: 'openapi', SDI_API_URL: 'https://test.invoice.openapi.com' };
+    const error = envError(parseWorkerEnv, env);
+    expect(error.variables).toEqual(['SDI_API_KEY']);
+    expectNoValues(error.message, env);
   });
 
   // EMAIL_PROVIDER (FON-T10, 01 §Variabili d'ambiente): sceglie l'implementazione di EmailSender di `email.send`;
@@ -289,8 +363,81 @@ describe('schema del worker', () => {
     }
   });
 
+  it('FON-002 BIL-016: SDI_PROVIDER=fake è rifiutata con APP_ENV=prod dall’app e dal worker, con il nome della variabile e senza valori (R12)', () => {
+    const version = { APP_VERSION: 'a'.repeat(40) };
+    const app = { ...appEnv(), ...version, NODE_ENV: 'production', APP_ENV: 'prod', SDI_PROVIDER: 'fake' };
+    const appError = envError(parseAppEnv, app);
+    expect(appError.variables).toEqual(['SDI_PROVIDER']);
+    expect(appError.details.SDI_PROVIDER).toBe('non valida');
+    expectNoValues(appError.message, app);
+    const worker = { ...workerEnv(), ...version, APP_ENV: 'prod', EMAIL_PROVIDER: 'brevo', SDI_PROVIDER: 'fake' };
+    const workerError = envError(parseWorkerEnv, worker);
+    expect(workerError.variables).toEqual(['SDI_PROVIDER']);
+    expect(workerError.details.SDI_PROVIDER).toBe('non valida');
+    expectNoValues(workerError.message, worker);
+  });
+
+  it('FON-002 BIL-016: SDI_PROVIDER=fake è accettata con APP_ENV=dev e test; openapi, con chiave e indirizzo, anche con APP_ENV=prod (R12)', () => {
+    for (const APP_ENV of ['dev', 'test']) {
+      expect(parseAppEnv({ ...appEnv(), APP_ENV, SDI_PROVIDER: 'fake' }).SDI_PROVIDER, `app ${APP_ENV}`).toBe('fake');
+      expect(parseWorkerEnv({ ...workerEnv(), APP_ENV, SDI_PROVIDER: 'fake' }).SDI_PROVIDER, `worker ${APP_ENV}`).toBe(
+        'fake',
+      );
+    }
+    const version = { APP_VERSION: 'a'.repeat(40) };
+    expect(
+      parseAppEnv({ ...appEnv(), ...realSdi, ...version, NODE_ENV: 'production', APP_ENV: 'prod' }).SDI_PROVIDER,
+    ).toBe('openapi');
+    expect(
+      parseWorkerEnv({ ...workerEnv(), ...realSdi, ...version, APP_ENV: 'prod', EMAIL_PROVIDER: 'brevo' }).SDI_PROVIDER,
+    ).toBe('openapi');
+  });
+
+  it('FON-002 BIL-016: l’indirizzo del sandbox di Openapi con una STRIPE_SECRET_KEY reale (sk_live_) è rifiutato dall’app e dal worker, con il nome SDI_API_URL e senza valori (R17)', () => {
+    const live = { APP_VERSION: 'a'.repeat(40), STRIPE_SECRET_KEY: 'sk_live_VALORE-PROVA' };
+    for (const url of ['https://test.invoice.openapi.com', 'https://test.invoice.openapi.com/']) {
+      const app = { ...appEnv(), ...realSdi, ...live, NODE_ENV: 'production', APP_ENV: 'prod', SDI_API_URL: url };
+      const appError = envError(parseAppEnv, app);
+      expect(appError.variables, url).toEqual(['SDI_API_URL']);
+      expect(appError.details.SDI_API_URL).toBe('non valida');
+      expectNoValues(appError.message, app);
+      const worker = {
+        ...workerEnv(),
+        ...realSdi,
+        ...live,
+        APP_ENV: 'prod',
+        EMAIL_PROVIDER: 'brevo',
+        SDI_API_URL: url,
+      };
+      const workerError = envError(parseWorkerEnv, worker);
+      expect(workerError.variables, url).toEqual(['SDI_API_URL']);
+      expect(workerError.details.SDI_API_URL).toBe('non valida');
+      expectNoValues(workerError.message, worker);
+    }
+  });
+
+  it('FON-002 BIL-016: il sandbox di Openapi resta ammesso con una chiave sk_test_, e l’indirizzo di produzione con sk_live_ (R17)', () => {
+    const version = { APP_VERSION: 'a'.repeat(40) };
+    const test = { ...realSdi, ...version, STRIPE_SECRET_KEY: 'sk_test_VALORE-PROVA' };
+    expect(parseAppEnv({ ...appEnv(), ...test, NODE_ENV: 'production', APP_ENV: 'prod' }).SDI_API_URL).toBe(
+      'https://test.invoice.openapi.com',
+    );
+    const live = {
+      ...realSdi,
+      ...version,
+      STRIPE_SECRET_KEY: 'sk_live_VALORE-PROVA',
+      SDI_API_URL: 'https://invoice.openapi.com',
+    };
+    expect(parseAppEnv({ ...appEnv(), ...live, NODE_ENV: 'production', APP_ENV: 'prod' }).SDI_API_URL).toBe(
+      'https://invoice.openapi.com',
+    );
+    expect(parseWorkerEnv({ ...workerEnv(), ...live, APP_ENV: 'prod', EMAIL_PROVIDER: 'brevo' }).SDI_API_URL).toBe(
+      'https://invoice.openapi.com',
+    );
+  });
+
   it('FON-002: EMAIL_PROVIDER=fake è rifiutata con APP_ENV=prod, con il nome della variabile e senza valori', () => {
-    const env = { ...workerEnv(), APP_ENV: 'prod', APP_VERSION: 'a'.repeat(40), EMAIL_PROVIDER: 'fake' };
+    const env = { ...workerEnv(), ...realSdi, APP_ENV: 'prod', APP_VERSION: 'a'.repeat(40), EMAIL_PROVIDER: 'fake' };
     const error = envError(parseWorkerEnv, env);
     expect(error.variables).toEqual(['EMAIL_PROVIDER']);
     expect(error.details.EMAIL_PROVIDER).toBe('non valida');
@@ -300,7 +447,7 @@ describe('schema del worker', () => {
 
   it('FON-002: EMAIL_PROVIDER=brevo è accettata in ogni ambiente, prod compreso', () => {
     for (const APP_ENV of ['dev', 'test', 'prod']) {
-      const env = { ...workerEnv(), APP_ENV, APP_VERSION: 'a'.repeat(40), EMAIL_PROVIDER: 'brevo' };
+      const env = { ...workerEnv(), ...realSdi, APP_ENV, APP_VERSION: 'a'.repeat(40), EMAIL_PROVIDER: 'brevo' };
       expect(parseWorkerEnv(env).EMAIL_PROVIDER).toBe('brevo');
     }
   });
@@ -611,6 +758,10 @@ describe('segnaposto', () => {
         ...appEnv(),
         ...server,
         STRIPE_WEBHOOK_SECRET: 'placeholder-stripe-webhook',
+        // Da BIL-T11 anche l'app ha le variabili SDI (fake non vale in prod, R12).
+        SDI_PROVIDER: 'placeholder-sdi',
+        SDI_API_KEY: 'placeholder-sdi-key',
+        SDI_API_URL: 'placeholder-sdi-url',
         SENTRY_DSN: 'placeholder-sentry',
       };
       expect(() => parseAppEnv(app), `app, APP_ENV=${APP_ENV}`).not.toThrow();
@@ -630,7 +781,7 @@ describe('segnaposto', () => {
 
   // Anche un valore che contiene la parola placeholder senza iniziare con lei non è un segnaposto.
   it('FON-002: un valore che non inizia con placeholder resta soggetto al controllo del formato', () => {
-    const sdi = { ...workerEnv(), SDI_PROVIDER: 'fornitore-vero', SDI_API_KEY: 'VALORE-PROVA-SDI-KEY' };
+    const sdi = { ...workerEnv(), SDI_PROVIDER: 'openapi', SDI_API_KEY: 'VALORE-PROVA-SDI-KEY' };
     for (const bad of ['non-un-indirizzo', 'sdi-placeholder']) {
       expect(envError(parseWorkerEnv, { ...sdi, SDI_API_URL: bad }).variables, bad).toContain('SDI_API_URL');
     }
@@ -752,7 +903,8 @@ describe('valori da sostituire (CAMBIA)', () => {
     JOB_PAYLOAD_KEY: keyStartingWith('CAMBIA'),
     SHOP_SECRETS_KEY: keyStartingWith('CAMBIA'),
     STRIPE_SECRET_KEY: 'sk_test_CAMBIA',
-    SDI_PROVIDER: 'CAMBIA',
+    // SDI_PROVIDER no: è un elenco chiuso (fake, openapi o un segnaposto; revisione di BIL-T11), e VALORE al posto di
+    // CAMBIA non sarebbe un fornitore; CAMBIA lo prova la prova dell'elenco chiuso e quella degli esempi dei server.
     SDI_API_KEY: 'CAMBIA',
     SDI_API_URL: 'https://sdi.CAMBIA.example',
     EMAIL_API_KEY: 'CAMBIA',
@@ -815,6 +967,9 @@ describe('AUTH_RATE_LIMIT_TEST_ALLOW_IP', () => {
   /** L'ambiente dell'app in prod, come sul server, con la chiave Stripe data. */
   const prodEnv = (stripeSecretKey: string): Env => ({
     ...appEnv(),
+    ...realSdi,
+    // Con le chiavi reali l'indirizzo di produzione di Openapi: il sandbox lì è rifiutato (R17 del piano rivisto).
+    ...(stripeSecretKey.startsWith('sk_live_') ? { SDI_API_URL: 'https://invoice.openapi.com' } : {}),
     NODE_ENV: 'production',
     APP_ENV: 'prod',
     APP_VERSION: 'a'.repeat(40),

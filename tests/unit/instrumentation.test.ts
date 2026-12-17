@@ -53,6 +53,8 @@ const validAppEnv: Record<string, string> = {
   SENTRY_DSN: 'placeholder-sentry-dsn',
   HEALTH_TOKEN: 'VALORE-PROVA-HEALTH-TOKEN',
   ADMIN_ALERT_EMAIL: 'avvisi@example.com',
+  // Da BIL-T11 lo schema dell'app vuole anche il fornitore SDI (route di download delle fatture, 05 BIL-016).
+  SDI_PROVIDER: 'fake',
 };
 
 class ExitCalled extends Error {

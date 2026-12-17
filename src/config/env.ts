@@ -168,6 +168,10 @@ const appShape = {
   SENTRY_DSN: sentryDsn,
   HEALTH_TOKEN: text,
   ADMIN_ALERT_EMAIL: email,
+  // Il fornitore SDI della route di download delle fatture (05 §Endpoint; BIL-T11, decisione 16), come nel worker.
+  SDI_PROVIDER: text,
+  SDI_API_KEY: text.optional(),
+  SDI_API_URL: orPlaceholder(httpUrl()).optional(),
   // L'IP che il limitatore di Better Auth non conta, per i test e per il collaudo (03 ACC-004): in prod solo con
   // STRIPE_SECRET_KEY di prova o segnaposto (testAllowIpOnlyWhileTesting).
   AUTH_RATE_LIMIT_TEST_ALLOW_IP: ipAddress.optional(),
@@ -306,6 +310,36 @@ function distinctKeys(env: Env, problems: Problems) {
   }
 }
 
+/** I fornitori SDI che app e worker conoscono (src/server/invoicing/provider-env.ts). */
+const SDI_PROVIDERS: ReadonlySet<string> = new Set(['fake', 'openapi']);
+
+/** L'indirizzo del sandbox di Openapi «Invoice» (piano rivisto di BIL-T11, R1). */
+const SDI_SANDBOX_URL = 'https://test.invoice.openapi.com';
+
+/**
+ * Con un fornitore SDI vero (non `fake`) servono chiave e indirizzo, nell'app come nel worker (05 §Fattura elettronica);
+ * il fornitore finto, che segnerebbe le fatture come consegnate senza emettere nulla, non è ammesso in prod (01, riga di
+ * SDI_PROVIDER; piano rivisto di BIL-T11, R12), come EMAIL_PROVIDER=fake; e il sandbox di Openapi non è ammesso con una
+ * STRIPE_SECRET_KEY reale (sk_live_), perché le fatture vere risulterebbero consegnate senza arrivare allo SDI (R17).
+ */
+function sdiCredentials(env: Env, problems: Problems) {
+  const provider = read(env, 'SDI_PROVIDER');
+  // Un elenco chiuso, come EMAIL_PROVIDER: un errore di battitura ferma l'avvio (01, riga di SDI_PROVIDER; sesta
+  // revisione di BIL-T11).
+  if (provider !== undefined && !SDI_PROVIDERS.has(provider) && !isPlaceholder(provider)) {
+    problems.add('SDI_PROVIDER', 'non valida');
+  }
+  if (provider === 'fake' && read(env, 'APP_ENV') === 'prod') problems.add('SDI_PROVIDER', 'non valida');
+  if (provider === undefined || provider === 'fake') return;
+  if (read(env, 'SDI_API_KEY') === undefined) problems.add('SDI_API_KEY', 'mancante');
+  const url = read(env, 'SDI_API_URL');
+  if (url === undefined) problems.add('SDI_API_URL', 'mancante');
+  const stripeKey = read(env, 'STRIPE_SECRET_KEY');
+  if (url !== undefined && url.replace(/\/+$/, '') === SDI_SANDBOX_URL && stripeKey?.startsWith('sk_live_') === true) {
+    problems.add('SDI_API_URL', 'non valida');
+  }
+}
+
 /**
  * AUTH_RATE_LIMIT_TEST_ALLOW_IP in prod vale solo finché STRIPE_SECRET_KEY inizia con `sk_test_` o è un segnaposto, cioè
  * durante il collaudo: con le chiavi reali `sk_live_` l'app non parte (03 ACC-004; 01 §Variabili d'ambiente).
@@ -322,13 +356,14 @@ export type WorkerEnv = WithVersion<Parsed<typeof workerShape>>;
 export type CliEnv = WithVersion<Parsed<typeof cliShape>>;
 export type MigrateEnv = CliEnv;
 
-/** Ambiente dell'app (Next.js). Rifiuta DATABASE_OWNER_URL. */
+/** Ambiente dell'app (Next.js). Rifiuta DATABASE_OWNER_URL; con un fornitore SDI vero servono chiave e indirizzo. */
 export function parseAppEnv(env: Env): AppEnv {
   const problems = new Problems();
   forbidOwner(env, problems);
   const parsed = parseShape(env, appShape, problems);
   const APP_VERSION = resolveVersion(env, problems);
   distinctKeys(env, problems);
+  sdiCredentials(env, problems);
   testAllowIpOnlyWhileTesting(env, problems);
   problems.throwIfAny();
   return { ...parsed, APP_VERSION };
@@ -344,11 +379,7 @@ export function parseWorkerEnv(env: Env): WorkerEnv {
   const parsed = parseShape(env, workerShape, problems);
   const APP_VERSION = resolveVersion(env, problems);
   distinctKeys(env, problems);
-  const provider = read(env, 'SDI_PROVIDER');
-  if (provider !== undefined && provider !== 'fake') {
-    if (read(env, 'SDI_API_KEY') === undefined) problems.add('SDI_API_KEY', 'mancante');
-    if (read(env, 'SDI_API_URL') === undefined) problems.add('SDI_API_URL', 'mancante');
-  }
+  sdiCredentials(env, problems);
   if (read(env, 'EMAIL_PROVIDER') === 'fake' && read(env, 'APP_ENV') === 'prod') {
     problems.add('EMAIL_PROVIDER', 'non valida');
   }

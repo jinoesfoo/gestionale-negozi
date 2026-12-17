@@ -21,6 +21,7 @@ import {
 } from '@/server/db/isolation/checks';
 import { createFixtureShop, type FixtureShop, SHOP_DATA_FIXTURES } from '@/server/db/isolation/fixtures';
 import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
+import { deleteTestShops } from '../../fixtures/shops';
 import { recordLockTimeouts } from '../../fixtures/lock-timeouts';
 import { backendPid } from '../../fixtures/pg-locks';
 
@@ -53,7 +54,11 @@ import { backendPid } from '../../fixtures/pg-locks';
 // copiare e il caso NEG-003 usano testo SQL con pg, nomi quotati dal catalogo e valori come parametri (nota (10)(d)).
 // Il database dei test è anche quello di sviluppo (nota (11)(c)): il test cancella solo i negozi delle fixture, cioè
 // quelli rimasti da un'esecuzione interrotta (con il sottodominio e il nome della fixture) e, alla fine, quelli che ha
-// creato; si ferma se un sottodominio delle fixture è di un altro negozio. Nota (12)(b): con il contesto di A, TRUNCATE
+// creato; si ferma se un sottodominio delle fixture è di un altro negozio. Da BIL-T11 (02 NEG-T05, nota (13)(b); 05,
+// note del piano di BIL-T11, decisione 14) la fixture di sdi_invoices ha una riga accepted, che il trigger
+// append_only_guard non lascia cancellare nemmeno al proprietario, nemmeno in cascata: i negozi delle fixture, sia
+// alla fine sia quelli rimasti da un'esecuzione interrotta, si cancellano con deleteTestShops (tests/fixtures/shops.ts),
+// che per i negozi con righe di sdi_invoices li segna is_test con purge_requested_at e chiama purge_shop. Nota (12)(b): con il contesto di A, TRUNCATE
 // (che non passa dalla RLS) e lo spostamento di una riga di A nel negozio B sono rifiutati su ogni tabella di negozio;
 // le due istruzioni girano in una transazione che si annulla sempre, e il caso che deve fallire usa il proprietario al
 // posto di app_user su una tabella creata nella transazione annullata. inShopRolledBack, che esegue quelle istruzioni,
@@ -81,7 +86,14 @@ const createdShopIds: string[] = [];
 beforeAll(async () => {
   // Negozi rimasti da un'esecuzione interrotta: senza, la creazione fallirebbe sul sottodominio unico.
   for (const shop of FIXTURE_SHOPS) {
-    await owner().query('DELETE FROM public.shops WHERE subdomain = $1 AND name = $2', [shop.subdomain, shop.name]);
+    const left = await owner().query<{ id: string }>(
+      'SELECT id::text AS id FROM public.shops WHERE subdomain = $1 AND name = $2',
+      [shop.subdomain, shop.name],
+    );
+    await deleteTestShops(
+      owner(),
+      left.rows.map((row) => row.id),
+    );
   }
   const taken = await owner().query<{ subdomain: string; name: string }>(
     'SELECT subdomain, name FROM public.shops WHERE subdomain = ANY($1::text[]) ORDER BY subdomain',
@@ -108,10 +120,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  // Le righe delle altre tabelle seguono il negozio (ON DELETE CASCADE).
-  if (createdShopIds.length > 0) {
-    await owner().query('DELETE FROM public.shops WHERE id = ANY($1::uuid[])', [createdShopIds]);
-  }
+  // Le righe delle altre tabelle seguono il negozio (ON DELETE CASCADE), tranne quelle di sdi_invoices: deleteTestShops
+  // cancella con purge_shop i negozi che ne hanno (BIL-T11).
+  await deleteTestShops(owner(), createdShopIds);
   // ACC-T01: la fixture di memberships crea anche gli utenti delle fixture (chiave esterna verso "user"); senza più
   // membership si cancellano, come farebbe purge_shop.
   await owner().query('DELETE FROM public."user" WHERE "id" = ANY($1::text[])', [
