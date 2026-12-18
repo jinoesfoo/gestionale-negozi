@@ -8,6 +8,8 @@
 // BIL-T05 aggiunge l'avviso di fatturazione ad ADMIN_ALERT_EMAIL (05 BIL-018, §Lavoro `billing.sync`). BIL-T07 aggiunge le
 // quattro email ai titolari sullo stato dei pagamenti (05 BIL-010, BIL-011, BIL-014). BIL-T09 aggiunge l'avviso della
 // cancellazione del negozio ai titolari e gli avvisi della cancellazione dei negozi ad ADMIN_ALERT_EMAIL (05 BIL-013).
+// ADM-T03 aggiunge le quattro email ai titolari sulla chiusura e la riapertura del negozio dal pannello e sulla chiusura
+// dei negozi in prova inattivi (07 ADM-012 e ADM-013).
 import { billingAlert, type BillingAlertInput } from './billing-alert';
 import {
   paymentFailed,
@@ -33,8 +35,12 @@ import { passwordReset, type PasswordResetInput } from './password-reset';
 import { passwordResetDone, type PasswordResetDoneInput } from './password-reset-done';
 import { prova, type ProvaInput } from './prova';
 import { recoveryPhoneChanged, type RecoveryPhoneChangedInput } from './recovery-phone-changed';
+import { shopClosed, type ShopClosedInput } from './shop-closed';
+import { shopClosedInactive } from './shop-closed-inactive';
+import { shopInactivityWarning, type ShopInactivityWarningInput } from './shop-inactivity-warning';
 import { shopPurgeAlert, type ShopPurgeAlertInput } from './shop-purge-alert';
 import { shopPurgeNotice, type ShopPurgeNoticeInput } from './shop-purge-notice';
+import { shopReopened, type ShopReopenedInput } from './shop-reopened';
 import { trialEnding, type TrialEndingInput } from './trial-ending';
 import { twoFactorFailures, type TwoFactorFailuresInput } from './two-factor-failures';
 
@@ -62,8 +68,12 @@ export interface TemplateInputs {
   'payment-restored': ShopBillingInput;
   prova: ProvaInput;
   'recovery-phone-changed': RecoveryPhoneChangedInput;
+  'shop-closed': ShopClosedInput;
+  'shop-closed-inactive': ShopClosedInput;
+  'shop-inactivity-warning': ShopInactivityWarningInput;
   'shop-purge-alert': ShopPurgeAlertInput;
   'shop-purge-notice': ShopPurgeNoticeInput;
+  'shop-reopened': ShopReopenedInput;
   'shop-suspended': ShopBillingInput;
   'trial-ending': TrialEndingInput;
   'two-factor-failures': TwoFactorFailuresInput;
@@ -88,8 +98,12 @@ const TEMPLATES: { [K in TemplateName]: (input: TemplateInputs[K]) => RenderedEm
   'payment-restored': paymentRestored,
   prova,
   'recovery-phone-changed': recoveryPhoneChanged,
+  'shop-closed': shopClosed,
+  'shop-closed-inactive': shopClosedInactive,
+  'shop-inactivity-warning': shopInactivityWarning,
   'shop-purge-alert': shopPurgeAlert,
   'shop-purge-notice': shopPurgeNotice,
+  'shop-reopened': shopReopened,
   'shop-suspended': shopSuspended,
   'trial-ending': trialEnding,
   'two-factor-failures': twoFactorFailures,

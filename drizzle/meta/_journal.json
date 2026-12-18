@@ -281,6 +281,20 @@
       "when": 1797437637877,
       "tag": "0039_sdi_invoices_files",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797547061746,
+      "tag": "0040_admin_panel",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797550591610,
+      "tag": "0041_shops_close_inactive_calendar",
+      "breakpoints": true
     }
   ]
 }

@@ -17,7 +17,11 @@ export class BillingNotConfiguredError extends Error {
   }
 }
 
-/** I metodi di Stripe che usano Checkout, portale, cambio di piano e moduli. */
+/**
+ * I metodi di Stripe che usano Checkout, portale, cambio di piano e moduli; da ADM-T03 anche la chiusura di un negozio
+ * dal pannello, che annulla l'abbonamento con cancelSubscription di sync.ts (rilettura e annullamento, nota (5) del
+ * piano).
+ */
 export interface ShopBillingStripe {
   customers: {
     create(params: Stripe.CustomerCreateParams, options: Stripe.RequestOptions): PromiseLike<{ id: string }>;
@@ -25,6 +29,8 @@ export interface ShopBillingStripe {
   };
   subscriptions: {
     list(params: Stripe.SubscriptionListParams): AsyncIterable<Stripe.Subscription>;
+    retrieve(id: string): PromiseLike<{ status: Stripe.Subscription.Status }>;
+    cancel(id: string): PromiseLike<unknown>;
   };
   subscriptionItems: {
     create(params: Stripe.SubscriptionItemCreateParams): PromiseLike<unknown>;
