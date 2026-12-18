@@ -9,9 +9,13 @@
 // 3. si collega alla coda come app_jobs (DATABASE_JOBS_URL, schema pgboss), crea e controlla le code con
 //    ensureQueues() (una coda esistente con un'altra politica: esce con 1) e registra i gestori dei lavori;
 // 4. all'arresto ferma pg-boss aspettando i lavori in corso, entro i 10 secondi di `docker stop`, ed esce con 0.
+// Sentry (08 OPS-012; OPS-T04, note del piano del 17/12/2026, «Scelte su Sentry», Worker): parte dopo la validazione e
+// prima di pg-boss, solo con un SENTRY_DSN vero; riceve gli errori di pg-boss; il segnale SIGUSR2 gli manda l'errore
+// di prova senza fermare il worker; all'arresto, dopo pg-boss e prima dell'uscita, si svuotano le sue code.
 import { EnvError, parseWorkerEnv, type WorkerEnv } from '@/config/env';
 import { isEntryPoint } from '@/lib/entry-point';
 import { errorMessage } from '@/lib/errors';
+import { captureWorkerError, closeWorkerSentry, initWorkerSentry, sendWorkerTestError } from '@/lib/sentry-worker';
 import { isEmailSuppressed } from '@/server/db/email-suppressions';
 import { createEmailSender } from '@/server/email/provider';
 import { createWorkerBoss } from '@/server/jobs/boss';
@@ -29,7 +33,7 @@ export interface RunningWorker {
 
 /** Il processo, per main(): i segnali e l'uscita (nei test un processo finto). */
 export interface WorkerProcess {
-  on(signal: 'SIGTERM' | 'SIGINT', listener: (signal: NodeJS.Signals) => void): unknown;
+  on(signal: 'SIGTERM' | 'SIGINT' | 'SIGUSR2', listener: (signal: NodeJS.Signals) => void): unknown;
   exit(code: number): void;
 }
 
@@ -57,6 +61,7 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
   // Senza ascoltatore, un errore di pg-boss (per esempio il database riavviato) farebbe cadere il processo.
   boss.on('error', (error: Error) => {
     console.error(`Errore della coda dei lavori: ${error.message}`);
+    captureWorkerError(error);
   });
   const worker: RunningWorker = {
     stop: async () => {
@@ -104,18 +109,21 @@ export async function main(env: Env, proc: WorkerProcess = process): Promise<voi
   const exit: Exit = (code) => proc.exit(code);
   const parsed = validate(env, exit);
   if (parsed === undefined) return;
+  initWorkerSentry(env);
 
   const current: { worker?: RunningWorker } = {};
   let started = false;
   let stopping = false;
   const shutdown = async () => {
+    let code = 0;
     try {
       await current.worker?.stop();
-      exit(0);
     } catch (error) {
       console.error(`Arresto del worker non riuscito: ${errorMessage(error)}`);
-      exit(1);
+      code = 1;
     }
+    await closeWorkerSentry().catch(() => undefined);
+    exit(code);
   };
   const onSignal = (signal: NodeJS.Signals) => {
     if (stopping) return;
@@ -126,6 +134,7 @@ export async function main(env: Env, proc: WorkerProcess = process): Promise<voi
   };
   proc.on('SIGTERM', onSignal);
   proc.on('SIGINT', onSignal);
+  proc.on('SIGUSR2', () => sendWorkerTestError());
 
   current.worker = await launch(parsed, exit, () => stopping);
   started = true;

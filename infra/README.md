@@ -3035,7 +3035,34 @@ Per cambiare una riga (per esempio dopo la rotazione di una chiave S3) si rifà 
 
 ### OPS-T04
 
-_Da scrivere in OPS-T04:_ `SENTRY_DSN`. `HEALTH_TOKEN` si scrive già in FON-T07b, con il valore vero (sottosezione FON-T07b, qui sopra).
+`SENTRY_DSN` (08 OPS-012 e §Sentry; note del piano di OPS-T04): il DSN del progetto di Sentry («Monitoraggio (OPS-T04)», «Sentry»), in `app.env` e in `worker.env` di ciascun server, con lo stesso valore nei due file e sui due server (l'ambiente, `test` o `prod`, lo dà `APP_ENV`). Dall'avvio iniziale (FON-T07b) le due righe ci sono già, con il segnaposto `placeholder-sentry-dsn`, con cui Sentry non parte: il DSN vero prende il loro posto, e i conteggi restano 23 e 21. È un segreto per le regole del progetto: non passa in chat, nelle schermate né in git; si copia dal gestore di password. `HEALTH_TOKEN` c'è già dal FON-T07b, con il valore vero (sottosezione FON-T07b, qui sopra).
+
+**Quando.** Sul server di test prima del rilascio del ramo (C2 di `docs/verifiche/ops-t04.md`); in produzione dopo l'unione e prima del rilascio `v*` (D1). L'immagine di prima ignora il valore; quella di OPS-T04 lo legge all'avvio, quindi non serve riavviare nulla: il rilascio ricrea `app` e `worker`.
+
+**Le righe (utente).** Come `deploy`: `ssh -t test-admin sudo -iu deploy` (in produzione `prod-admin`), poi, un comando alla volta:
+
+```bash
+hostname                      # srv2155002 per il test, srv1874119 per la produzione
+whoami                        # deploy
+umask 077
+set +o history
+unset HISTFILE
+grep -v '^SENTRY_DSN=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
+read -rs V && printf 'SENTRY_DSN=%s\n' "${V#SENTRY_DSN=}" >> /srv/app/env/app.env.nuovo && unset V        # il DSN di Sentry
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 23
+mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
+grep -v '^SENTRY_DSN=' /srv/app/env/worker.env > /srv/app/env/worker.env.nuovo
+grep '^SENTRY_DSN=' /srv/app/env/app.env >> /srv/app/env/worker.env.nuovo
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env.nuovo      # 21
+mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env
+stat -c '%U %a' /srv/app/env/app.env /srv/app/env/worker.env | grep -vx 'deploy 600'
+echo 'fine'
+exit
+```
+
+Dopo il `read -rs V` il terminale aspetta: incolli il DSN (non si vede) e premi Invio; va bene anche la riga intera `SENTRY_DSN=…`. In `worker.env` la riga si copia da `app.env`, così il DSN si incolla una volta sola. Se un conteggio non torna, non fare il `mv` che segue: cancella il file `.nuovo` con `rm` e rifai dall'inizio. Prima di `fine` non deve comparire nessuna riga (altrimenti la copia è nata senza `umask 077`: rifai dall'inizio).
+
+**Il controllo (Claude).** `ssh test bash /srv/app/infra/scripts/check-sentry-dsn.sh` (in produzione `prod`). Stampa tre righe «sì» o «no», mai il valore: lo stesso DSN nei due file, non un segnaposto, l'indirizzo d'ingestione nell'Unione europea (`….ingest.de.sentry.io`). Esce con 0 solo con tre «sì». Con un «no» si rifanno le righe qui sopra.
 
 ## Primo avvio completo (FON-T07b)
 
@@ -4030,7 +4057,77 @@ L'avviso `document_not_composed` (05, passo 6 di `billing.sync`, R14) dice che u
 
 ## Monitoraggio (OPS-T04)
 
-_Da scrivere in OPS-T04:_ Sentry, servizio di controllo esterno (sottodominio `<casuale>` annotato qui), timer `host-metrics`.
+Specifica: 08, OPS-010, OPS-011 e OPS-012, con le note del piano di OPS-T04. Lista di controllo: `docs/verifiche/ops-t04.md`, le cui righe (C1–C13 sul server di test, D1–D8 in produzione) sono le sigle usate qui. Esiti: `docs/verifiche/ops-t04-esito.md`. Il DSN di Sentry nei file di ambiente: «File di ambiente dei server», OPS-T04.
+
+**Ordine.** Sul server di test, con l'immagine del ramo: C1, C2, C3 (fermo dei rilasci, spinta del ramo, rilascio del ramo), poi C4–C13. In produzione, dopo l'unione: D1 prima del rilascio `v*`, D2 (via il fermo, rilascio di `main` sul server di test, poi `v*`), poi D3–D8.
+
+Valori (non segreti):
+
+| Cosa | Server di test | Produzione |
+|---|---|---|
+| Dominio | `foondaco.it` | `foondaco.com` |
+| `<casuale>` del controllo `verifica-` (scelto il 18/12/2026) | `zamyegihfitb`: `https://verifica-zamyegihfitb.foondaco.it/` | `dazjseuoyhcm`: `https://verifica-dazjseuoyhcm.foondaco.com/` |
+
+### Sentry (C1, utente)
+
+1. Account su `https://sentry.io`. **L'organizzazione si crea con i dati nell'Unione europea** («Data Storage Location»: European Union): la regione non si cambia più. Il nome dell'organizzazione sia neutro (senza dati personali): finisce negli indirizzi del sito di Sentry.
+2. Un progetto, piattaforma **Next.js**, per app, worker e browser, sui due server: gli ambienti `test` e `prod` li distingue `APP_ENV`. L'avviso proposto alla creazione («Alert me on every new issue», per email) va bene.
+3. Nelle impostazioni del progetto, «Security & Privacy»: «Prevent Storing of IP Addresses» acceso, «Data Scrubber» acceso, «Use Default Scrubbers» acceso. Sono una seconda difesa: i filtri veri stanno nel codice (`src/lib/sentry-scrub.ts`).
+4. Il DSN: impostazioni del progetto › «Client Keys (DSN)» › il DSN della chiave predefinita. Si copia nel gestore di password, nella voce «Sentry DSN», e da lì nei file di ambiente («File di ambiente dei server», OPS-T04). La forma è `https://<chiave>@o<numero>.ingest.de.sentry.io/<numero>`: con `ingest.de` la regione è quella giusta.
+
+Detta a Claude una risposta per voce: la regione è l'Unione europea, il progetto esiste, le tre impostazioni sono accese. Le schermate non devono mostrare il DSN.
+
+### Il timer `host-metrics` (C4, D3, Claude)
+
+`infra/scripts/host-metrics.sh`, ogni 5 minuti: misura l'uso del disco di `/var/lib/docker` (`df`) e della memoria (`/proc/meminfo`, `MemAvailable`) e lo registra in `ops_host_metrics` con `ops:record-host-metrics`, attraverso `/srv/app/dc run --rm --no-deps -T migrate`, dentro il blocco dei backup (`DC_LOCKED=1`): se un backup tiene il blocco per più di 4 minuti, la misura si salta con un avviso. Il controllo `disk` di `/api/health/deep` fallisce se l'ultima misura ha più di 60 minuti o il disco è oltre l'80 %. Come `deploy`, un comando alla volta (in produzione `prod` al posto di `test`):
+
+```bash
+ssh test install -m 644 /srv/app/infra/systemd/host-metrics.service /srv/app/infra/systemd/host-metrics.timer .config/systemd/user/
+ssh test cmp /srv/app/infra/systemd/host-metrics.service .config/systemd/user/host-metrics.service
+ssh test cmp /srv/app/infra/systemd/host-metrics.timer .config/systemd/user/host-metrics.timer
+ssh test systemctl --user daemon-reload
+ssh test systemctl --user enable --now host-metrics.timer
+ssh test systemctl --user list-timers host-metrics.timer
+ssh test df --output=target,pcent /var/lib/docker
+ssh test free -m
+ssh test journalctl --user -u host-metrics.service -n 5 --no-pager
+```
+
+- I due `cmp`: nessuna uscita.
+- `list-timers` mostra `host-metrics.timer`, con la prossima esecuzione entro 5 minuti.
+- `df` dice su quale file system sta `/var/lib/docker` (sui due server `/`, il disco della VPS) e la sua percentuale.
+- Entro 10 minuti il registro ha la riga «Registrato: disco N%, memoria M%.», con N uguale alla percentuale di `df` e M vicino a `(total - available) / total` di `free`, arrotondato.
+
+Un aggiornamento delle due unità si installa con gli stessi comandi.
+
+### Il controllo approfondito (C5, C6, D4, D5, Claude)
+
+`ssh test bash /srv/app/infra/scripts/check-health-deep.sh` (in produzione `prod`). Legge `HEALTH_TOKEN` e `PUBLIC_BASE_DOMAIN` da `app.env` e chiama `https://app.<dominio>/api/health/deep` tre volte: senza token (atteso 401), con l'header `x-health-token` (200) e con il parametro `k` (200). Stampa solo i codici, e con un 503 i nomi dei controlli falliti; il token non passa dalla riga di comando di `curl`. Esce con 0 solo con 401, 200 e 200.
+
+Con `--prova-sentry` fa anche una quarta chiamata, con il token e `?sentry=prova`: l'app lancia l'errore di prova (atteso 500), che in Sentry arriva come «SentryTestError: Prova di Sentry (app, OPS-T04): [filtrato], codice [filtrato], /invito/[filtrato]».
+
+### Le prove di Sentry nel worker e nel browser (C7, C8)
+
+- **Worker (Claude).** `ssh test /srv/app/dc kill -s SIGUSR2 worker`, poi `ssh test /srv/app/dc ps worker`: il worker resta acceso, con lo stesso container e senza riavvii. In Sentry arriva «SentryTestError: Prova di Sentry (worker, OPS-T04): …», con `[filtrato]`.
+- **Browser (utente).** Apre `https://app.foondaco.it/accedi`, guarda il sorgente della pagina (Ctrl+U) e cerca `sentry-dsn`: risponde «sì» se c'è, senza copiarne il valore. Poi apre gli strumenti per sviluppatori (F12), scheda «Console», incolla la riga della lista di controllo (C8) e preme Invio. In Sentry arriva l'errore del browser, con `[filtrato]` al posto dell'email, del numero e del token.
+
+### Il controllo esterno: UptimeRobot (C9–C13, D6, utente)
+
+Piano **Solo** (10 controlli, ogni 60 secondi), scelto il 17/12/2026; l'app di UptimeRobot sul telefono, con le notifiche accese, collegata allo stesso account (in «My Settings» › «Alert Contacts» compare il telefono). Per ciascun dominio cinque controlli di tipo «HTTP(s)», intervallo 60 secondi, regione Europa, avviso all'app del telefono dopo 1 minuto («Notify after»):
+
+| Nome del controllo | Indirizzo | Impostazioni in più |
+|---|---|---|
+| `<dominio> sito` | `https://<dominio>/api/health` | — |
+| `<dominio> app` | `https://app.<dominio>/api/health` | — |
+| `<dominio> admin` | `https://admin.<dominio>/api/health` | — |
+| `<dominio> approfondito` | `https://app.<dominio>/api/health/deep?k=<HEALTH_TOKEN>` | il token si copia dal file di ambiente del server (qui sotto); le schermate di questo controllo non devono mostrare l'indirizzo |
+| `<dominio> verifica` | `https://verifica-<casuale>.<dominio>/` | «Up HTTP Status Codes» solo `404`; controllo dei certificati («SSL errors» e scadenza) acceso |
+
+Il controllo `verifica-` chiede un sottodominio che non è un negozio: l'app risponde 404 con il certificato jolly (`*.<dominio>`), e così prova Caddy, il certificato jolly e il proxy dell'app senza dipendere da un negozio. Un 200 vuol dire che il sottodominio è diventato un negozio, o che Caddy risponde da solo: il controllo va «Down».
+
+**Il token per il controllo approfondito.** Dal tuo terminale, come `deploy` (`ssh -t test-admin sudo -iu deploy`, in produzione `prod-admin`): `grep '^HEALTH_TOKEN=' /srv/app/env/app.env | cut -d= -f2-`, si copia il valore nel campo dell'indirizzo di UptimeRobot, poi `clear` e `exit`. Il token non va nel gestore di password né altrove: se cambia, si corregge l'indirizzo del controllo.
+
+**Server di test, dopo le prove (C13).** I cinque controlli di `foondaco.it` restano, ma con il solo avviso per email: gli spegnimenti del server di test non devono suonare sul telefono.
 
 ## Strumenti sull'host
 
