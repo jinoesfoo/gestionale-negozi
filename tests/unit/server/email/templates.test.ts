@@ -12,7 +12,7 @@ import { SHOPS_PURGE_CRON } from '@/server/jobs/shops-purge';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014 BIL-013 BIL-016: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05, le quattro email ai titolari di BIL-T07, i due avvisi della cancellazione dei negozi di BIL-T09 e l’avviso della fattura elettronica di BIL-T11', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014 BIL-013 BIL-016 ADM-012 ADM-013: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05, le quattro email ai titolari di BIL-T07, i due avvisi della cancellazione dei negozi di BIL-T09, l’avviso della fattura elettronica di BIL-T11 e le quattro email ai titolari di ADM-T03', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
@@ -31,8 +31,12 @@ describe('modelli delle email', () => {
         'payment-restored',
         'prova',
         'recovery-phone-changed',
+        'shop-closed',
+        'shop-closed-inactive',
+        'shop-inactivity-warning',
         'shop-purge-alert',
         'shop-purge-notice',
+        'shop-reopened',
         'shop-suspended',
         'trial-ending',
         'two-factor-failures',
@@ -1213,6 +1217,204 @@ describe('modelli delle email', () => {
       expect(thrown, where).toBeInstanceOf(Error);
       expect((thrown as Error).message, where).toMatch(/sconosciuto/);
       expect((thrown as Error).message, where).not.toContain('purge_done_x7');
+    }
+  });
+
+  // ADM-T03 (07 ADM-012 e ADM-013; note (6) del piano e (d) della fase test, 17/12/2026): quattro email a ciascun
+  // titolare attivo del negozio, senza segreti (i link portano a pagine che richiedono il login).
+  // - shop-closed (chiusura dal pannello) con { shopName, keepUntil, shopUrl }: il negozio è chiuso, i dati restano fino
+  //   al giorno keepUntil (il giorno di Roma di closed_at + closedRetentionDays, AAAA-MM-GG, scritto gg/mm/aaaa) e poi
+  //   si cancellano, e per riaprirlo si scrive all'assistenza (platform.supportEmail), con il link al negozio
+  //   (<app>/n/<sottodominio>). Il motivo della chiusura NON c'è: i dati non hanno il campo e resta nel registro
+  //   (scelta dell'utente, 17/12/2026); un motivo passato comunque nei dati non compare;
+  // - shop-closed-inactive (chiusura del lavoro shops.closeInactiveTrials) con gli stessi dati: chiuso per inattività,
+  //   con la stessa parte sui dati e sull'assistenza; oggetto diverso da shop-closed;
+  // - shop-reopened con { shopName, shopUrl }: il negozio è di nuovo aperto, in prova, con il link;
+  // - shop-inactivity-warning con { shopName, closeOn, shopUrl } (closeOn è il giorno di Roma dell'avviso più 7 giorni,
+  //   AAAA-MM-GG): se non viene usato il negozio sarà chiuso dal gg/mm/aaaa, e basta entrare nel gestionale (il link)
+  //   per tenerlo aperto.
+  // Un giorno (keepUntil, closeOn) non nella forma AAAA-MM-GG è un RangeError con «AAAA-MM-GG» nel messaggio e senza il
+  // valore, come nell'avviso di cancellazione di BIL-T09; il giorno si scrive gg/mm/aaaa qualunque sia il fuso.
+  const SHOP_URL = 'https://app.esempio.it/n/ferramenta-rossi';
+  const CLOSED = { shopName: 'Ferramenta Rossi', keepUntil: '2027-01-16', shopUrl: SHOP_URL };
+  const REOPENED = { shopName: 'Ferramenta Rossi', shopUrl: SHOP_URL };
+  const WARNING = { shopName: 'Ferramenta Rossi', closeOn: '2026-12-24', shopUrl: SHOP_URL };
+
+  /** Le quattro email di ADM-T03 con i dati d'esempio. */
+  const adminShopEmails = () => ({
+    'shop-closed': renderEmail('shop-closed', { data: CLOSED }),
+    'shop-closed-inactive': renderEmail('shop-closed-inactive', { data: CLOSED }),
+    'shop-reopened': renderEmail('shop-reopened', { data: REOPENED }),
+    'shop-inactivity-warning': renderEmail('shop-inactivity-warning', { data: WARNING }),
+  });
+
+  it('ADM-012: l’email della chiusura dal pannello (shop-closed) nomina il negozio, dice che è chiuso, che i dati restano fino al gg/mm/aaaa e poi si cancellano, e ha il link al negozio', () => {
+    const email = renderEmail('shop-closed', { data: CLOSED });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    expect(email.subject).toMatch(/chius/);
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain('16/01/2027');
+      expect(value, part).toContain(SHOP_URL);
+      expect(value, part).toContain(platform.supportEmail);
+    }
+    expect(email.text).toMatch(/\bchiuso\b/);
+    expect(email.text).toMatch(/\bdati\b/);
+    expect(email.text).toMatch(/cancellat/);
+    expect(email.text).not.toMatch(/inattiv/);
+  });
+
+  it('ADM-012: nell’email di chiusura l’indirizzo dell’assistenza (platform.supportEmail) sta nel paragrafo che dice come riaprire il negozio', () => {
+    for (const template of ['shop-closed', 'shop-closed-inactive'] as const) {
+      const email = renderEmail(template, { data: CLOSED });
+      const withSupport = email.text.split('\n\n').filter((part) => part.includes(platform.supportEmail));
+      expect(withSupport, template).toHaveLength(1);
+      expect(withSupport[0], template).toMatch(/riapr/);
+    }
+  });
+
+  it('ADM-012: l’email di chiusura non contiene mai un motivo: i dati non hanno il campo, e un motivo passato comunque non compare in nessuna parte', () => {
+    const reason = 'Richiesta riservata del titolare 4815';
+    const email = renderEmail('shop-closed', { data: { ...CLOSED, reason } } as never);
+    for (const [part, value] of Object.entries(email)) {
+      expect(value, part).not.toContain(reason);
+      expect(value, part).not.toMatch(/\bmotiv/i);
+    }
+    expect(email).toEqual(renderEmail('shop-closed', { data: CLOSED }));
+  });
+
+  it('ADM-013: l’email della chiusura per inattività (shop-closed-inactive) dice che il negozio è stato chiuso per inattività, con la stessa parte sui dati (fino al gg/mm/aaaa, poi cancellati), il link e l’assistenza; l’oggetto è diverso da quello della chiusura dal pannello', () => {
+    const email = renderEmail('shop-closed-inactive', { data: CLOSED });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    expect(email.subject).not.toBe(renderEmail('shop-closed', { data: CLOSED }).subject);
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain('16/01/2027');
+      expect(value, part).toContain(SHOP_URL);
+      expect(value, part).toContain(platform.supportEmail);
+    }
+    expect(email.text).toMatch(/\bchiuso\b/);
+    expect(email.text).toMatch(/inattivit/);
+    expect(email.text).toMatch(/cancellat/);
+  });
+
+  it('ADM-012: l’email della riapertura (shop-reopened) nomina il negozio, dice che è di nuovo aperto, in prova, e ha il link al negozio', () => {
+    const email = renderEmail('shop-reopened', { data: REOPENED });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain(SHOP_URL);
+    }
+    expect(email.text).toMatch(/\baperto\b/);
+    expect(email.text).toMatch(/\bprova\b/);
+    expect(email.html).toContain(`<a href="${SHOP_URL}">`);
+  });
+
+  it('ADM-013: l’avviso di inattività (shop-inactivity-warning) dice che, se non viene usato, il negozio sarà chiuso dal gg/mm/aaaa, e che basta entrare nel gestionale dal link per tenerlo aperto', () => {
+    const email = renderEmail('shop-inactivity-warning', { data: WARNING });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain('24/12/2026');
+      expect(value, part).toContain(SHOP_URL);
+    }
+    expect(email.text).toMatch(/chius/);
+    expect(email.text).toMatch(/gestionale/);
+    expect(email.html).toContain(`<a href="${SHOP_URL}">`);
+  });
+
+  it.each([
+    ['2027-01-16', '16/01/2027'],
+    ['2026-12-31', '31/12/2026'],
+    ['2027-03-28', '28/03/2027'],
+  ])('ADM-012 ADM-013: il giorno %s si scrive %s nel testo delle email di chiusura e dell’avviso', (day, written) => {
+    const emails = [
+      renderEmail('shop-closed', { data: { ...CLOSED, keepUntil: day } }),
+      renderEmail('shop-closed-inactive', { data: { ...CLOSED, keepUntil: day } }),
+      renderEmail('shop-inactivity-warning', { data: { ...WARNING, closeOn: day } }),
+    ];
+    for (const email of emails) expect(email.text).toContain(written);
+  });
+
+  it.each(['America/Los_Angeles', 'Pacific/Kiritimati'])(
+    'ADM-012 ADM-013: il giorno delle email di chiusura e dell’avviso non dipende dal fuso del processo (%s)',
+    (timeZone) => {
+      vi.stubEnv('TZ', timeZone);
+      try {
+        expect(renderEmail('shop-closed', { data: CLOSED }).text).toContain('16/01/2027');
+        expect(renderEmail('shop-closed-inactive', { data: CLOSED }).text).toContain('16/01/2027');
+        expect(renderEmail('shop-inactivity-warning', { data: WARNING }).text).toContain('24/12/2026');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each(BAD_DAYS)(
+    'ADM-012 ADM-013: un giorno non nella forma AAAA-MM-GG (%s) è un RangeError senza il valore nel messaggio, nelle email di chiusura e nell’avviso',
+    (_label, day) => {
+      const renders = {
+        'shop-closed': () => renderEmail('shop-closed', { data: { ...CLOSED, keepUntil: day } }),
+        'shop-closed-inactive': () => renderEmail('shop-closed-inactive', { data: { ...CLOSED, keepUntil: day } }),
+        'shop-inactivity-warning': () => renderEmail('shop-inactivity-warning', { data: { ...WARNING, closeOn: day } }),
+      };
+      for (const [template, render] of Object.entries(renders)) {
+        let thrown: unknown;
+        try {
+          render();
+        } catch (error) {
+          thrown = error;
+        }
+        expect(thrown, template).toBeInstanceOf(RangeError);
+        expect((thrown as Error).message, template).toMatch(/AAAA-MM-GG/);
+        if (day.trim() !== '') expect((thrown as Error).message, template).not.toContain(day.trim());
+      }
+    },
+  );
+
+  it('ADM-012 ADM-013: nell’HTML delle quattro email il nome del negozio e il link hanno i caratteri speciali sostituiti', () => {
+    const shopName = 'Bottega <b>"Rossi"</b> & figli';
+    const shopUrl = 'https://app.esempio.it/n/bottega?x=1&y="2"<3>';
+    const emails = {
+      'shop-closed': renderEmail('shop-closed', { data: { ...CLOSED, shopName, shopUrl } }),
+      'shop-closed-inactive': renderEmail('shop-closed-inactive', { data: { ...CLOSED, shopName, shopUrl } }),
+      'shop-reopened': renderEmail('shop-reopened', { data: { shopName, shopUrl } }),
+      'shop-inactivity-warning': renderEmail('shop-inactivity-warning', { data: { ...WARNING, shopName, shopUrl } }),
+    };
+    for (const [template, email] of Object.entries(emails)) {
+      expect(email.text, template).toContain(shopName);
+      expect(email.text, template).toContain(shopUrl);
+      expect(email.html, template).not.toContain(shopName);
+      expect(email.html, template).not.toContain('<b>');
+      expect(email.html, template).not.toContain('<3>');
+      expect(email.html, template).toContain('Bottega &lt;b&gt;&quot;Rossi&quot;&lt;/b&gt; &amp; figli');
+      expect(email.html, template).toContain('https://app.esempio.it/n/bottega?x=1&amp;y=&quot;2&quot;&lt;3&gt;');
+    }
+  });
+
+  it('ADM-012 ADM-013: le quattro email hanno oggetti diversi, non scrivono undefined, null né NaN, il testo semplice non ha marcatori HTML e l’HTML sì', () => {
+    const emails = adminShopEmails();
+    const subjects = Object.values(emails).map((email) => email.subject);
+    expect(new Set(subjects).size).toBe(subjects.length);
+    for (const [template, email] of Object.entries(emails)) {
+      for (const [part, value] of Object.entries(email)) {
+        // Con i confini di parola: «nulla» o «annullare» non sono valori vuoti.
+        expect(value, `${template}, ${part}`).not.toMatch(/\b(undefined|null|NaN)\b/);
+      }
+      expect(email.text, `${template}: testo semplice`).not.toMatch(/<[a-z/][^>]*>/i);
+      expect(email.html, `${template}: HTML`).toMatch(/<[a-z][^>]*>/i);
     }
   });
 

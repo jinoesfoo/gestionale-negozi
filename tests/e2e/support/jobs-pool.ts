@@ -69,6 +69,28 @@ export async function deleteQueuedEmails(addresses: readonly string[]): Promise<
   ]);
 }
 
+/**
+ * I dati dei lavori della coda `queue` il cui campo `field` dei dati vale `value`, dal più vecchio (ADM-T03: i lavori
+ * invoicing.sdi accodati da «ritenta» e «riemetti» del pannello, cercati per stripeInvoiceId).
+ */
+export async function queuedJobs(queue: string, field: string, value: string): Promise<Record<string, unknown>[]> {
+  const result = await jobsPool().query<{ data: Record<string, unknown> }>(
+    'SELECT data FROM pgboss.job WHERE name = $1 AND data->>$2 = $3 ORDER BY created_on',
+    [queue, field, value],
+  );
+  return result.rows.map((row) => row.data);
+}
+
+/** Cancella i lavori della coda `queue` il cui campo `field` dei dati è fra i valori dati. */
+export async function deleteQueuedJobs(queue: string, field: string, values: readonly string[]): Promise<void> {
+  if (values.length === 0) return;
+  await jobsPool().query('DELETE FROM pgboss.job WHERE name = $1 AND data->>$2 = ANY($3::text[])', [
+    queue,
+    field,
+    values,
+  ]);
+}
+
 /** Chiude la connessione, se è aperta. */
 export async function closeJobsPool(): Promise<void> {
   const open = pool;

@@ -329,4 +329,14 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'Segno tecnico del salvataggio di PDF e XML del documento nell’archivio della piattaforma: il documento è già ' +
       'registrato con sdi_invoice_issued.',
   },
+  // ADM-T03 (07 ADM-013; 02 shops_close_inactive_trials; 08 OPS-020; nota (3) del piano).
+  {
+    write:
+      'shops.trial_inactivity_warned_at, azzerata da shops_close_inactive_trials quando l’ultima attività del negozio ' +
+      'è più recente dell’avviso (lavoro shops.closeInactiveTrials)',
+    reason:
+      'Rilascio tecnico della prenotazione dell’avviso di inattività dopo un accesso al gestionale o una riapertura: ' +
+      'l’avviso e la chiusura si registrano con shop_inactivity_warned e shop_closed_inactive, la riapertura con ' +
+      'shop_reopened, e l’accesso è la data tecnica di shop_touch_activity.',
+  },
 ];

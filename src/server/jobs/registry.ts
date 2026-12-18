@@ -14,33 +14,30 @@
 // `shops.purge`, ogni giorno alle 3:00, senza nuovi tentativi (05 BIL-013), che accoda gli avvisi con send() della
 // stessa istanza. BIL-T11 registra per ultimi `invoicing.sdi`, senza pianificazione (lo accodano billing.sync,
 // invoicing.pollStatus e il pannello), un lavoro alla volta, e `invoicing.pollStatus`, ogni ora al minuto 20, senza
-// nuovi tentativi (05 BIL-016 e §Lavori periodici); tutti e due accodano con send() della stessa istanza.
+// nuovi tentativi (05 BIL-016 e §Lavori periodici); tutti e due accodano con send() della stessa istanza. ADM-T03
+// registra `shops.closeInactiveTrials` subito dopo shops.purge, ogni giorno alle 8:00, senza nuovi tentativi (07
+// ADM-013), che accoda le email ai titolari con send() della stessa istanza. Da ADM-T03 orari e opzioni delle
+// pianificazioni stanno in schedules.ts (JOB_SCHEDULES), che legge anche il comando jobs:send: qui ogni schedule() li
+// prende da lì, accanto al work() della sua coda.
 import type { PgBoss } from 'pg-boss';
 import type { BillingSyncJobData } from '@/server/billing/sync-queue';
 import { EMAIL_SEND_QUEUE, type EmailJobData, type JobSender } from '@/server/email/enqueue';
 import type { InvoicingSdiJobData } from '@/server/invoicing/queue';
-import { BILLING_EVENTS_RETRY_CRON, BILLING_EVENTS_RETRY_QUEUE, billingEventsRetryJob } from './billing-events-retry';
-import { BILLING_SWEEP_CRON, BILLING_SWEEP_QUEUE, billingSweepJob } from './billing-sweep';
+import { BILLING_EVENTS_RETRY_QUEUE, billingEventsRetryJob } from './billing-events-retry';
+import { BILLING_SWEEP_QUEUE, billingSweepJob } from './billing-sweep';
 import { BILLING_SYNC_QUEUE, billingSyncJob } from './billing-sync';
-import {
-  CLEANUP_LOGIN_FAILURES_CRON,
-  CLEANUP_LOGIN_FAILURES_QUEUE,
-  cleanupLoginFailures,
-} from './cleanup-login-failures';
+import { CLEANUP_LOGIN_FAILURES_QUEUE, cleanupLoginFailures } from './cleanup-login-failures';
 import { createEmailSendHandler, type EmailSendDeps } from './email-send';
-import {
-  INVOICING_POLL_STATUS_CRON,
-  INVOICING_POLL_STATUS_QUEUE,
-  invoicingPollStatusJob,
-} from './invoicing-poll-status';
+import { INVOICING_POLL_STATUS_QUEUE, invoicingPollStatusJob } from './invoicing-poll-status';
 import { INVOICING_SDI_QUEUE, invoicingSdiJob } from './invoicing-sdi';
-import { SHOPS_PURGE_CRON, SHOPS_PURGE_QUEUE, shopsPurgeJob } from './shops-purge';
-import { TRIAL_REMINDERS_CRON, TRIAL_REMINDERS_QUEUE, sendTrialReminders } from './trial-reminders';
+import { jobSchedule } from './schedules';
+import { SHOPS_CLOSE_INACTIVE_QUEUE, shopsCloseInactiveJob } from './shops-close-inactive';
+import { SHOPS_PURGE_QUEUE, shopsPurgeJob } from './shops-purge';
+import { TRIAL_REMINDERS_QUEUE, sendTrialReminders } from './trial-reminders';
+
+export { JOBS_TIME_ZONE } from './schedules';
 
 export type JobDeps = EmailSendDeps;
-
-/** Il fuso di tutte le pianificazioni (05 §Lavori periodici). */
-export const JOBS_TIME_ZONE = 'Europe/Rome';
 
 /** L'istanza pg-boss che registerJobs riceve: nel worker quella vera, che ha anche send(). */
 export type JobsBoss = Pick<PgBoss, 'work' | 'schedule'> & Partial<JobSender>;
@@ -48,6 +45,13 @@ export type JobsBoss = Pick<PgBoss, 'work' | 'schedule'> & Partial<JobSender>;
 /** Vero se l'istanza può accodare lavori (send). */
 function canSend(boss: JobsBoss): boss is JobsBoss & JobSender {
   return typeof boss.send === 'function';
+}
+
+/** Registra la pianificazione della coda con l'orario e le opzioni della sua voce di JOB_SCHEDULES (schedules.ts). */
+async function scheduleQueue(boss: JobsBoss, queue: string): Promise<void> {
+  const schedule = jobSchedule(queue);
+  if (schedule === undefined) throw new Error(`Coda ${queue} senza voce in JOB_SCHEDULES (schedules.ts).`);
+  await boss.schedule(schedule.queue, schedule.cron, null, { ...schedule.options });
 }
 
 /**
@@ -60,7 +64,7 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
   // Una pulizia per ogni consegna di lavori (il lavoro pianificato è uno al giorno, senza dati); i conteggi delle righe
   // cancellate restano come esito in pgboss.job.
   await boss.work(CLEANUP_LOGIN_FAILURES_QUEUE, async () => cleanupLoginFailures());
-  await boss.schedule(CLEANUP_LOGIN_FAILURES_QUEUE, CLEANUP_LOGIN_FAILURES_CRON, null, { tz: JOBS_TIME_ZONE });
+  await scheduleQueue(boss, CLEANUP_LOGIN_FAILURES_QUEUE);
   // I promemoria delle prove, uno al giorno, senza dati; l'esito (conteggi) resta in pgboss.job. Senza nuovi tentativi
   // (retryLimit 0, che in pg-boss 12 prevale sui 2 predefiniti della coda): un secondo tentativo richiamerebbe
   // trials_ending, che non restituisce più le prove già prenotate, e finirebbe bene, nascondendo il fallimento al
@@ -69,7 +73,7 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
     if (!canSend(boss)) throw new Error(`Lavoro ${TRIAL_REMINDERS_QUEUE}: l'istanza pg-boss non può accodare email.`);
     return sendTrialReminders({ boss });
   });
-  await boss.schedule(TRIAL_REMINDERS_QUEUE, TRIAL_REMINDERS_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
+  await scheduleQueue(boss, TRIAL_REMINDERS_QUEUE);
   // La sincronizzazione con Stripe, una per ogni lavoro preso dalla coda (con i predefiniti, uno alla volta).
   await boss.work<BillingSyncJobData>(BILLING_SYNC_QUEUE, async (jobs) => {
     if (!canSend(boss)) throw new Error(`Lavoro ${BILLING_SYNC_QUEUE}: l'istanza pg-boss non può accodare.`);
@@ -82,7 +86,7 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
     if (!canSend(boss)) throw new Error(`Lavoro ${BILLING_EVENTS_RETRY_QUEUE}: l'istanza pg-boss non può accodare.`);
     return billingEventsRetryJob({ boss });
   });
-  await boss.schedule(BILLING_EVENTS_RETRY_QUEUE, BILLING_EVENTS_RETRY_CRON, null, { tz: JOBS_TIME_ZONE });
+  await scheduleQueue(boss, BILLING_EVENTS_RETRY_QUEUE);
   // Il controllo orario dei negozi in tolleranza o sospesi; l'esito (conteggi) resta in pgboss.job.
   await boss.work(BILLING_SWEEP_QUEUE, async () => {
     if (!canSend(boss)) throw new Error(`Lavoro ${BILLING_SWEEP_QUEUE}: l'istanza pg-boss non può accodare.`);
@@ -90,7 +94,7 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
   });
   // Senza nuovi tentativi (correzione 3 della revisione di BIL-T07): un annullamento fallito fa terminare il lavoro con
   // errore e lo ripete il giro dell'ora successiva, non le ripetizioni immediate predefinite di pg-boss.
-  await boss.schedule(BILLING_SWEEP_QUEUE, BILLING_SWEEP_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
+  await scheduleQueue(boss, BILLING_SWEEP_QUEUE);
   // La cancellazione dei negozi chiusi dopo la conservazione, con gli avvisi 3 giorni prima (05 BIL-013); l'esito
   // (conteggi) resta in pgboss.job. Senza nuovi tentativi (decisione 13 del piano di BIL-T09): un giro non riuscito lo
   // ripete la notte dopo, che riprova gli avvisi liberati e i negozi rimasti.
@@ -98,7 +102,17 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
     if (!canSend(boss)) throw new Error(`Lavoro ${SHOPS_PURGE_QUEUE}: l'istanza pg-boss non può accodare email.`);
     return shopsPurgeJob({ boss });
   });
-  await boss.schedule(SHOPS_PURGE_QUEUE, SHOPS_PURGE_CRON, null, { tz: JOBS_TIME_ZONE, retryLimit: 0 });
+  await scheduleQueue(boss, SHOPS_PURGE_QUEUE);
+  // La chiusura dei negozi in prova inattivi, con l'avviso 7 giorni prima (07 ADM-013); l'esito (conteggi) resta in
+  // pgboss.job. Senza nuovi tentativi (nota (7) del piano di ADM-T03): un secondo tentativo non ritroverebbe gli avvisi
+  // già prenotati e finirebbe bene, nascondendo il fallimento; il giro del giorno dopo tratta i negozi rimasti.
+  await boss.work(SHOPS_CLOSE_INACTIVE_QUEUE, async () => {
+    if (!canSend(boss)) {
+      throw new Error(`Lavoro ${SHOPS_CLOSE_INACTIVE_QUEUE}: l'istanza pg-boss non può accodare email.`);
+    }
+    return shopsCloseInactiveJob({ boss });
+  });
+  await scheduleQueue(boss, SHOPS_CLOSE_INACTIVE_QUEUE);
   // L'emissione dei documenti della fattura elettronica, uno per ogni lavoro preso dalla coda (con i predefiniti, uno
   // alla volta); un errore del fornitore fa fallire il lavoro, che pg-boss ritenta con i tentativi della coda.
   await boss.work<InvoicingSdiJobData>(INVOICING_SDI_QUEUE, async (jobs) => {
@@ -113,8 +127,5 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
     if (!canSend(boss)) throw new Error(`Lavoro ${INVOICING_POLL_STATUS_QUEUE}: l'istanza pg-boss non può accodare.`);
     return invoicingPollStatusJob({ boss });
   });
-  await boss.schedule(INVOICING_POLL_STATUS_QUEUE, INVOICING_POLL_STATUS_CRON, null, {
-    tz: JOBS_TIME_ZONE,
-    retryLimit: 0,
-  });
+  await scheduleQueue(boss, INVOICING_POLL_STATUS_QUEUE);
 }

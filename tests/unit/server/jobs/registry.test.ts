@@ -30,7 +30,12 @@ import { registerJobs } from '@/server/jobs/registry';
 // { boss }) per ogni lavoro preso dalla coda; invoicing.pollStatus ogni ora al minuto 20 nel fuso di Roma, senza nuovi
 // tentativi (il giro dell'ora dopo riprova): schedule('invoicing.pollStatus', '20 * * * *', null, { tz: 'Europe/Rome',
 // retryLimit: 0 }), con invoicingPollStatusJob({ boss }) una volta. Tutti e due accodano (avvisi, lavori riaccodati)
-// con send() della stessa istanza, e senza send() falliscono.
+// con send() della stessa istanza, e senza send() falliscono. ADM-T03 aggiunge `shops.closeInactiveTrials` (07 ADM-013,
+// 05 §Lavori periodici; note (7) del piano e (e) della fase test, 17/12/2026), registrato subito dopo shops.purge insieme
+// alla sua pianificazione: ogni giorno alle 8:00 di Roma, senza nuovi tentativi, schedule('shops.closeInactiveTrials',
+// '0 8 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }), perché un secondo tentativo non ritroverebbe gli avvisi già
+// prenotati e finirebbe bene, nascondendo il fallimento. Il gestore chiama shopsCloseInactiveJob({ boss }) una volta,
+// con la stessa istanza pg-boss che accoda le email ai titolari, e senza send() fallisce senza chiudere nulla.
 
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_QUEUE = 'modules.trialReminders';
@@ -38,6 +43,7 @@ const SYNC_QUEUE = 'billing.sync';
 const RETRY_QUEUE = 'billing.events.retry';
 const SWEEP_QUEUE = 'billing.sweep';
 const PURGE_QUEUE = 'shops.purge';
+const CLOSE_INACTIVE_QUEUE = 'shops.closeInactiveTrials';
 const SDI_QUEUE = 'invoicing.sdi';
 const POLL_QUEUE = 'invoicing.pollStatus';
 
@@ -54,6 +60,9 @@ const billingSweepJob = vi.hoisted(() =>
 );
 const shopsPurgeJob = vi.hoisted(() =>
   vi.fn<(deps: unknown) => Promise<unknown>>(async () => ({ notified: 0, purged: 0, failed: 0 })),
+);
+const shopsCloseInactiveJob = vi.hoisted(() =>
+  vi.fn<(deps: unknown) => Promise<unknown>>(async () => ({ warned: 0, closed: 0, failed: 0 })),
 );
 const invoicingSdiJob = vi.hoisted(() =>
   vi.fn<(data: unknown, deps: unknown) => Promise<unknown>>(async () => ({ outcome: 'issued' })),
@@ -94,6 +103,11 @@ vi.mock('@/server/jobs/shops-purge', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   shopsPurgeJob,
 }));
+// ADM-T03: la chiusura dei negozi in prova inattivi shops.closeInactiveTrials (07 ADM-013), ogni giorno alle 8:00 di Roma.
+vi.mock('@/server/jobs/shops-close-inactive', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  shopsCloseInactiveJob,
+}));
 // BIL-T11: l'emissione dei documenti invoicing.sdi e il controllo orario invoicing.pollStatus (05 BIL-016).
 vi.mock('@/server/jobs/invoicing-sdi', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -122,7 +136,7 @@ function handlerOf(boss: ReturnType<typeof fakeBoss>, queue: string) {
 }
 
 describe('registro dei lavori', () => {
-  it('FON-011 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 BIL-016: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, invoicing.sdi e invoicing.pollStatus', async () => {
+  it('FON-011 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials (subito dopo shops.purge), invoicing.sdi e invoicing.pollStatus', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     expect(boss.work.mock.calls.map(([name]) => name)).toEqual([
@@ -133,6 +147,7 @@ describe('registro dei lavori', () => {
       RETRY_QUEUE,
       SWEEP_QUEUE,
       PURGE_QUEUE,
+      CLOSE_INACTIVE_QUEUE,
       SDI_QUEUE,
       POLL_QUEUE,
     ]);
@@ -168,12 +183,12 @@ describe('registro dei lavori', () => {
     expect(calls).toEqual([[TRIAL_QUEUE, '0 9 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
   });
 
-  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 BIL-016: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders, billing.events.retry, billing.sweep, shops.purge e invoicing.pollStatus', async () => {
+  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials e invoicing.pollStatus', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     const workers = new Set(boss.work.mock.calls.map(([name]) => name));
     expect(boss.schedule.mock.calls.map(([name]) => name).sort()).toEqual(
-      [CLEANUP_QUEUE, TRIAL_QUEUE, RETRY_QUEUE, SWEEP_QUEUE, PURGE_QUEUE, POLL_QUEUE].sort(),
+      [CLEANUP_QUEUE, TRIAL_QUEUE, RETRY_QUEUE, SWEEP_QUEUE, PURGE_QUEUE, CLOSE_INACTIVE_QUEUE, POLL_QUEUE].sort(),
     );
     for (const [name] of boss.schedule.mock.calls) expect(workers.has(name), name).toBe(true);
   });
@@ -313,6 +328,55 @@ describe('registro dei lavori', () => {
       (handler as (jobs: unknown[]) => Promise<unknown>)([{ id: 'lavoro-di-prova', name: PURGE_QUEUE, data: null }]),
     ).rejects.toThrow();
     expect(shopsPurgeJob).not.toHaveBeenCalled();
+  });
+
+  it('ADM-013: pianifica una sola volta shops.closeInactiveTrials, ogni giorno alle 8:00 di Roma (cron 0 8 * * *, tz Europe/Rome), senza nuovi tentativi (retryLimit 0): un secondo tentativo non ritroverebbe gli avvisi già prenotati e nasconderebbe il fallimento', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === CLOSE_INACTIVE_QUEUE);
+    expect(calls).toEqual([[CLOSE_INACTIVE_QUEUE, '0 8 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
+  });
+
+  it('ADM-013: la pianificazione di shops.closeInactiveTrials viene subito dopo quella di shops.purge, come il suo work()', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const scheduled = boss.schedule.mock.calls.map(([name]) => name);
+    expect(scheduled.indexOf(CLOSE_INACTIVE_QUEUE)).toBe(scheduled.indexOf(PURGE_QUEUE) + 1);
+  });
+
+  it('ADM-013: il gestore registrato per shops.closeInactiveTrials esegue la chiusura dei negozi in prova inattivi (shopsCloseInactiveJob) una volta per il lavoro pianificato, con la stessa istanza pg-boss, e restituisce il suo esito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, CLOSE_INACTIVE_QUEUE);
+    shopsCloseInactiveJob.mockClear();
+    shopsCloseInactiveJob.mockResolvedValueOnce({ warned: 2, closed: 1, failed: 0 });
+    const result = await handler([{ id: 'lavoro-di-prova', name: CLOSE_INACTIVE_QUEUE, data: null }]);
+    expect(shopsCloseInactiveJob).toHaveBeenCalledTimes(1);
+    const [args] = shopsCloseInactiveJob.mock.calls[0] as unknown as [{ boss: unknown }];
+    expect(args.boss).toBe(boss);
+    expect(result).toEqual({ warned: 2, closed: 1, failed: 0 });
+  });
+
+  it('ADM-013: un errore della chiusura dei negozi inattivi fa fallire il lavoro (pg-boss lo segna fallito, e con retryLimit 0 non lo ripete)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, CLOSE_INACTIVE_QUEUE);
+    shopsCloseInactiveJob.mockRejectedValueOnce(new Error('Lavoro shops.closeInactiveTrials: 1 negozio non riuscito.'));
+    await expect(handler([{ id: 'lavoro-di-prova', name: CLOSE_INACTIVE_QUEUE, data: null }])).rejects.toThrow();
+  });
+
+  it('ADM-013: con un’istanza pg-boss che non può accodare (senza send) il gestore di shops.closeInactiveTrials fallisce senza avvisare né chiudere nulla', async () => {
+    const { work, schedule } = fakeBoss();
+    await registerJobs({ work, schedule }, deps);
+    const handler = work.mock.calls.find(([name]) => name === CLOSE_INACTIVE_QUEUE)?.at(-1);
+    expect(handler, `gestore di ${CLOSE_INACTIVE_QUEUE}`).toBeTypeOf('function');
+    shopsCloseInactiveJob.mockClear();
+    await expect(
+      (handler as (jobs: unknown[]) => Promise<unknown>)([
+        { id: 'lavoro-di-prova', name: CLOSE_INACTIVE_QUEUE, data: null },
+      ]),
+    ).rejects.toThrow();
+    expect(shopsCloseInactiveJob).not.toHaveBeenCalled();
   });
 
   it('BIL-016: invoicing.sdi non si pianifica: lo accodano billing.sync, invoicing.pollStatus e il pannello', async () => {
