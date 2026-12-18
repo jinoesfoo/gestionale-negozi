@@ -33,6 +33,9 @@ import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
 // shops-purge-job.test.ts, solo sui suoi negozi. Da BIL-T11 lo stesso per invoicing.sdi e invoicing.pollStatus (05
 // BIL-016): sul database condiviso emetterebbero e interrogherebbero le righe di sdi_invoices degli altri test, con il
 // fornitore del processo; li provano invoicing-sdi.test.ts e invoicing-poll-status.test.ts, con il fornitore finto.
+// Da ADM-T03 lo stesso per shops.closeInactiveTrials (07 ADM-013): sul database condiviso shops_close_inactive_trials
+// avviserebbe e chiuderebbe i negozi in prova inattivi degli altri test e dello sviluppo; lo prova
+// shops-close-inactive.test.ts, solo sui suoi negozi.
 
 const DOMAIN = 'fon-t10-worker.example.com';
 const TEST_QUEUE = `test.fon-t10.${randomUUID()}`;
@@ -40,13 +43,14 @@ const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_REMINDERS_QUEUE = 'modules.trialReminders';
 /**
  * Le code che questo file non registra davvero (vedi sopra): i lavori di Stripe, da BIL-T09 shops.purge e da BIL-T11 i
- * lavori della fattura elettronica.
+ * lavori della fattura elettronica, da ADM-T03 la chiusura dei negozi in prova inattivi.
  */
 const UNREGISTERED_QUEUES: ReadonlySet<string> = new Set([
   'billing.sync',
   'billing.events.retry',
   'billing.sweep',
   'shops.purge',
+  'shops.closeInactiveTrials',
   'invoicing.sdi',
   'invoicing.pollStatus',
 ]);

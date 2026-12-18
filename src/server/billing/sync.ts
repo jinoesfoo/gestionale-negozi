@@ -249,18 +249,26 @@ async function readSubscription(
 }
 
 /**
- * Annulla un abbonamento su Stripe (un negozio closed, e da BIL-T07 un sospeso oltre il limite in billing.sweep);
- * «già annullato» e resource_missing contano come riuscita.
+ * Le due chiamate dell'annullamento: le hanno il client della sincronizzazione (BillingStripe) e, da ADM-T03, quello
+ * dell'app (ShopBillingStripe), con cui il pannello annulla l'abbonamento prima di chiudere il negozio.
  */
-export async function cancelSubscription(
-  stripe: Pick<BillingStripe, 'subscriptions'>,
-  subscriptionId: string,
-): Promise<void> {
+export interface SubscriptionCanceller {
+  subscriptions: {
+    cancel(id: string): PromiseLike<unknown>;
+    retrieve(id: string): PromiseLike<{ status: string }>;
+  };
+}
+
+/**
+ * Annulla un abbonamento su Stripe (un negozio closed, da BIL-T07 un sospeso oltre il limite in billing.sweep e da
+ * ADM-T03 la chiusura dal pannello); «già annullato» e resource_missing contano come riuscita.
+ */
+export async function cancelSubscription(stripe: SubscriptionCanceller, subscriptionId: string): Promise<void> {
   try {
     await stripe.subscriptions.cancel(subscriptionId);
   } catch (error) {
     if (isResourceMissing(error)) return;
-    const current = await stripe.subscriptions.retrieve(subscriptionId).catch(() => null);
+    const current = await Promise.resolve(stripe.subscriptions.retrieve(subscriptionId)).catch(() => null);
     if (current !== null && FINAL_STATUSES.has(current.status)) return;
     throw error;
   }

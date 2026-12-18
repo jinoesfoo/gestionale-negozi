@@ -13,12 +13,15 @@
 // 3. dopo il commit, billing.sync { customerId, force: true } (la stessa chiamata del pannello, ADM-005), che allinea
 //    shop_modules e plan_code. Se l'accodamento non riesce la modifica su Stripe resta fatta: lo dice il log, e la
 //    sincronizzazione arriva comunque con l'evento customer.subscription.updated che Stripe manda.
-// La risposta è { ok: true }.
+// La risposta è { ok: true }. Da ADM-T03 (07 ADM-005; nota (9) del piano, 17/12/2026) il cambio di piano è il nucleo
+// comune changePlanInShop, con chi agisce, IP e user agent e il controllo delle condizioni come parametri: la route del
+// titolare lo chiama con actor 'user' e il controllo delle condizioni, il pannello (src/server/admin/change-plan.ts)
+// con actor 'admin' e senza, perché le condizioni le accetta il titolare e non l'amministratore.
 import type Stripe from 'stripe';
 import { plans, purchasableModules, stripeProductId } from '@/config/plans';
 import { TERMS } from '@/config/terms';
 import { audit } from '@/server/audit';
-import { type AccessAuditMeta, accessAuditMeta, type ShopAccessCtx } from '@/server/auth/access';
+import { accessAuditMeta, type ShopAccessCtx } from '@/server/auth/access';
 import { billingCustomerForShop, ownerAcceptedTerms } from '@/server/db/billing-checkout';
 import { type Tx, withShop } from '@/server/db/context';
 import { getAppBoss } from '@/server/jobs/app-boss';
@@ -72,12 +75,12 @@ interface LockedSubscription {
 }
 
 /**
- * Nella transazione del negozio: le condizioni accettate, il blocco della riga con il cliente Stripe e l'abbonamento
- * non finale con le sue voci riconosciute.
+ * Nella transazione del negozio: le condizioni accettate (solo se `checkTerms`), il blocco della riga con il cliente
+ * Stripe e l'abbonamento non finale con le sue voci riconosciute.
  */
-async function lockSubscription(tx: Tx, ctx: ShopAccessCtx): Promise<LockedSubscription> {
-  if (!(await ownerAcceptedTerms(tx, ctx.shopId, TERMS.version))) throw new BillingFailure('TERMS_REQUIRED');
-  const customer = await billingCustomerForShop(tx, ctx.shopId);
+async function lockSubscription(tx: Tx, shopId: string, checkTerms: boolean): Promise<LockedSubscription> {
+  if (checkTerms && !(await ownerAcceptedTerms(tx, shopId, TERMS.version))) throw new BillingFailure('TERMS_REQUIRED');
+  const customer = await billingCustomerForShop(tx, shopId);
   if (customer === null) throw new BillingFailure('NO_SUBSCRIPTION');
   const stripe = appStripe();
   const subscription = await currentSubscription(stripe, customer);
@@ -98,9 +101,15 @@ async function enqueueForcedSync(customer: string): Promise<void> {
   }
 }
 
+/** IP e user agent della richiesta, per le righe di registro. */
+export interface PlanChangeMeta {
+  ip: string | null;
+  userAgent: string | null;
+}
+
 /** Le colonne comuni delle righe di registro di questa pagina. */
-const auditBase = (meta: AccessAuditMeta, subscription: Stripe.Subscription) => ({
-  actorType: 'user' as const,
+const auditBase = (actorType: 'user' | 'admin', meta: PlanChangeMeta, subscription: Stripe.Subscription) => ({
+  actorType,
   objectType: 'subscription',
   objectId: subscription.id,
   ip: meta.ip,
@@ -111,7 +120,53 @@ const auditBase = (meta: AccessAuditMeta, subscription: Stripe.Subscription) => 
 function parsePlanBody(value: unknown): string | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const { plan } = value as { plan?: unknown };
-  return typeof plan === 'string' && plans.some((entry) => entry.code === plan) ? plan : null;
+  return isPlanCode(plan) ? plan : null;
+}
+
+/** Chi cambia il piano: il titolare dal gestionale o l'amministratore dal pannello. */
+export interface PlanChangeActor {
+  shopId: string;
+  /** L'utente del contesto: il titolare, o l'amministratore. */
+  userId: string;
+  actor: 'user' | 'admin';
+  meta: PlanChangeMeta;
+  /** Vero per la route del titolare: le condizioni del servizio accettate da un titolare (OPS-048). */
+  checkTerms: boolean;
+}
+
+/**
+ * Il nucleo comune del cambio di piano (BIL-003, ADM-005): in una withShop del negozio, con l'autore dato, la voce di
+ * piano passa al prezzo corrente del piano nuovo e si scrive plan_changed; dopo il commit billing.sync forzato. Gli
+ * esiti attesi sono eccezioni (BillingFailure, listino o chiave non configurati, errori di Stripe): le traduce chi
+ * chiama. `plan` è già un piano del listino.
+ */
+export async function changePlanInShop(who: PlanChangeActor, plan: string): Promise<void> {
+  const ctx = { shopId: who.shopId, userId: who.userId, actor: who.actor, readOnly: false };
+  const customer = await withShop(ctx, async (tx) => {
+    const locked = await lockSubscription(tx, who.shopId, who.checkTerms);
+    const planItem = locked.items.find((entry) => entry.code?.kind === 'plan');
+    if (planItem === undefined) throw new BillingFailure('NO_SUBSCRIPTION');
+    const current = planItem.code!.code;
+    if (current === plan) throw new BillingFailure('SAME_PLAN');
+    const price = await currentPriceId(locked.stripe, 'plan', plan);
+    await locked.stripe.subscriptionItems.update(planItem.item.id, {
+      price,
+      proration_behavior: 'create_prorations',
+    });
+    await audit(tx, {
+      ...auditBase(who.actor, who.meta, locked.subscription),
+      action: 'plan_changed',
+      before: { plan: current },
+      after: { plan },
+    });
+    return locked.customer;
+  });
+  await enqueueForcedSync(customer);
+}
+
+/** Vero se il valore è il codice di un piano del listino. */
+export function isPlanCode(value: unknown): value is string {
+  return typeof value === 'string' && plans.some((entry) => entry.code === value);
 }
 
 /** La risposta della route del cambio di piano (BIL-003). */
@@ -120,26 +175,7 @@ export async function planChangeResponse(ctx: ShopAccessCtx, request: Request): 
     const plan = parsePlanBody(await readJsonBody(request));
     if (plan === null) throw new BillingFailure('INVALID_REQUEST');
     const meta = accessAuditMeta(request.headers);
-    const customer = await withShop(ctx, async (tx) => {
-      const locked = await lockSubscription(tx, ctx);
-      const planItem = locked.items.find((entry) => entry.code?.kind === 'plan');
-      if (planItem === undefined) throw new BillingFailure('NO_SUBSCRIPTION');
-      const current = planItem.code!.code;
-      if (current === plan) throw new BillingFailure('SAME_PLAN');
-      const price = await currentPriceId(locked.stripe, 'plan', plan);
-      await locked.stripe.subscriptionItems.update(planItem.item.id, {
-        price,
-        proration_behavior: 'create_prorations',
-      });
-      await audit(tx, {
-        ...auditBase(meta, locked.subscription),
-        action: 'plan_changed',
-        before: { plan: current },
-        after: { plan },
-      });
-      return locked.customer;
-    });
-    await enqueueForcedSync(customer);
+    await changePlanInShop({ shopId: ctx.shopId, userId: ctx.userId, actor: 'user', meta, checkTerms: true }, plan);
     return Response.json({ ok: true });
   });
 }
@@ -163,7 +199,7 @@ export async function modulesChangeResponse(ctx: ShopAccessCtx, request: Request
     if (change === null) throw new BillingFailure('INVALID_REQUEST');
     const meta = accessAuditMeta(request.headers);
     const customer = await withShop(ctx, async (tx) => {
-      const locked = await lockSubscription(tx, ctx);
+      const locked = await lockSubscription(tx, ctx.shopId, true);
       const present = locked.items.find((entry) => entry.code?.kind === 'module' && entry.code.code === change.code);
       if (change.kind === 'add') {
         if (present !== undefined) throw new BillingFailure('MODULE_ALREADY_ACTIVE');
@@ -175,7 +211,7 @@ export async function modulesChangeResponse(ctx: ShopAccessCtx, request: Request
           proration_behavior: 'create_prorations',
         });
         await audit(tx, {
-          ...auditBase(meta, locked.subscription),
+          ...auditBase('user', meta, locked.subscription),
           action: 'module_added',
           after: { module: change.code },
         });
@@ -183,7 +219,7 @@ export async function modulesChangeResponse(ctx: ShopAccessCtx, request: Request
         if (present === undefined) throw new BillingFailure('MODULE_NOT_IN_SUBSCRIPTION');
         await locked.stripe.subscriptionItems.del(present.item.id, { proration_behavior: 'create_prorations' });
         await audit(tx, {
-          ...auditBase(meta, locked.subscription),
+          ...auditBase('user', meta, locked.subscription),
           action: 'module_removed',
           before: { module: change.code },
         });

@@ -14,7 +14,8 @@ import { recognizableValues, validWorkerEnv, without } from '../fixtures/env';
 // 4:30 di Roma, registrata dopo le code (pg-boss pianifica solo su una coda che esiste) e mai durante un arresto. Da
 // BIL-T09 il registro aggiunge shops.purge (05 BIL-013), ogni giorno alle 3:00 di Roma, senza nuovi tentativi. Da BIL-T11
 // aggiunge per ultimi invoicing.sdi, senza pianificazione, e invoicing.pollStatus, ogni ora al minuto 20 di Roma, senza
-// nuovi tentativi (05 BIL-016 e §Lavori periodici).
+// nuovi tentativi (05 BIL-016 e §Lavori periodici). Da ADM-T03 aggiunge shops.closeInactiveTrials (07 ADM-013), subito
+// dopo shops.purge, ogni giorno alle 8:00 di Roma, senza nuovi tentativi (note (7) del piano e (e) della fase test).
 
 type StoredQueue = { name: string; policy: string; retryLimit: number; retryBackoff: boolean };
 
@@ -141,7 +142,7 @@ describe('avvio del worker (src/worker.ts)', () => {
     expect(createWorkerBoss).not.toHaveBeenCalled();
   });
 
-  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 BIL-016: con un ambiente valido si collega come app_jobs, crea le code, registra email.send, auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, invoicing.sdi e invoicing.pollStatus, pianifica la pulizia alle 4:30, i promemoria delle prove alle 9:00 di Roma, il controllo degli eventi Stripe ogni 5 minuti, il controllo orario dei pagamenti al minuto 0 di ogni ora, la cancellazione dei negozi alle 3:00 e il controllo degli stati delle fatture elettroniche al minuto 20 di ogni ora, e non termina', async () => {
+  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016: con un ambiente valido si collega come app_jobs, crea le code, registra email.send, auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials, invoicing.sdi e invoicing.pollStatus, pianifica la pulizia alle 4:30, i promemoria delle prove alle 9:00 di Roma, il controllo degli eventi Stripe ogni 5 minuti, il controllo orario dei pagamenti al minuto 0 di ogni ora, la cancellazione dei negozi alle 3:00, la chiusura dei negozi in prova inattivi alle 8:00 e il controllo degli stati delle fatture elettroniche al minuto 20 di ogni ora, e non termina', async () => {
     const env = validWorkerEnv();
     const { worker, exit } = await start(env);
     expect(exit).toBeUndefined();
@@ -164,6 +165,7 @@ describe('avvio del worker (src/worker.ts)', () => {
       'billing.events.retry',
       'billing.sweep',
       'shops.purge',
+      'shops.closeInactiveTrials',
       'invoicing.sdi',
       'invoicing.pollStatus',
     ]);
@@ -180,6 +182,9 @@ describe('avvio del worker (src/worker.ts)', () => {
       // BIL-T09: la cancellazione dei negozi chiusi dopo la conservazione e gli avvisi 3 giorni prima (05 BIL-013), senza
       // nuovi tentativi: un giro non riuscito lo ripete la notte dopo.
       ['shops.purge', '0 3 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }],
+      // ADM-T03: la chiusura dei negozi in prova inattivi, con l'avviso 7 giorni prima (07 ADM-013), senza nuovi
+      // tentativi: un secondo tentativo non ritroverebbe gli avvisi già prenotati.
+      ['shops.closeInactiveTrials', '0 8 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }],
       // BIL-T11: il controllo degli stati delle fatture elettroniche e la ripresa delle righe queued (05 BIL-016), senza
       // nuovi tentativi: il giro dell'ora dopo riprova.
       ['invoicing.pollStatus', '20 * * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }],

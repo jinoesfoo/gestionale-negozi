@@ -70,8 +70,11 @@ function customerDetails(fiscal: ShopFiscalRow, email: string | null) {
   };
 }
 
-/** Fa scadere la sessione di Checkout salvata solo se è ancora aperta; una sessione sparita si ignora. */
-async function expireIfOpen(stripe: ShopBillingStripe, sessionId: string): Promise<void> {
+/**
+ * Fa scadere la sessione di Checkout salvata solo se è ancora aperta; una sessione sparita si ignora. La usa anche la
+ * chiusura di un negozio dal pannello (07 ADM-012; ADM-T03, nota (5) del piano).
+ */
+export async function expireIfOpen(stripe: Pick<ShopBillingStripe, 'checkout'>, sessionId: string): Promise<void> {
   let status: string | null;
   try {
     status = (await stripe.checkout.sessions.retrieve(sessionId)).status;

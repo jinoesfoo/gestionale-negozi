@@ -12,6 +12,15 @@
 // Ogni chiamata si registra in `calls` con il nome del metodo e gli argomenti, così la prova controlla che cosa è stato
 // chiesto a Stripe (e che cosa no). Gli id portano un suffisso casuale per prova: `subscriptions.stripe_customer_id` è
 // unico nel database condiviso dai file di test.
+// Da ADM-T03 (07 ADM-012; nota (5) del piano: la chiusura dal pannello riusa cancelSubscription di
+// src/server/billing/sync.ts e il client dell'app riceve subscriptions.retrieve e subscriptions.cancel):
+// - `subscriptions.cancel(id)` porta l'abbonamento a `canceled` e lo restituisce; su un id che non c'è risponde
+//   `resource_missing`; su un abbonamento già in uno stato finale (`canceled`, `incomplete_expired`) risponde con un
+//   errore (`resource_already_canceled`), come un abbonamento annullato da un altro processo, e la rilettura con
+//   `subscriptions.retrieve` lo trova nello stato finale; con `cancelError` impostato risponde con quell'errore (per
+//   esempio un errore di rete) senza cambiare l'abbonamento, finché il test non lo toglie;
+// - `checkout.sessions.retrieve` risponde con `sessionRetrieveError`, se impostato (un errore diverso da
+//   `resource_missing`).
 import { randomBytes } from 'node:crypto';
 import type Stripe from 'stripe';
 import { purchasableModules, plans, stripeLookupKey, stripeProductId } from '../../src/config/plans';
@@ -68,6 +77,9 @@ function listOf<T>(
 
 const now = () => Math.floor(Date.now() / 1000);
 
+/** Gli stati finali di un abbonamento: subscriptions.cancel li rifiuta come «già annullato». */
+const FINAL_STATUSES: ReadonlySet<string> = new Set(['canceled', 'incomplete_expired']);
+
 export class FakeShopBillingStripe {
   readonly calls: FakeCall[] = [];
   readonly run = randomBytes(4).toString('hex');
@@ -79,6 +91,10 @@ export class FakeShopBillingStripe {
   readonly archivedProducts = new Set<string>();
   /** L'errore con cui risponde billingPortal.sessions.create, se impostato (configurazione rifiutata). */
   portalError: Error | null = null;
+  /** L'errore con cui risponde subscriptions.cancel, se impostato (ADM-T03): l'abbonamento resta com'è. */
+  cancelError: Error | null = null;
+  /** L'errore con cui risponde checkout.sessions.retrieve, se impostato (ADM-T03). */
+  sessionRetrieveError: Error | null = null;
   private readonly idempotency = new Map<string, string>();
   private counter = 0;
 
@@ -263,6 +279,14 @@ export class FakeShopBillingStripe {
       this.record('subscriptions.retrieve', id, params);
       return this.view(this.subscriptionOf(id));
     },
+    cancel: async (id: string, params?: Stripe.SubscriptionCancelParams) => {
+      this.record('subscriptions.cancel', id, params);
+      if (this.cancelError !== null) throw this.cancelError;
+      const subscription = this.subscriptionOf(id);
+      if (FINAL_STATUSES.has(subscription.status)) throw stripeError('resource_already_canceled');
+      subscription.status = 'canceled';
+      return this.view(subscription);
+    },
   };
 
   readonly subscriptionItemsApi = {
@@ -313,6 +337,7 @@ export class FakeShopBillingStripe {
       },
       retrieve: async (id: string) => {
         this.record('checkout.sessions.retrieve', id);
+        if (this.sessionRetrieveError !== null) throw this.sessionRetrieveError;
         const session = this.sessionsById.get(id);
         if (session === undefined) throw resourceMissing(id);
         return { id, object: 'checkout.session', status: session.status, url: session.url, customer: session.customer };
