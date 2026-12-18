@@ -367,7 +367,7 @@ Nessun jolly sui sottodomini: ogni modulo HTML si invia all'host che l'ha servit
       - L'app non ha `error.tsx` né `global-error.tsx`. Senza confini d'errore propri, Next 16.4.6 tratta come non gestiti gli errori del browser presi dal suo confine predefinito e li passa a `window.reportError` (`client/react-client-callbacks/error-boundary-callbacks.js`), dove Sentry li raccoglie. Un compito che aggiunge un `error.tsx` o un `global-error.tsx` vi chiama `captureException`.
     - **Scelte su Sentry** (correzioni di §Sentry):
       - Al posto di `sendDefaultPii: false` c'è `dataCollection` con:
-        - `userInfo: false`: niente utente né IP, e il browser chiede a Sentry di non dedurre l'IP (`infer_ip: "never"`);
+        - `userInfo: false`: niente utente né IP, e il browser chiede a Sentry di non dedurre l'IP (`infer_ip: "never"`). Il luogo però Sentry lo ricava lo stesso: città, regione e paese (`user.geo`) dall'indirizzo da cui arriva l'evento, anche con «Prevent Storing of IP Addresses» acceso (C8 del 18/12/2026, `Geography: Rome` in un errore del browser; documentazione di Sentry, «Server-Side Data Scrubbing»). Lo toglie una regola di «Advanced Data Scrubbing» del progetto, `[Remove] [Anything] from [$user.geo.**]` (`infra/README.md`, «Sentry», passo 3);
         - `cookies: false`, `httpHeaders: false`, `httpBodies: []`, `urlQueryParams: false`, `databaseQueryData: false`, `stackFrameVariables: false`, `queues: false`;
         - `graphQL`, `genAI` e `mcp` spenti;
         - più `includeServerName: false`.

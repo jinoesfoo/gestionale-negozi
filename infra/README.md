@@ -3049,18 +3049,22 @@ set +o history
 unset HISTFILE
 grep -v '^SENTRY_DSN=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
 read -rs V && printf 'SENTRY_DSN=%s\n' "${V#SENTRY_DSN=}" >> /srv/app/env/app.env.nuovo && unset V        # il DSN di Sentry
-grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 23
-mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
+```
+
+Dopo il `read -rs V` il terminale aspetta: incolli il DSN (non si vede) e premi Invio; va bene anche la riga intera `SENTRY_DSN=…`. Le righe fin qui si possono incollare insieme: il `read` è l'ultima. Poi, anche queste insieme (usate il 18/12/2026 sul server di test):
+
+```bash
+test "$(grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo)" = 23 && mv /srv/app/env/app.env.nuovo /srv/app/env/app.env && echo 'app.env: fatto'
 grep -v '^SENTRY_DSN=' /srv/app/env/worker.env > /srv/app/env/worker.env.nuovo
 grep '^SENTRY_DSN=' /srv/app/env/app.env >> /srv/app/env/worker.env.nuovo
-grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env.nuovo      # 21
-mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env
+test "$(grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env.nuovo)" = 21 && mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env && echo 'worker.env: fatto'
 stat -c '%U %a' /srv/app/env/app.env /srv/app/env/worker.env | grep -vx 'deploy 600'
+ls /srv/app/env/ | grep nuovo
 echo 'fine'
 exit
 ```
 
-Dopo il `read -rs V` il terminale aspetta: incolli il DSN (non si vede) e premi Invio; va bene anche la riga intera `SENTRY_DSN=…`. In `worker.env` la riga si copia da `app.env`, così il DSN si incolla una volta sola. Se un conteggio non torna, non fare il `mv` che segue: cancella il file `.nuovo` con `rm` e rifai dall'inizio. Prima di `fine` non deve comparire nessuna riga (altrimenti la copia è nata senza `umask 077`: rifai dall'inizio).
+Il `mv` si fa solo se il conteggio è giusto (23 per `app.env`, 21 per `worker.env`), e allora compare «fatto». In `worker.env` la riga si copia da `app.env`, così il DSN si incolla una volta sola. Atteso: «app.env: fatto», «worker.env: fatto», poi subito «fine». Se manca un «fatto», o prima di «fine» compare una riga (un permesso diverso da `deploy 600`, cioè la copia è nata senza `umask 077`, oppure un file `.nuovo` rimasto), cancella i file `.nuovo` con `rm` e rifai dall'inizio.
 
 **Il controllo (Claude).** `ssh test bash /srv/app/infra/scripts/check-sentry-dsn.sh` (in produzione `prod`). Stampa tre righe «sì» o «no», mai il valore: lo stesso DSN nei due file, non un segnaposto, l'indirizzo d'ingestione nell'Unione europea (`….ingest.de.sentry.io`). Esce con 0 solo con tre «sì». Con un «no» si rifanno le righe qui sopra.
 
@@ -4073,9 +4077,10 @@ Valori (non segreti):
 1. Account su `https://sentry.io`. **L'organizzazione si crea con i dati nell'Unione europea** («Data Storage Location»: European Union): la regione non si cambia più. Il nome dell'organizzazione sia neutro (senza dati personali): finisce negli indirizzi del sito di Sentry.
 2. Un progetto, piattaforma **Next.js**, per app, worker e browser, sui due server: gli ambienti `test` e `prod` li distingue `APP_ENV`. L'avviso proposto alla creazione («Alert me on every new issue», per email) va bene.
 3. Nelle impostazioni del progetto, «Security & Privacy»: «Prevent Storing of IP Addresses» acceso, «Data Scrubber» acceso, «Use Default Scrubbers» acceso. Sono una seconda difesa: i filtri veri stanno nel codice (`src/lib/sentry-scrub.ts`).
+   Nella stessa pagina, «Advanced Data Scrubbing» › «Add Rule»: metodo «Remove», tipo «Anything», origine `$user.geo.**`, poi «Save». Sentry ricava città, regione e paese dall'indirizzo da cui arriva ogni evento, anche con «Prevent Storing of IP Addresses» acceso e anche se il browser chiede di non farlo (`infer_ip: "never"`): senza la regola, negli errori del browser resta il luogo di chi visita il sito (C8 del 18/12/2026). La regola vale solo per gli eventi che arrivano dopo.
 4. Il DSN: impostazioni del progetto › «Client Keys (DSN)» › il DSN della chiave predefinita. Si copia nel gestore di password, nella voce «Sentry DSN», e da lì nei file di ambiente («File di ambiente dei server», OPS-T04). La forma è `https://<chiave>@o<numero>.ingest.de.sentry.io/<numero>`: con `ingest.de` la regione è quella giusta.
 
-Detta a Claude una risposta per voce: la regione è l'Unione europea, il progetto esiste, le tre impostazioni sono accese. Le schermate non devono mostrare il DSN.
+Detta a Claude una risposta per voce: la regione è l'Unione europea, il progetto esiste, le tre impostazioni sono accese, la regola `$user.geo.**` c'è. Le schermate non devono mostrare il DSN.
 
 ### Il timer `host-metrics` (C4, D3, Claude)
 
