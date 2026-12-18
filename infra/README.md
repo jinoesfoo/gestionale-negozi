@@ -4059,7 +4059,7 @@ L'avviso `document_not_composed` (05, passo 6 di `billing.sync`, R14) dice che u
 
 Specifica: 08, OPS-010, OPS-011 e OPS-012, con le note del piano di OPS-T04. Lista di controllo: `docs/verifiche/ops-t04.md`, le cui righe (C1–C13 sul server di test, D1–D8 in produzione) sono le sigle usate qui. Esiti: `docs/verifiche/ops-t04-esito.md`. Il DSN di Sentry nei file di ambiente: «File di ambiente dei server», OPS-T04.
 
-**Ordine.** Sul server di test, con l'immagine del ramo: C1, C2, C3 (fermo dei rilasci, spinta del ramo, rilascio del ramo), poi C4–C13. In produzione, dopo l'unione: D1 prima del rilascio `v*`, D2 (via il fermo, rilascio di `main` sul server di test, poi `v*`), poi D3–D8.
+**Ordine.** Sul server di test, con l'immagine del ramo: C1, le righe di C2, C3 (fermo dei rilasci, spinta del ramo, rilascio del ramo), il controllo di C2, poi C4–C13. Il controllo di C2 viene dopo il rilascio perché `check-sentry-dsn.sh` arriva in `/srv/app/infra` con l'immagine del ramo; le righe invece vanno scritte prima, così l'app e il worker del ramo partono già con il DSN. In produzione, dopo l'unione: le righe di D1 prima del rilascio `v*`, D2 (via il fermo, rilascio di `main` sul server di test, poi `v*`), il controllo di D1 (lo script arriva con l'immagine del `v*`), poi D3–D8.
 
 Valori (non segreti):
 
