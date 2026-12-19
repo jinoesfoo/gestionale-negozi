@@ -4125,12 +4125,16 @@ Piano **Solo** (10 controlli, ogni 60 secondi), scelto il 17/12/2026; l'app di U
 | `<dominio> sito` | `https://<dominio>/api/health` | — |
 | `<dominio> app` | `https://app.<dominio>/api/health` | — |
 | `<dominio> admin` | `https://admin.<dominio>/api/health` | — |
-| `<dominio> approfondito` | `https://app.<dominio>/api/health/deep?k=<HEALTH_TOKEN>` | il token si copia dal file di ambiente del server (qui sotto); le schermate di questo controllo non devono mostrare l'indirizzo |
+| `<dominio> approfondito` | `https://app.<dominio>/api/health/deep?k=<HEALTH_TOKEN>` | il token si copia dal file di ambiente del server (qui sotto); le schermate di questo controllo non devono mostrare l'indirizzo, e nemmeno quelle dell'elenco finché il controllo non ha il suo nome (qui sotto) |
 | `<dominio> verifica` | `https://verifica-<casuale>.<dominio>/` | «Up HTTP Status Codes» solo `404`; controllo dei certificati («SSL errors» e scadenza) acceso |
 
 Il controllo `verifica-` chiede un sottodominio che non è un negozio: l'app risponde 404 con il certificato jolly (`*.<dominio>`), e così prova Caddy, il certificato jolly e il proxy dell'app senza dipendere da un negozio. Un 200 vuol dire che il sottodominio è diventato un negozio, o che Caddy risponde da solo: il controllo va «Down».
 
 **Il token per il controllo approfondito.** Dal tuo terminale, come `deploy` (`ssh -t test-admin sudo -iu deploy`, in produzione `prod-admin`): `grep '^HEALTH_TOKEN=' /srv/app/env/app.env | cut -d= -f2-`, si copia il valore nel campo dell'indirizzo di UptimeRobot, poi `clear` e `exit`. Il token non va nel gestore di password né altrove: se cambia, si corregge l'indirizzo del controllo.
+
+**I nomi dei controlli.** Il modulo «New monitor» non ha un campo per il nome: UptimeRobot chiama il controllo con il suo indirizzo, e così nell'elenco (e negli avvisi) quello approfondito mostra il token. Subito dopo «Create monitor», prima di qualunque schermata, si apre «…» › «Edit» sulla riga del controllo e si scrive il nome della tabella; lo stesso per gli altri. Sul server di test il 19/12/2026 una schermata dell'elenco ha mostrato il token in chat, e `HEALTH_TOKEN` si è dovuto cambiare (`docs/verifiche/ops-t04-esito.md`, C9).
+
+**Gli avvisi.** Per ogni controllo, in «How will we notify you?»: «E-mail» (e l'app del telefono, in produzione) con «Delay notification» a 1 minuto (l'icona con le due frecce accanto a «No delay, no repeat»), senza «SMS message» né «Voice call», che consumano crediti. «Location to monitor from»: solo «Europe». «Advanced settings» › «HTTP method»: `GET`.
 
 **Server di test, dopo le prove (C13).** I cinque controlli di `foondaco.it` restano, ma con il solo avviso per email: gli spegnimenti del server di test non devono suonare sul telefono.
 
