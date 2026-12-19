@@ -134,4 +134,36 @@ describe('Sentry nel processo del worker (main)', () => {
     expect(closeAt).toBeGreaterThan(stopAt);
     expect(mocks.order.indexOf('exit(0)')).toBeGreaterThan(closeAt);
   });
+
+  // Rilettura anticipata di OPS-T04 (19/12/2026, M1): un errore che ferma il worker all'avvio arrivava solo nel
+  // registro, e un worker che riparte in ciclo non lasciava traccia in Sentry. L'errore lanciato da registerJobs esce da
+  // main() e lo raccoglie il gestore del punto d'ingresso, che qui non si prova (chiama process.exit).
+  it('OPS-012: pg-boss che non parte all’avvio va a Sentry, con le code svuotate prima dell’uscita', async () => {
+    const error = new Error('connessione rifiutata');
+    boss.start.mockImplementation(async () => {
+      mocks.order.push('boss.start');
+      throw error;
+    });
+    const { proc, exits } = fakeProcess();
+    await main(validWorkerEnv(), proc);
+    expect(exits).toEqual([1]);
+    expect(mocks.captureWorkerError).toHaveBeenCalledWith(error);
+    const closeAt = mocks.order.indexOf('closeWorkerSentry');
+    expect(closeAt).toBeGreaterThan(mocks.order.indexOf('boss.start'));
+    expect(mocks.order.indexOf('exit(1)')).toBeGreaterThan(closeAt);
+  });
+
+  it('OPS-012: le code non pronte all’avvio vanno a Sentry, con le code svuotate prima dell’uscita', async () => {
+    const error = new Error('lettura delle code non riuscita');
+    boss.getQueue.mockImplementationOnce(async () => {
+      throw error;
+    });
+    const { proc, exits } = fakeProcess();
+    await main(validWorkerEnv(), proc);
+    expect(exits).toEqual([1]);
+    expect(mocks.captureWorkerError).toHaveBeenCalledWith(error);
+    const closeAt = mocks.order.indexOf('closeWorkerSentry');
+    expect(closeAt).toBeGreaterThanOrEqual(0);
+    expect(mocks.order.indexOf('exit(1)')).toBeGreaterThan(closeAt);
+  });
 });

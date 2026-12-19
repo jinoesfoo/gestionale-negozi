@@ -165,6 +165,19 @@ describe('evaluateDeepHealth con le fonti predefinite', () => {
       certificateExpiry: async () => new Date(Date.now() + 365 * 24 * HOUR_MS),
     });
 
+  // Rilettura anticipata di OPS-T04 (19/12/2026, B6): la riga del compito chiede righe di ops_backup_runs retrodatate
+  // per i controlli di età. Le righe di questo file stanno nel 2998 (sono le ultime della tabella condivisa): l'istantanea
+  // vera si valuta con dbNow spostato dopo di loro, così l'ultimo backup riuscito (il diff di at(2)) ha 25 ore e 59
+  // minuti, poi 26 ore e 1 minuto.
+  it('OPS-010: con le righe vere di ops_backup_runs, il backup riuscito più vecchio di 26 ore fa fallire `backup`', async () => {
+    const { snapshot } = await snapshotWithoutLaterRows();
+    expect(snapshot.lastBackupOkAt).toEqual(at(2));
+    const evaluateAt = async (dbNow: Date) =>
+      (await evaluateDeepHealth({ ...base(), readSnapshot: async () => ({ ...snapshot, dbNow }) })).failing;
+    expect(await evaluateAt(at(2 + 25 + 59 / 60))).not.toContain('backup');
+    expect(await evaluateAt(at(2 + 26 + 1 / 60))).toContain('backup');
+  });
+
   it('OPS-010: le fonti predefinite contano i lavori falliti con boss.getDb() e leggono sdi_invoices_stale(3)', async () => {
     const count = await base().countFailedJobs();
     expect(Number.isInteger(count)).toBe(true);

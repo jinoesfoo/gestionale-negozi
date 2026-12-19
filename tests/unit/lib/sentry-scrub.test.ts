@@ -318,3 +318,54 @@ describe('scrubDsc', () => {
     expect(dsc.transaction).toBe(`GET /invito/${FILTERED}`);
   });
 });
+
+// Rilettura anticipata di OPS-T04 (19/12/2026). I moduli che partono prima del JavaScript mettono i loro campi
+// nell'indirizzo: oltre a email e password ci sono newPassword (recupero della password), phone (sicurezza) e name
+// (invito). Si filtrano k e name per nome esatto, e ogni nome che contiene pass, token, secret, code, otp, email o
+// phone. Un valore con una codifica sbagliata non si può decodificare per pulirlo: si filtra intero (B2).
+describe('scrubUrl, parametri dei moduli e codifiche sbagliate', () => {
+  it.each([
+    [`/accedi?email=${EMAIL}&password=SEGRETOpassword`, `/accedi?email=${FILTERED}&password=${FILTERED}`],
+    ['/recupera-password?newPassword=SEGRETOnuova', `/recupera-password?newPassword=${FILTERED}`],
+    ['/sicurezza?phone=SEGRETO3331234567', `/sicurezza?phone=${FILTERED}`],
+    [
+      '/invito?name=SEGRETOnome&password=SEGRETOpassword&clause=on',
+      `/invito?name=${FILTERED}&password=${FILTERED}&clause=on`,
+    ],
+    [
+      '/sicurezza?totpCode=SEGRETOtotp&confirmPassword=SEGRETOconferma&otp=SEGRETOotp',
+      `/sicurezza?totpCode=${FILTERED}&confirmPassword=${FILTERED}&otp=${FILTERED}`,
+    ],
+    ['/gestione?role=owner&pagina=2', '/gestione?role=owner&pagina=2'],
+  ])('OPS-012: %s diventa %s', (input, expected) => {
+    expect(scrubUrl(input)).toBe(expected);
+  });
+
+  it('OPS-012: un valore codificato male, che non si decodifica, si filtra intero', () => {
+    const scrubbed = scrubUrl('/accedi?next=%2Finvito%2FSEGRETOinvito%ZZ&pagina=2');
+    expect(scrubbed).not.toContain(SECRET);
+    expect(scrubbed).toBe(`/accedi?next=${FILTERED}&pagina=2`);
+  });
+});
+
+describe('scrubEvent, il Referer di OPS-012', () => {
+  it('OPS-012: un evento con /accedi?next=%2Fsicurezza%2Fconferma%2F<token> nell’header Referer arriva senza il token', () => {
+    const scrubbed = scrubEvent({
+      type: undefined,
+      message: 'errore di prova',
+      request: {
+        url: 'https://app.foondaco.it/accedi',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (prova)',
+          Referer: 'https://app.foondaco.it/accedi?next=%2Fsicurezza%2Fconferma%2FSEGRETOconferma',
+        },
+      },
+    } as ErrorEventArg);
+    expect(text(scrubbed)).not.toContain(SECRET);
+    const referer = Object.entries(scrubbed?.request?.headers ?? {}).find(
+      ([name]) => name.toLowerCase() === 'referer',
+    )?.[1];
+    expect(typeof referer).toBe('string');
+    expect(new URL(referer as string).searchParams.get('next')).toBe(`/sicurezza/conferma/${FILTERED}`);
+  });
+});

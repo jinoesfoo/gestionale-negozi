@@ -42,4 +42,27 @@ describe('next.config.ts con withSentryConfig', () => {
       expect(options, key).not.toHaveProperty(key);
     }
   });
+
+  // Note della fase codice del 18/12/2026 e rilettura anticipata del 19/12/2026 (B6): senza queste due impostazioni,
+  // in `next dev` le pagine si ricaricavano da sole subito dopo l'apertura (B3 di docs/verifiche/ops-t04-esito.md).
+  it('OPS-012: nessuna riscrittura delle librerie del server durante la compilazione (buildTimeInstrumentation: false)', async () => {
+    await import('../../../next.config');
+    const [, options] = (mocks.withSentryConfig.mock.calls[0] ?? []) as [unknown, Record<string, unknown>];
+    expect(options.buildTimeInstrumentation).toBe(false);
+  });
+
+  it('OPS-012: toglie experimental.clientTraceMetadata, che withSentryConfig aggiunge, e tiene authInterrupts', async () => {
+    // Come la funzione vera: restituisce la configurazione con clientTraceMetadata in experimental.
+    mocks.withSentryConfig.mockImplementationOnce((config: unknown) => {
+      const base = config as { experimental?: Record<string, unknown> };
+      const wrapped = {
+        ...base,
+        experimental: { ...base.experimental, clientTraceMetadata: ['baggage', 'sentry-trace'] },
+      };
+      // Il tipo del mock è quello degli altri test ({ wrapped, options }): qui serve la forma della funzione vera.
+      return wrapped as unknown as { wrapped: unknown; options: unknown };
+    });
+    const exported = (await import('../../../next.config')).default as { experimental?: Record<string, unknown> };
+    expect(exported.experimental).toEqual({ authInterrupts: true });
+  });
 });

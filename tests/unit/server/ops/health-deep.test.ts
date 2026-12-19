@@ -452,3 +452,22 @@ describe('createDeepHealthHandler (src/server/ops/health-deep.ts)', () => {
     expect(evaluate).toHaveBeenCalledTimes(1);
   });
 });
+
+// Rilettura anticipata di OPS-T04 (19/12/2026, B1): con una data non valida (NaN) ogni confronto di età era falso, e il
+// controllo passava. Una data non valida conta come troppo vecchia, anche in dbNow, da cui si misurano tutte le età.
+describe('evaluateDeepHealth con date non valide nell’istantanea', () => {
+  const invalid = new Date(Number.NaN);
+
+  it.each([
+    ['lastBackupOkAt', { lastBackupOkAt: invalid }, ['backup']],
+    ['hostMetric.recordedAt', { hostMetric: { recordedAt: invalid, diskUsedPct: 42 } }, ['disk']],
+    ['lastMirrorOkAt', { lastMirrorOkAt: invalid }, ['mirror']],
+    ['lastRestoreTestOkAt', { lastRestoreTestOkAt: invalid }, ['restore_test']],
+    ['dbNow', { dbNow: invalid }, ['backup', 'disk', 'mirror', 'restore_test']],
+  ] as const)(
+    'OPS-010: una data non valida in %s fa fallire il controllo, non passa come «ok»',
+    async (_name, overrides, expected) => {
+      expect(await failing(withSnapshot(overrides))).toEqual([...expected]);
+    },
+  );
+});
