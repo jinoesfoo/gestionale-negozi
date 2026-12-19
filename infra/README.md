@@ -3048,7 +3048,7 @@ umask 077
 set +o history
 unset HISTFILE
 grep -v '^SENTRY_DSN=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
-read -rs V && printf 'SENTRY_DSN=%s\n' "${V#SENTRY_DSN=}" >> /srv/app/env/app.env.nuovo && unset V        # il DSN di Sentry
+read -rs V && >> /srv/app/env/app.env.nuovo printf 'SENTRY_DSN=%s\n' "${V#SENTRY_DSN=}" && unset V        # il DSN di Sentry
 ```
 
 Dopo il `read -rs V` il terminale aspetta: incolli il DSN (non si vede) e premi Invio; va bene anche la riga intera `SENTRY_DSN=…`. Le righe fin qui si possono incollare insieme: il `read` è l'ultima. Poi, anche queste insieme (usate il 18/12/2026 sul server di test):
@@ -4134,7 +4134,7 @@ Il controllo `verifica-` chiede un sottodominio che non è un negozio: l'app ris
 
 **I nomi dei controlli.** Il modulo «New monitor» non ha un campo per il nome: UptimeRobot chiama il controllo con il suo indirizzo, e così nell'elenco (e negli avvisi) quello approfondito mostra il token. Subito dopo «Create monitor», prima di qualunque schermata, si apre «…» › «Edit» sulla riga del controllo e si scrive il nome della tabella; lo stesso per gli altri. Sul server di test il 19/12/2026 una schermata dell'elenco ha mostrato il token in chat, e `HEALTH_TOKEN` si è dovuto cambiare (`docs/verifiche/ops-t04-esito.md`, C9).
 
-**Gli avvisi.** Per ogni controllo, in «How will we notify you?»: «E-mail» (e l'app del telefono, in produzione) con «Delay notification» a 1 minuto (l'icona con le due frecce accanto a «No delay, no repeat»), senza «SMS message» né «Voice call», che consumano crediti. «Location to monitor from»: solo «Europe». «Advanced settings» › «HTTP method»: `GET`.
+**Gli avvisi.** Per ogni controllo, in «How will we notify you?»: «E-mail» (e il telefono, in produzione: l'app di UptimeRobot oppure Telegram, scelta dell'utente del 19/12/2026, perché sul suo Android le notifiche dell'app non si attivano) con «Delay notification» a 1 minuto (l'icona con le due frecce accanto a «No delay, no repeat»), senza «SMS message» né «Voice call», che consumano crediti. «Location to monitor from»: solo «Europe». «Advanced settings» › «HTTP method»: `GET`.
 
 **Server di test, dopo le prove (C13).** I cinque controlli di `foondaco.it` restano, ma con il solo avviso per email: gli spegnimenti del server di test non devono suonare sul telefono.
 

@@ -133,9 +133,10 @@ async function settle<T>(label: string, read: () => Promise<T>, timeoutMs: numbe
   }
 }
 
-/** Vero se `at` manca o è più vecchio di `maxAgeMs` rispetto a `reference`. */
+/** Vero se `at` manca o è più vecchio di `maxAgeMs` rispetto a `reference`; una data non valida conta come vecchia. */
 function olderThan(at: Date | null, reference: Date, maxAgeMs: number): boolean {
-  return at === null || reference.getTime() - at.getTime() > maxAgeMs;
+  // Scritto come «non entro il limite»: con NaN il confronto è falso e il controllo fallisce (B1 della rilettura).
+  return at === null || !(reference.getTime() - at.getTime() <= maxAgeMs);
 }
 
 /** I controlli che dipendono dall'istantanea in ogni ambiente, e quelli della sola produzione. */

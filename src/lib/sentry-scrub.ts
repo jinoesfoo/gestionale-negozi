@@ -29,20 +29,23 @@ const CODE = /\b\d{4,6}\b/g;
 const FAILED_QUERY = 'Failed query:';
 
 /**
- * I parametri il cui valore si filtra sempre: k (HEALTH_TOKEN) e i campi dei moduli di accesso, che finiscono
- * nell'indirizzo se il modulo parte prima che la pagina abbia il suo JavaScript (?email=…&password=…).
+ * I parametri il cui valore si filtra sempre: k (HEALTH_TOKEN) e i campi dei moduli, che finiscono nell'indirizzo se
+ * il modulo parte prima che la pagina abbia il suo JavaScript (?email=…&password=…). Oltre ai nomi esatti, ogni nome
+ * che contiene una delle parti di FILTERED_PARAM_PART (newPassword, phone, totpCode…): rilettura anticipata di OPS-T04.
  */
-const FILTERED_PARAMS = new Set(['k', 'email', 'password', 'token', 'code', 'secret']);
+const FILTERED_PARAMS = new Set(['k', 'name']);
+const FILTERED_PARAM_PART = /pass|token|secret|code|otp|email|phone/i;
 
-/** Il valore di un parametro: quelli di FILTERED_PARAMS si filtrano; uno codificato si pulisce decodificato. */
+/** Il valore di un parametro: quelli da filtrare si filtrano; uno codificato si pulisce decodificato. */
 function scrubParamValue(name: string, value: string): string {
-  if (FILTERED_PARAMS.has(name.toLowerCase())) return FILTERED;
+  if (FILTERED_PARAMS.has(name.toLowerCase()) || FILTERED_PARAM_PART.test(name)) return FILTERED;
   if (!value.includes('%')) return value;
   let decoded: string;
   try {
     decoded = decodeURIComponent(value);
   } catch {
-    return value;
+    // Una codifica sbagliata non si può pulire (next=%2Finvito%2F<token>%ZZ): il valore intero si filtra (B2).
+    return FILTERED;
   }
   const scrubbed = scrubUrl(decoded).replace(EMAIL, FILTERED);
   return scrubbed === decoded ? value : encodeURIComponent(scrubbed);

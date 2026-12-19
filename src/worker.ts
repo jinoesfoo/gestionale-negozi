@@ -73,6 +73,7 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
     await boss.start();
   } catch (error) {
     console.error(`Avvio del worker non riuscito: la coda dei lavori non risponde (${errorMessage(error)}).`);
+    await reportFatal(error);
     exit(1);
     return undefined;
   }
@@ -84,6 +85,7 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
     const detail = error instanceof QueueConfigError ? error.message : `code non pronte (${errorMessage(error)})`;
     console.error(`Avvio del worker rifiutato. ${detail}`);
     await boss.stop({ graceful: false }).catch(() => undefined);
+    await reportFatal(error);
     exit(1);
     return undefined;
   }
@@ -92,6 +94,16 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
   await registerJobs(boss, { sender: createEmailSender(parsed), isSuppressed: isEmailSuppressed });
   console.log(`Worker avviato (versione ${parsed.APP_VERSION}).`);
   return worker;
+}
+
+/**
+ * Un errore che ferma il worker va anche a Sentry (OPS-012), e le sue code si svuotano prima dell'uscita: senza,
+ * un worker che riparte in ciclo per un errore all'avvio non lascerebbe traccia (rilettura anticipata di OPS-T04, M1).
+ * Senza Sentry avviato le due chiamate non fanno niente.
+ */
+async function reportFatal(error: unknown): Promise<void> {
+  captureWorkerError(error);
+  await closeWorkerSentry().catch(() => undefined);
 }
 
 /** Valida l'ambiente e avvia il worker; un errore scrive il motivo ed esce con 1 (process.exit). */
@@ -143,8 +155,9 @@ export async function main(env: Env, proc: WorkerProcess = process): Promise<voi
 }
 
 if (isEntryPoint(import.meta.url, 'worker')) {
-  main(process.env).catch((error: unknown) => {
+  main(process.env).catch(async (error: unknown) => {
     console.error(`Avvio del worker non riuscito: ${errorMessage(error)}`);
+    await reportFatal(error);
     process.exit(1);
   });
 }

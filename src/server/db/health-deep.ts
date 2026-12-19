@@ -38,7 +38,13 @@ type ClockRow = {
 };
 
 /** Le query scritte a mano danno i timestamptz come testo (Drizzle sostituisce il parser di pg). */
-const toDate = (value: Date | string) => (value instanceof Date ? value : new Date(value));
+const toDate = (value: Date | string) => {
+  const date = value instanceof Date ? value : new Date(value);
+  // Una data che non si legge fa fallire l'istantanea, e con lei i suoi controlli: con NaN ogni confronto di età
+  // sarebbe falso, cioè un «ok» per sbaglio (rilettura anticipata di OPS-T04, B1).
+  if (Number.isNaN(date.getTime())) throw new Error('Data del database non leggibile.');
+  return date;
+};
 const toDateOrNull = (value: Date | string | null) => (value === null ? null : toDate(value));
 
 async function lastSuccessAt(tx: ReadTransaction, kinds: readonly BackupKind[]): Promise<Date | null> {
@@ -56,6 +62,9 @@ export async function readDeepHealthSnapshot(): Promise<DeepHealthSnapshot> {
   try {
     return await getDb().transaction(
       async (tx) => {
+        // Il limite di 5 secondi di /api/health/deep abbandona solo la promessa: questo libera anche la connessione del
+        // pool, se una lettura aspetta un blocco o il database non risponde (rilettura anticipata di OPS-T04, B3).
+        await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
         // Una connessione sola: le letture vanno una dopo l'altra. pg_stat_archiver ha sempre una riga.
         const clock = await tx.execute<ClockRow>(sql`
           SELECT now() AS "dbNow", last_archived_time AS "lastArchivedAt", last_failed_time AS "lastFailedAt"
