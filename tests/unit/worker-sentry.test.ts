@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   order: [] as string[],
   initWorkerSentry: vi.fn<(env: Record<string, string | undefined>) => boolean>(() => true),
   captureWorkerError: vi.fn<(error: unknown) => void>(),
+  capturePgBossError: vi.fn<(error: unknown) => void>(),
   sendWorkerTestError: vi.fn(() => undefined),
   closeWorkerSentry: vi.fn(async () => undefined),
 }));
@@ -23,6 +24,7 @@ vi.mock('@/lib/sentry-worker', () => ({
     return mocks.initWorkerSentry(env);
   },
   captureWorkerError: mocks.captureWorkerError,
+  capturePgBossError: mocks.capturePgBossError,
   sendWorkerTestError: mocks.sendWorkerTestError,
   closeWorkerSentry: async () => {
     mocks.order.push('closeWorkerSentry');
@@ -98,14 +100,22 @@ describe('Sentry nel processo del worker (main)', () => {
     expect(mocks.initWorkerSentry).not.toHaveBeenCalled();
   });
 
-  it('OPS-012: un errore di pg-boss va a Sentry', async () => {
+  // Revisione di OPS-T04 (19/12/2026): l'ascoltatore passa dal limite di capturePgBossError (provato in
+  // tests/unit/lib/sentry-worker.test.ts), non da captureWorkerError. pg-boss emette una copia semplice dell'errore.
+  it('OPS-012: un errore di pg-boss va a Sentry passando dal limite degli errori di pg-boss', async () => {
     await main(validWorkerEnv(), fakeProcess().proc);
     const onError = boss.on.mock.calls.find(([event]) => event === 'error')?.[1] as
-      ((error: Error) => void) | undefined;
+      ((error: unknown) => void) | undefined;
     expect(onError).toBeTypeOf('function');
-    const error = new Error('connessione al database persa');
+    const error = {
+      message: 'connessione al database persa (Queue: email.send, Worker: w-1)',
+      stack: 'Error: connessione al database persa',
+      queue: 'email.send',
+      worker: 'w-1',
+    };
     onError?.(error);
-    expect(mocks.captureWorkerError).toHaveBeenCalledWith(error);
+    expect(mocks.capturePgBossError).toHaveBeenCalledWith(error);
+    expect(mocks.captureWorkerError).not.toHaveBeenCalled();
   });
 
   it('OPS-012: SIGUSR2 manda l’errore di prova a Sentry senza fermare il worker', async () => {

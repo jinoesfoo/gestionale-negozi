@@ -44,6 +44,8 @@ describe('initServerSentry', () => {
       includeServerName: false,
       traceLifecycle: 'static',
       tracePropagationTargets: [],
+      // Revisione di OPS-T04 (19/12/2026): niente riscrittura delle librerie a runtime, che serve solo alle tracce.
+      enableRuntimeChannelInjection: false,
     });
     expect(sdk.client.on).toHaveBeenCalledWith('createDsc', scrubDsc);
   });

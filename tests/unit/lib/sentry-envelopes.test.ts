@@ -159,3 +159,26 @@ describe('buste inviate da @sentry/node con le opzioni del progetto', () => {
     expect(all).not.toContain(SENTRY_TEST_VALUES.token);
   });
 });
+
+// Revisione di OPS-T04 (19/12/2026). L'accettazione di OPS-012 chiede il Referer /accedi?next=%2Fsicurezza%2Fconferma%2F…
+// anche su un evento catturato con il trasporto finto. Gli header di una richiesta in arrivo l'SDK non li aggiunge
+// (dataCollection.httpHeaders: false), quindi l'header si mette nell'evento: arriva a beforeSend, e nella busta resta
+// il Referer con [filtrato] (codificato, dentro next) al posto del token.
+describe('il Referer di OPS-012 nella busta', () => {
+  it('OPS-012: un evento con /accedi?next=%2Fsicurezza%2Fconferma%2F<token> nel Referer arriva con [filtrato] al posto del token', async () => {
+    Sentry.captureEvent({
+      message: 'errore di prova con il Referer',
+      request: {
+        url: 'https://app.foondaco.it/accedi',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (prova)',
+          Referer: 'https://app.foondaco.it/accedi?next=%2Fsicurezza%2Fconferma%2FSEGRETOconferma',
+        },
+      },
+    });
+    const all = await sent();
+    expect(all).toContain('errore di prova con il Referer');
+    expect(all).toContain('https://app.foondaco.it/accedi?next=%2Fsicurezza%2Fconferma%2F%5Bfiltrato%5D');
+    expect(all).not.toContain(SECRET);
+  });
+});

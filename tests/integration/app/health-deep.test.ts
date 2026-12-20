@@ -178,6 +178,33 @@ describe('evaluateDeepHealth con le fonti predefinite', () => {
     expect(await evaluateAt(at(2 + 26 + 1 / 60))).toContain('backup');
   });
 
+  // Revisione di OPS-T04 (19/12/2026): lo stesso per gli altri due controlli di età su ops_backup_runs, che valgono
+  // solo in produzione. La copia specchio riuscita di at(1.5) ha 47 ore, poi 49 (limite 48); la prova di ripristino
+  // riuscita di at(1) ha 39 giorni, poi 41 (limite 40).
+  const prod = () =>
+    defaultDeepHealthSources({
+      appEnv: () => 'prod',
+      certificateExpiry: async () => new Date(Date.now() + 365 * 24 * HOUR_MS),
+    });
+
+  it('OPS-010: con le righe vere di ops_backup_runs, in produzione la copia specchio riuscita più vecchia di 48 ore fa fallire `mirror`', async () => {
+    const { snapshot } = await snapshotWithoutLaterRows();
+    expect(snapshot.lastMirrorOkAt).toEqual(at(1.5));
+    const evaluateAt = async (dbNow: Date) =>
+      (await evaluateDeepHealth({ ...prod(), readSnapshot: async () => ({ ...snapshot, dbNow }) })).failing;
+    expect(await evaluateAt(at(1.5 + 47))).not.toContain('mirror');
+    expect(await evaluateAt(at(1.5 + 49))).toContain('mirror');
+  });
+
+  it('OPS-010: con le righe vere di ops_backup_runs, in produzione la prova di ripristino riuscita più vecchia di 40 giorni fa fallire `restore_test`', async () => {
+    const { snapshot } = await snapshotWithoutLaterRows();
+    expect(snapshot.lastRestoreTestOkAt).toEqual(at(1));
+    const evaluateAt = async (dbNow: Date) =>
+      (await evaluateDeepHealth({ ...prod(), readSnapshot: async () => ({ ...snapshot, dbNow }) })).failing;
+    expect(await evaluateAt(at(1 + 39 * 24))).not.toContain('restore_test');
+    expect(await evaluateAt(at(1 + 41 * 24))).toContain('restore_test');
+  });
+
   it('OPS-010: le fonti predefinite contano i lavori falliti con boss.getDb() e leggono sdi_invoices_stale(3)', async () => {
     const count = await base().countFailedJobs();
     expect(Number.isInteger(count)).toBe(true);

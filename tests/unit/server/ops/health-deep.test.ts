@@ -464,6 +464,9 @@ describe('evaluateDeepHealth con date non valide nell’istantanea', () => {
     ['lastMirrorOkAt', { lastMirrorOkAt: invalid }, ['mirror']],
     ['lastRestoreTestOkAt', { lastRestoreTestOkAt: invalid }, ['restore_test']],
     ['dbNow', { dbNow: invalid }, ['backup', 'disk', 'mirror', 'restore_test']],
+    // Revisione di OPS-T04 (19/12/2026): anche le due date di pg_stat_archiver.
+    ['walArchive.lastFailedAt', { walArchive: { lastArchivedAt: NOW, lastFailedAt: invalid } }, ['wal_archive']],
+    ['walArchive.lastArchivedAt', { walArchive: { lastArchivedAt: invalid, lastFailedAt: NOW } }, ['wal_archive']],
   ] as const)(
     'OPS-010: una data non valida in %s fa fallire il controllo, non passa come «ok»',
     async (_name, overrides, expected) => {

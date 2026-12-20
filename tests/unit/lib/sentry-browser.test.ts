@@ -58,10 +58,19 @@ describe('browserSentryOptions', () => {
     expect('tracesSampler' in options).toBe(false);
   });
 
-  it('OPS-012: tolgono browserTracingIntegration e tengono le altre integrazioni', () => {
+  // Revisione di OPS-T04 (19/12/2026): anche browserSessionIntegration si toglie. Manderebbe a Sentry una sessione per
+  // ogni pagina aperta, anche senza errori, dall'indirizzo IP del visitatore; OPS-012 chiede solo gli errori.
+  it('OPS-012: tolgono browserTracingIntegration e browserSessionIntegration e tengono le altre integrazioni', () => {
     const options = browserSentryOptions({ dsn: DSN, environment: 'prod', release: 'v1.2.3' });
     expect(typeof options.integrations).toBe('function');
-    const defaults = ['BrowserTracing', 'GlobalHandlers', 'Breadcrumbs', 'LinkedErrors', 'HttpContext'].map((name) => ({
+    const defaults = [
+      'BrowserTracing',
+      'GlobalHandlers',
+      'BrowserSession',
+      'Breadcrumbs',
+      'LinkedErrors',
+      'HttpContext',
+    ].map((name) => ({
       name,
     }));
     const integrations = options.integrations as (list: typeof defaults) => typeof defaults;

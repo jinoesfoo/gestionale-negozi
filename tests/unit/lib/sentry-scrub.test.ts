@@ -116,7 +116,8 @@ describe('scrubBreadcrumb', () => {
       { category: 'fetch', data: { method: 'GET', url: 'https://app.foondaco.it/api/health/deep?k=SEGRETOk' } },
       { category: 'xhr', data: { method: 'POST', url: '/registra-passkey/SEGRETOpasskey' } },
       { category: 'http', data: { url: 'https://api.example.com/v1/clienti', 'url.query': 'k=SEGRETOk' } },
-      { category: 'ui.click', message: `invia codice 123456 a ${EMAIL}` },
+      // Le briciole ui.* si scartano (revisione di OPS-T04): il messaggio di una briciola resta, in un'altra categoria.
+      { category: 'sentry.event', message: `invia codice 123456 a ${EMAIL}` },
     ];
     for (const crumb of crumbs) {
       const scrubbed = scrubBreadcrumb(structuredClone(crumb));
@@ -367,5 +368,90 @@ describe('scrubEvent, il Referer di OPS-012', () => {
     )?.[1];
     expect(typeof referer).toBe('string');
     expect(new URL(referer as string).searchParams.get('next')).toBe(`/sicurezza/conferma/${FILTERED}`);
+  });
+});
+
+// Revisione di OPS-T04 (19/12/2026). Nel browser l'integrazione Breadcrumbs registra ogni clic e ogni tasto (ui.click,
+// ui.input) con il messaggio di htmlTreeAsString: tag, id e classi, e sempre i valori di aria-label, type, name, title
+// e alt dell'elemento e dei suoi antenati, fino a 80 caratteri (l'elemento cliccato c'è sempre, anche se è più lungo).
+// Un'etichetta con un nome o un numero arriverebbe a Sentry: le briciole ui.* si scartano, come le console. Per lo
+// stesso motivo si toglie extra.arguments, dove l'SDK scrive gli elementi DOM degli ascoltatori avvolti
+// ([HTMLElement: …]).
+describe('scrubBreadcrumb e scrubEvent, le briciole dei clic e gli argomenti degli ascoltatori', () => {
+  // Il messaggio vero del clic su <button class="azione" aria-label="Rimuovi Mario Rossi" title="Telefono 3331234567">:
+  // 76 caratteri, quindi gli antenati (li, ul…) non ci stanno più.
+  const CLICKED = 'button.azione[aria-label="Rimuovi Mario Rossi"][title="Telefono 3331234567"]';
+
+  it.each(['ui.click', 'ui.input'])('OPS-012: le briciole %s si scartano', (category) => {
+    expect(scrubBreadcrumb({ category, message: CLICKED })).toBeNull();
+  });
+
+  it('OPS-012: nell’evento le briciole ui.* si scartano e extra.arguments si toglie; il resto di extra resta', () => {
+    const scrubbed = scrubEvent({
+      type: undefined,
+      message: 'errore dopo un clic',
+      breadcrumbs: [
+        { category: 'navigation', data: { from: '/gestione', to: '/gestione/membri' } },
+        { category: 'ui.click', message: CLICKED },
+        { category: 'ui.input', message: CLICKED },
+      ],
+      extra: { arguments: [`[HTMLElement: ${CLICKED}]`], pagina: '/gestione/membri' },
+    } as ErrorEventArg);
+    expect(text(scrubbed)).not.toContain('Mario Rossi');
+    expect(text(scrubbed)).not.toContain('3331234567');
+    expect(scrubbed?.breadcrumbs?.map((crumb) => crumb.category)).toEqual(['navigation']);
+    expect(scrubbed?.extra).toEqual({ pagina: '/gestione/membri' });
+  });
+});
+
+// Revisione di OPS-T04 (19/12/2026). Un'email codificata (%40 al posto di @) fuori dal valore di un parametro: in un
+// percorso (l'API dei contatti di Brevo indirizza per email), in un parametro con le parentesi quadre (user[email]=), in
+// un messaggio. Il percorso di un pacchetto con la versione resta, anche codificato.
+describe('email codificate con %40', () => {
+  const ENCODED = 'mario.rossi%40example.com';
+
+  it.each([
+    `Invio non riuscito: https://api.brevo.com/v3/contacts/${ENCODED}`,
+    `Contatto ${ENCODED.toUpperCase()} non trovato`,
+  ])('OPS-012: «%s» esce senza l’email', (message) => {
+    const scrubbed = scrubMessage(message);
+    expect(scrubbed.toLowerCase()).not.toContain('mario.rossi');
+    expect(scrubbed).toContain(FILTERED);
+  });
+
+  it('OPS-012: nella richiesta e nelle briciole dell’evento l’email codificata diventa [filtrato]', () => {
+    const scrubbed = scrubEvent({
+      type: undefined,
+      message: 'errore di prova',
+      request: { url: `https://app.foondaco.it/gestione?user[email]=${ENCODED}` },
+      breadcrumbs: [{ category: 'http', data: { url: `https://api.brevo.com/v3/contacts/${ENCODED}` } }],
+    } as ErrorEventArg);
+    expect(text(scrubbed)).not.toContain('mario.rossi');
+    expect(text(scrubbed)).toContain(FILTERED);
+  });
+
+  it('OPS-012: il percorso di un pacchetto con la versione resta, anche con %40', () => {
+    expect(scrubMessage('caricato da node_modules/vitest%405.1.0/dist')).toBe(
+      'caricato da node_modules/vitest%405.1.0/dist',
+    );
+  });
+});
+
+// Revisione di OPS-T04 (19/12/2026). Un nome di parametro con le parentesi quadre (user[password]=, come lo scrivono
+// molti moduli e librerie), anche codificate (user%5Bphone%5D=): il parametro non veniva riconosciuto e il valore
+// restava. Conta anche il nome fra le ultime parentesi, quindi user[name] si filtra come name; gli altri restano.
+describe('scrubUrl, parametri con le parentesi quadre nel nome', () => {
+  it.each([
+    [
+      '/accedi?user[password]=SEGRETOpassword&user[name]=SEGRETOnome&user[role]=owner',
+      `/accedi?user[password]=${FILTERED}&user[name]=${FILTERED}&user[role]=owner`,
+    ],
+    [
+      '/accedi?user%5Bphone%5D=SEGRETO3331234567&user%5Bname%5D=SEGRETOnome&user%5Brole%5D=owner',
+      `/accedi?user%5Bphone%5D=${FILTERED}&user%5Bname%5D=${FILTERED}&user%5Brole%5D=owner`,
+    ],
+    ['/gestione?filtro[pagina]=2&ordine[campo]=nome', '/gestione?filtro[pagina]=2&ordine[campo]=nome'],
+  ])('OPS-012: %s diventa %s', (input, expected) => {
+    expect(scrubUrl(input)).toBe(expected);
   });
 });
