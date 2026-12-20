@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { FILTERED, scrubBreadcrumb, scrubDsc, scrubEvent, scrubMessage, scrubSpan, scrubUrl } from '@/lib/sentry-scrub';
+import {
+  FILTERED,
+  replaceEmails,
+  scrubBreadcrumb,
+  scrubDsc,
+  scrubEvent,
+  scrubMessage,
+  scrubSpan,
+  scrubUrl,
+  stripFragments,
+} from '@/lib/sentry-scrub';
 
 // I filtri di Sentry (08 OPS-012 e §Sentry; OPS-T04, note del piano del 17/12/2026, «Scelte su Sentry»), funzioni pure
 // di src/lib/sentry-scrub.ts usate da server, worker e browser:
@@ -453,5 +463,229 @@ describe('scrubUrl, parametri con le parentesi quadre nel nome', () => {
     ['/gestione?filtro[pagina]=2&ordine[campo]=nome', '/gestione?filtro[pagina]=2&ordine[campo]=nome'],
   ])('OPS-012: %s diventa %s', (input, expected) => {
     expect(scrubUrl(input)).toBe(expected);
+  });
+});
+
+// Seconda revisione di OPS-T04 (20/12/2026). Altri nomi di parametri il cui valore si filtra sempre:
+// - le firme e le credenziali dei link firmati (S3, Google Cloud Storage, Azure, CloudFront): OPS-T08 userà link di
+//   scaricamento firmati, validi 15 minuti (OPS-031), e il filtro è un file di yoo;
+// - chiavi, autenticazione e sessioni (key, apikey, auth, authorization, sid, session…);
+// - i nomi scritti in altri modi: first_name, last-name, displayName, user.name, name[], user[name][0], anche codificati;
+// - le ricerche (q, search, query), che possono contenere nomi di persone.
+// Un nome si guarda a pezzi (separati da parentesi quadre, punti, trattini, trattini bassi e maiuscole): qty, role,
+// pagina e X-Amz-SignedHeaders restano.
+describe('scrubUrl, nomi dei parametri della seconda revisione', () => {
+  it.each([
+    [
+      '/file.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=SEGRETOchiave%2F20261220%2Feu-central-1%2Fs3%2Faws4_request&X-Amz-Date=20261220T120000Z&X-Amz-Expires=900&X-Amz-Security-Token=SEGRETOsessione&X-Amz-SignedHeaders=host&X-Amz-Signature=SEGRETOfirma',
+      `/file.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${FILTERED}&X-Amz-Date=20261220T120000Z&X-Amz-Expires=900&X-Amz-Security-Token=${FILTERED}&X-Amz-SignedHeaders=host&X-Amz-Signature=${FILTERED}`,
+    ],
+    [
+      '/f?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=SEGRETOconto&X-Goog-Signature=SEGRETOfirma',
+      `/f?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=${FILTERED}&X-Goog-Signature=${FILTERED}`,
+    ],
+    ['/f?sv=2022-11-02&sp=r&se=2026-12-21&sig=SEGRETOfirma', `/f?sv=2022-11-02&sp=r&se=2026-12-21&sig=${FILTERED}`],
+    [
+      '/f?Expires=1766236800&Signature=SEGRETOfirma&Key-Pair-Id=SEGRETOchiave',
+      `/f?Expires=1766236800&Signature=${FILTERED}&Key-Pair-Id=${FILTERED}`,
+    ],
+    [
+      '/api?key=SEGRETOa&apikey=SEGRETOb&api_key=SEGRETOc&apiKey=SEGRETOd&x-api-key=SEGRETOe',
+      `/api?key=${FILTERED}&apikey=${FILTERED}&api_key=${FILTERED}&apiKey=${FILTERED}&x-api-key=${FILTERED}`,
+    ],
+    [
+      '/api?auth=SEGRETOa&authorization=SEGRETOb&sid=SEGRETOc&session_id=SEGRETOd&sessionId=SEGRETOe',
+      `/api?auth=${FILTERED}&authorization=${FILTERED}&sid=${FILTERED}&session_id=${FILTERED}&sessionId=${FILTERED}`,
+    ],
+    [
+      '/registra?first_name=SEGRETOa&last-name=SEGRETOb&displayName=SEGRETOc&user.name=SEGRETOd&username=SEGRETOe',
+      `/registra?first_name=${FILTERED}&last-name=${FILTERED}&displayName=${FILTERED}&user.name=${FILTERED}&username=${FILTERED}`,
+    ],
+    [
+      '/registra?name[]=SEGRETOa&name[]=SEGRETOb&user[name][0]=SEGRETOc',
+      `/registra?name[]=${FILTERED}&name[]=${FILTERED}&user[name][0]=${FILTERED}`,
+    ],
+    ['/registra?user%5Bname%5D%5B0%5D=SEGRETOa', `/registra?user%5Bname%5D%5B0%5D=${FILTERED}`],
+    [
+      '/negozi?q=SEGRETOa&search=SEGRETOb&query=SEGRETOc&searchTerm=SEGRETOd',
+      `/negozi?q=${FILTERED}&search=${FILTERED}&query=${FILTERED}&searchTerm=${FILTERED}`,
+    ],
+    [
+      '/gestione?role=owner&pagina=2&plan=base&qty=3&sort=data&w=64',
+      '/gestione?role=owner&pagina=2&plan=base&qty=3&sort=data&w=64',
+    ],
+  ])('OPS-012: %s diventa %s', (input, expected) => {
+    expect(scrubUrl(input)).toBe(expected);
+  });
+});
+
+// Seconda revisione di OPS-T04 (20/12/2026). Le espressioni delle email e dei frammenti, applicate con replace a tutto
+// il testo, riprovavano da ogni carattere di una sequenza lunga che non arrivava a un'email o a un «#»: un tempo che
+// cresce con il quadrato della lunghezza (su 30.000 caratteri da 0,3 a 1 secondo, con il processo dell'app fermo).
+// replaceEmails e stripFragments danno lo stesso risultato delle espressioni di prima (provato su 20.000 testi
+// composti a caso, con un seme fisso), in un tempo che cresce con la lunghezza.
+const EMAIL_BEFORE = /[\w.%+-]+(?:@|%40)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g;
+const FRAGMENT_BEFORE = /((?:https?:\/\/|(?<![\w.~%-])\/)[^\s#"'<>]*)#[^\s"'<>]*/g;
+
+/** Un generatore pseudocasuale con un seme (mulberry32): gli stessi testi a ogni esecuzione. */
+function seeded(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** `count` testi composti a caso con i pezzi dati, fino a 20 pezzi ciascuno. */
+function samples(pieces: readonly string[], count: number, seed: number): string[] {
+  const next = seeded(seed);
+  return Array.from({ length: count }, () => {
+    let sample = '';
+    const length = Math.floor(next() * 21);
+    for (let i = 0; i < length; i += 1) sample += pieces[Math.floor(next() * pieces.length)] ?? '';
+    return sample;
+  });
+}
+
+const EMAIL_PIECES = [
+  'a',
+  'Z',
+  '9',
+  '_',
+  '.',
+  '-',
+  '+',
+  '%',
+  '%40',
+  '%4',
+  '0',
+  '@',
+  'it',
+  'com',
+  'x.y',
+  'é',
+  ' ',
+  '/',
+  '#',
+  ':',
+  '\n',
+];
+const FRAGMENT_PIECES = [
+  'a',
+  '0',
+  '_',
+  '.',
+  '~',
+  '%',
+  '-',
+  '/',
+  '//',
+  '#',
+  'http',
+  's',
+  '://',
+  ':',
+  ' ',
+  '"',
+  "'",
+  '<',
+  '>',
+  '\n',
+  '\t',
+  '?',
+  '=',
+  '&',
+  'é',
+];
+
+describe('replaceEmails e stripFragments, stessi risultati in tempo lineare', () => {
+  it.each([
+    ['a@b.it+c@d.it', `${FILTERED}${FILTERED}`],
+    ['mario@example.com.luigi@example.org', `${FILTERED}@example.org`],
+    ['scrivi a mario.rossi%40example.com o a luigi@example.it.', `scrivi a ${FILTERED} o a ${FILTERED}.`],
+    ['vitest@5.1.0 e vitest%405.1.0', 'vitest@5.1.0 e vitest%405.1.0'],
+    ['a%40b%40c.it', FILTERED],
+  ])('OPS-012: replaceEmails(%j) dà %j', (input, expected) => {
+    expect(replaceEmails(input)).toBe(expected);
+  });
+
+  it.each([
+    ['x#/y#z', 'x#/y'],
+    ['https://a.it/b#c d', 'https://a.it/b d'],
+    ['vai a /accedi#sezione e a /prodotti?x=1#y', 'vai a /accedi e a /prodotti?x=1'],
+    ['a=/x#1&b=/y#2', 'a=/x'],
+    ['pagina.html#sezione', 'pagina.html#sezione'],
+    ['"/a#b"<c>', '"/a"<c>'],
+  ])('OPS-012: stripFragments(%j) dà %j', (input, expected) => {
+    expect(stripFragments(input)).toBe(expected);
+  });
+
+  it('OPS-012: replaceEmails dà lo stesso risultato dell’espressione di prima su 20.000 testi composti a caso', () => {
+    const different = samples(EMAIL_PIECES, 20_000, 1).filter(
+      (sample) => replaceEmails(sample) !== sample.replace(EMAIL_BEFORE, FILTERED),
+    );
+    expect(different).toEqual([]);
+  });
+
+  it('OPS-012: stripFragments dà lo stesso risultato dell’espressione di prima su 20.000 testi composti a caso', () => {
+    const different = samples(FRAGMENT_PIECES, 20_000, 2).filter(
+      (sample) => stripFragments(sample) !== sample.replace(FRAGMENT_BEFORE, '$1'),
+    );
+    expect(different).toEqual([]);
+  });
+
+  const LONG = 50_000;
+  it.each([
+    ['una sequenza senza «@»', 'a'.repeat(LONG)],
+    ['una sequenza con una «@» in fondo', `${'a'.repeat(LONG)}@`],
+    ['un testo codificato con %40 senza dominio', 'a%40'.repeat(LONG / 4)],
+    ['molte barre e un «#» dopo uno spazio', `${'/'.repeat(LONG)} x#y`],
+    ['molti inizi di percorso e un «#» dopo uno spazio', `${'=/'.repeat(LONG / 2)} #`],
+  ])('OPS-012: scrubMessage pulisce %s (50.000 caratteri) in meno di un quarto di secondo', (_label, input) => {
+    const start = performance.now();
+    scrubMessage(input);
+    expect(performance.now() - start).toBeLessThan(250);
+  });
+});
+
+// Seconda revisione di OPS-T04 (20/12/2026). Un valore codificato si decodifica e si pulisce, e se contiene a sua volta
+// un parametro codificato si ripete: oltre cinque livelli il valore si filtra intero, così il lavoro resta limitato.
+describe('scrubUrl, valori annidati e valori che non si ricodificano', () => {
+  const DEPTH = 5;
+
+  /** Il parametro a annidato `levels` volte: /p?a=<codificato di /p?a=<… /invito/SEGRETOinvito>>. */
+  function nested(levels: number): string {
+    let value = '/invito/SEGRETOinvito';
+    for (let i = 0; i < levels; i += 1) value = encodeURIComponent(`/p?a=${value}`);
+    return value;
+  }
+
+  /** Il risultato atteso: [filtrato] al posto del token, oppure al posto del valore oltre i cinque livelli. */
+  function nestedScrubbed(levels: number): string {
+    let value = levels > DEPTH ? FILTERED : `/invito/${FILTERED}`;
+    for (let i = 0; i < Math.min(levels, DEPTH); i += 1) value = encodeURIComponent(`/p?a=${value}`);
+    return value;
+  }
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])(
+    'OPS-012: un valore annidato %i volte esce senza il token, e oltre cinque livelli il valore interno si filtra intero',
+    (levels) => {
+      const scrubbed = scrubUrl(`/x?a=${nested(levels)}`);
+      expect(scrubbed).not.toContain(SECRET);
+      expect(scrubbed).toBe(`/x?a=${nestedScrubbed(levels)}`);
+    },
+  );
+
+  // Mezza coppia di surrogati (per esempio un'emoji tagliata a metà): encodeURIComponent lancia URIError, e il filtro
+  // fallirebbe, con l'evento perso. Il valore si filtra intero.
+  it('OPS-012: un valore che dopo la pulizia non si può ricodificare (mezza emoji) si filtra intero, senza errori', () => {
+    const input = '/accedi?next=%2Finvito%2FSEGRETOinvito%3Fx\uD800&pagina=2';
+    expect(() => scrubUrl(input)).not.toThrow();
+    expect(scrubUrl(input)).toBe(`/accedi?next=${FILTERED}&pagina=2`);
+    expect(() =>
+      scrubEvent({ type: undefined, message: 'errore', request: { url: input } } as ErrorEventArg),
+    ).not.toThrow();
   });
 });

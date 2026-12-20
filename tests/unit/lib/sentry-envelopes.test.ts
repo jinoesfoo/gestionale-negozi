@@ -160,6 +160,50 @@ describe('buste inviate da @sentry/node con le opzioni del progetto', () => {
   });
 });
 
+/** I frame degli eventi d'errore nelle buste inviate (una riga JSON per parte della busta). */
+function sentFrames(all: string): unknown[] {
+  const frames: unknown[] = [];
+  for (const line of all.split('\n')) {
+    let item: unknown;
+    try {
+      item = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const values =
+      (item as { exception?: { values?: { stacktrace?: { frames?: unknown[] } }[] } } | null)?.exception?.values ?? [];
+    for (const value of values) frames.push(...(value.stacktrace?.frames ?? []));
+  }
+  return frames;
+}
+
+// Seconda revisione di OPS-T04 (20/12/2026). Il lettore dello stack predefinito di @sentry/node prendeva per frame ogni
+// riga di error.stack dopo la prima che contiene «at » (anche dentro una parola, come in «Murat» o «what»): con un
+// messaggio su più righe il testo arrivava a Sentry nel filename, nel module e nella function dei frame. Per un
+// DrizzleQueryError la seconda riga è «params: …», con i parametri della query, anche nella cause di un altro errore.
+describe('le righe di un messaggio su più righe nella busta', () => {
+  it('OPS-012 (nota di NEG-T02): un DrizzleQueryError con parametri che contengono «at » arriva senza parametri, diretto e nella cause', async () => {
+    const params = ['Murat SEGRETOcognome', '+39 SEGRETOtelefono', 'great SEGRETOtesto'];
+    Sentry.captureException(new DrizzleQueryError('select 1 where "name" = $1', params));
+    Sentry.captureException(
+      new Error('lettura del negozio non riuscita', {
+        cause: new DrizzleQueryError('select 2 where "name" = $1', params),
+      }),
+    );
+    const all = await sent();
+    expect(all).toContain('lettura del negozio non riuscita');
+    expect(sentFrames(all).length).toBeGreaterThan(0);
+    expect(all).not.toContain(SECRET);
+  });
+
+  it('OPS-012: un errore con un messaggio su più righe arriva con i soli frame dello stack, senza righe del messaggio', async () => {
+    Sentry.captureException(new Error('prima riga\nseconda riga: what SEGRETOseconda\n  terza riga at SEGRETOterza'));
+    const frames = sentFrames(await sent());
+    expect(frames.length).toBeGreaterThan(0);
+    expect(JSON.stringify(frames)).not.toContain(SECRET);
+  });
+});
+
 // Revisione di OPS-T04 (19/12/2026). L'accettazione di OPS-012 chiede il Referer /accedi?next=%2Fsicurezza%2Fconferma%2F…
 // anche su un evento catturato con il trasporto finto. Gli header di una richiesta in arrivo l'SDK non li aggiunge
 // (dataCollection.httpHeaders: false), quindi l'header si mette nell'evento: arriva a beforeSend, e nella busta resta

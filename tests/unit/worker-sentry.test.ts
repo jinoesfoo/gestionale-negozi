@@ -5,8 +5,9 @@ import { validWorkerEnv, without } from '../fixtures/env';
 
 // Sentry nel worker (08 OPS-012 e §Sentry; OPS-T04, note del piano del 17/12/2026, «Scelte su Sentry», Worker, e «Prove
 // dal vivo»). main() di src/worker.ts avvia Sentry (initWorkerSentry) dopo la validazione dell'ambiente e prima di
-// pg-boss; con un ambiente non valido non lo avvia. Gli errori di pg-boss (boss.on('error')) vanno a Sentry
-// (captureWorkerError), oltre che nel registro. Il segnale SIGUSR2 manda l'errore di prova (sendWorkerTestError) senza
+// pg-boss; con un ambiente non valido non lo avvia. Gli errori di pg-boss (boss.on('error')) vanno a Sentry passando
+// dal limite capturePgBossError (provato in tests/unit/lib/sentry-worker.test.ts), oltre che nel registro; gli errori
+// che fermano il worker passano da captureWorkerError. Il segnale SIGUSR2 manda l'errore di prova (sendWorkerTestError) senza
 // fermare il worker. All'arresto, dopo pg-boss e prima dell'uscita, closeWorkerSentry svuota le code di Sentry. Il resto
 // dell'avvio lo prova tests/unit/worker.test.ts.
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { frameLinesStackParser } from '@/lib/sentry-node';
 import { browserSentryMeta, initServerSentry } from '@/lib/sentry-server';
 import { SENTRY_DATA_COLLECTION } from '@/lib/sentry-options';
 import { scrubDsc } from '@/lib/sentry-scrub';
@@ -46,6 +47,8 @@ describe('initServerSentry', () => {
       tracePropagationTargets: [],
       // Revisione di OPS-T04 (19/12/2026): niente riscrittura delle librerie a runtime, che serve solo alle tracce.
       enableRuntimeChannelInjection: false,
+      // Seconda revisione (20/12/2026): solo le righe dei frame di V8 diventano frame (tests/unit/lib/sentry-node.test.ts).
+      stackParser: frameLinesStackParser,
     });
     expect(sdk.client.on).toHaveBeenCalledWith('createDsc', scrubDsc);
   });

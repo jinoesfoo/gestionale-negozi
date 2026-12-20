@@ -418,6 +418,29 @@ describe('createDeepHealthHandler (src/server/ops/health-deep.ts)', () => {
     expect(evaluate).toHaveBeenCalledTimes(1);
   });
 
+  // Seconda revisione di OPS-T04 (20/12/2026): OPS-010 accetta il token nell'header oppure in k. Un header vuoto vale
+  // come assente, quindi conta k; un header con un valore resta quello che conta, anche con k giusto.
+  it.each([
+    ['con il token giusto in k', 200, `?k=${encodeURIComponent(TOKEN)}`],
+    ['con un token sbagliato in k', 401, '?k=sbagliato'],
+    ['senza k', 401, ''],
+  ])(
+    'OPS-010: con l’header x-health-token vuoto conta il parametro k: %s risponde %i',
+    async (_label, expected, query) => {
+      const { handler, evaluate } = deepHandler();
+      const response = await handler(request(query, { 'x-health-token': '' }));
+      expect(response.status).toBe(expected);
+      expect(evaluate).toHaveBeenCalledTimes(expected === 200 ? 1 : 0);
+    },
+  );
+
+  it('OPS-010: con un token sbagliato nell’header conta l’header, anche con il token giusto in k', async () => {
+    const { handler, evaluate } = deepHandler();
+    const response = await handler(request(`?k=${encodeURIComponent(TOKEN)}`, { 'x-health-token': 'sbagliato' }));
+    expect(response.status).toBe(401);
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['nell’header x-health-token', () => request('', { 'x-health-token': TOKEN })],
     ['nel parametro k', () => request(`?k=${encodeURIComponent(TOKEN)}`)],

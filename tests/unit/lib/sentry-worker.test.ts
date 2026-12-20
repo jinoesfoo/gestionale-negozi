@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { frameLinesStackParser } from '@/lib/sentry-node';
 import { SENTRY_DATA_COLLECTION } from '@/lib/sentry-options';
 import { scrubDsc } from '@/lib/sentry-scrub';
 import { sentryTestError } from '@/lib/sentry-test-error';
@@ -17,8 +18,10 @@ import { QUEUES } from '@/server/jobs/queues';
 // Sentry nel worker (08 OPS-012 e §Sentry; OPS-T04, note del piano del 17/12/2026, «Scelte su Sentry», Worker):
 // @sentry/node con le opzioni di Node, avviato da src/worker.ts dopo la validazione dell'ambiente, solo se SENTRY_DSN
 // non è un segnaposto. captureWorkerError manda a Sentry gli errori che fermano il worker; sendWorkerTestError manda
-// l'errore di prova (segnale SIGUSR2, prova dal vivo e C15); closeWorkerSentry svuota le code allo spegnimento,
-// aspettando al più 2 secondi (dentro i 20 secondi di stop_grace_period del worker in infra/compose.yml).
+// l'errore di prova (segnale SIGUSR2, prova dal vivo e C15); closeWorkerSentry svuota le code allo spegnimento con
+// close(2000) dell'SDK, che aspetta fino a 2 secondi l'elaborazione degli eventi e poi fino a 2 secondi l'invio: circa
+// 4 secondi al più (seconda revisione, 20/12/2026), dentro i 20 secondi di stop_grace_period del worker in
+// infra/compose.yml.
 // Revisione di OPS-T04 (19/12/2026):
 // - gli errori di pg-boss passano da un limite (capturePgBossError): con il database fermo ogni coda ne emette uno ogni
 //   2 secondi, e senza limite la quota di Sentry finirebbe in poche ore. Lo stesso errore (messaggio senza il suffisso
@@ -87,6 +90,8 @@ describe('Sentry nel worker (src/lib/sentry-worker.ts)', () => {
         traceLifecycle: 'static',
         tracePropagationTargets: [],
         enableRuntimeChannelInjection: false,
+        // Seconda revisione (20/12/2026): solo le righe dei frame di V8 diventano frame (sentry-node.test.ts).
+        stackParser: frameLinesStackParser,
       });
       expect(sdk.client.on).toHaveBeenCalledWith('createDsc', scrubDsc);
     } finally {
@@ -285,20 +290,25 @@ describe('promesse rifiutate senza gestione nel worker (revisione di OPS-T04)', 
     }
   });
 
+  // Seconda revisione di OPS-T04 (20/12/2026): nel registro va una riga fissa, senza il motivo (che può contenere dati
+  // personali, 00 §4.2, e può non essere un Error): il motivo va solo a Sentry, filtrato.
   it.each([
     ['un Error', new Error('promessa senza catch nel worker')],
     ['un AbortError, che l’SDK ignorerebbe', Object.assign(new Error('richiesta annullata'), { name: 'AbortError' })],
     ['undefined', undefined],
     ['un testo', 'promessa rifiutata'],
     ['un oggetto senza prototipo', Object.assign(Object.create(null) as object, { motivo: 'prova' })],
+    ['un Error con un’email nel messaggio', new Error('Invio a mario.rossi@example.com non riuscito')],
   ])(
-    'OPS-012: %s va nel registro e a Sentry come errore fatale non gestito, poi si svuotano le code e il worker esce con 1',
+    'OPS-012: %s va nel registro (riga fissa, senza il motivo) e a Sentry come errore fatale non gestito, poi si svuotano le code e il worker esce con 1',
     async (_name, reason) => {
       const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
       const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       try {
         await handleWorkerUnhandledRejection(reason);
-        expect(logged).toHaveBeenCalled();
+        expect(logged.mock.calls).toEqual([
+          ['Worker: promessa rifiutata senza gestione, arresto (dettagli in Sentry).'],
+        ]);
         expect(sdk.captureException).toHaveBeenCalledWith(
           reason,
           expect.objectContaining({
