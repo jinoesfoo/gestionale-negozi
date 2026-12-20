@@ -245,7 +245,9 @@ function tokenMatches(received: string | null, expected: string | undefined): bo
 export function createDeepHealthHandler(deps: DeepHealthHandlerDeps): (request: Request) => Promise<Response> {
   return async (request) => {
     const url = new URL(request.url);
-    const received = request.headers.get('x-health-token') ?? url.searchParams.get('k');
+    // Un header vuoto vale come assente: conta k (seconda revisione di OPS-T04, 20/12/2026).
+    const header = request.headers.get('x-health-token');
+    const received = header === null || header === '' ? url.searchParams.get('k') : header;
     if (!tokenMatches(received, deps.token())) {
       return Response.json({ status: 'unauthorized' }, { status: 401, headers: NO_STORE });
     }

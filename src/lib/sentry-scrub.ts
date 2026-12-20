@@ -3,12 +3,15 @@
 // beforeBreadcrumb, beforeSendSpan e l'evento createDsc del client). Nessun dato personale e nessun token deve
 // arrivare a Sentry:
 // - URL, percorsi e nomi di transazione: il segmento dopo /invito/, /recupera-password/, /registra-passkey/ e
-//   /sicurezza/conferma/ e il valore di k diventano [filtrato], il frammento (#…) si toglie; un valore codificato
-//   (come next=%2Finvito%2F…) si decodifica, si pulisce con le stesse regole e si ricodifica; i valori dei campi dei
-//   moduli si filtrano anche con il nome fra parentesi quadre (user[password]=, user%5Bname%5D=);
+//   /sicurezza/conferma/ diventa [filtrato], e così il valore dei parametri con un nome da filtrare (k, i campi dei
+//   moduli, firme e credenziali dei link firmati, chiavi, sessioni, nomi, ricerche: FILTERED_PARAMS e
+//   FILTERED_PARAM_PART), anche fra parentesi quadre (user[password]=, user%5Bname%5D=); il frammento (#…) si toglie;
+//   un valore codificato (come next=%2Finvito%2F…) si decodifica, si pulisce con le stesse regole e si ricodifica, fino
+//   a cinque livelli di annidamento: oltre, o se non si può ricodificare, si filtra intero;
 // - messaggi ed eccezioni: in più, email (anche codificate, con %40) e sequenze di 4–6 cifre (codici di verifica)
 //   diventano [filtrato], e un messaggio con «Failed query:» (il DrizzleQueryError di drizzle-orm, con query e
-//   parametri) diventa [filtrato] da lì in poi;
+//   parametri) diventa [filtrato] da lì in poi; le email e i frammenti si cercano in un tempo che cresce con la
+//   lunghezza del testo (replaceEmails e stripFragments, seconda revisione di OPS-T04, 20/12/2026);
 // - richiesta: degli header restano user-agent e referer (pulito); corpo, cookie, ambiente e utente si tolgono;
 // - attributi degli span: si tolgono header, corpi, parametri delle query del database, frammenti, utente e IP;
 // - righe di codice attorno ai frame dello stack (pre_context, context_line, post_context) e variabili: si tolgono,
@@ -28,26 +31,44 @@ const TOKEN_SEGMENT = /(\/(?:invito|recupera-password|registra-passkey|sicurezza
  * quadre, anche codificate (user[email]=, user%5Bemail%5D=).
  */
 const QUERY_PARAM = /(^|[?&\s])([\w.%[\]-]+)=([^&#\s"'<>]*)/g;
-/** Il frammento di un URL intero o di un percorso che inizia con «/». */
-const FRAGMENT = /((?:https?:\/\/|(?<![\w.~%-])\/)[^\s#"'<>]*)#[^\s"'<>]*/g;
 /**
  * Un'email, anche codificata (%40 al posto di @): il dominio finisce con lettere, così i percorsi dei pacchetti, come
- * vitest@5.1.0 e vitest%405.1.0, restano.
+ * vitest@5.1.0 e vitest%405.1.0, restano. Si cerca con replaceEmails.
  */
 const EMAIL = /[\w.%+-]+(?:@|%40)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g;
-/** Il nome fra le ultime parentesi quadre di un parametro (user[name] → name). */
-const BRACKETED_NAME = /\[([^[\]]*)\]$/;
+/** EMAIL solo nel punto indicato da lastIndex. */
+const EMAIL_HERE = new RegExp(EMAIL.source, 'y');
+/** Il prossimo carattere che può iniziare un'email, e la sequenza di quei caratteri che parte da lastIndex. */
+const LOCAL_CHAR = /[\w.%+-]/g;
+const LOCAL_RUN = /[\w.%+-]+/y;
+/** Un pezzo di testo senza spazi, virgolette e parentesi angolari: un frammento non va oltre. */
+const FRAGMENT_TOKEN = /[^\s"'<>]+/g;
+/** L'inizio di un URL intero o di un percorso: «/» dopo un carattere che non fa parte di un nome. */
+const URL_START = /https?:\/\/|(?<![\w.~%-])\//;
 const CODE = /\b\d{4,6}\b/g;
 const FAILED_QUERY = 'Failed query:';
 
 /**
- * I parametri il cui valore si filtra sempre: k (HEALTH_TOKEN) e i campi dei moduli, che finiscono nell'indirizzo se
- * il modulo parte prima che la pagina abbia il suo JavaScript (?email=…&password=…). Oltre ai nomi esatti, ogni nome
- * che contiene una delle parti di FILTERED_PARAM_PART (newPassword, phone, totpCode…): rilettura anticipata di OPS-T04.
- * Con le parentesi quadre conta anche il nome fra le ultime (user[name] come name): revisione di OPS-T04.
+ * I parametri il cui valore si filtra sempre, quando uno dei pezzi del nome è fra questi:
+ * - k (HEALTH_TOKEN), le chiavi (key, apikey; Key-Pair-Id di CloudFront), sig (le firme di Azure), auth,
+ *   authorization e sid: seconda revisione di OPS-T04 (20/12/2026);
+ * - le ricerche (q, search, query), che possono contenere nomi di persone: seconda revisione.
+ * Oltre ai pezzi esatti, ogni nome che contiene una delle parti di FILTERED_PARAM_PART: i campi dei moduli, che finiscono
+ * nell'indirizzo se il modulo parte prima che la pagina abbia il suo JavaScript (?email=…&password=…; newPassword,
+ * phone, totpCode, first_name…: rilettura anticipata e revisioni di OPS-T04), le firme e le credenziali dei link
+ * firmati (X-Amz-Signature, X-Amz-Credential, X-Amz-Security-Token, X-Goog-Signature…) e le sessioni.
  */
-const FILTERED_PARAMS = new Set(['k', 'name']);
-const FILTERED_PARAM_PART = /pass|token|secret|code|otp|email|phone/i;
+const FILTERED_PARAMS = new Set(['k', 'key', 'apikey', 'sig', 'auth', 'authorization', 'sid', 'q', 'search', 'query']);
+const FILTERED_PARAM_PART = /pass|token|secret|code|otp|email|phone|name|signature|credential|session/i;
+/**
+ * I separatori fra i pezzi di un nome: parentesi quadre, punti, trattini, trattini bassi e il passaggio da una minuscola
+ * o una cifra a una maiuscola (user[name][0], x-api-key, session_id, apiKey). Così qty, role e X-Amz-SignedHeaders
+ * restano.
+ */
+const NAME_SEPARATOR = /[[\]._-]+|(?<=[a-z0-9])(?=[A-Z])/;
+
+/** Oltre questo livello di annidamento un valore codificato si filtra intero, così il lavoro resta limitato. */
+const MAX_NESTING = 5;
 
 /** Vero se il valore del parametro `rawName` (com'è nella query, forse codificato) si filtra sempre. */
 function isFilteredParam(rawName: string): boolean {
@@ -59,14 +80,19 @@ function isFilteredParam(rawName: string): boolean {
       // Un nome codificato male si guarda com'è.
     }
   }
-  const key = BRACKETED_NAME.exec(name)?.[1] ?? name;
-  return FILTERED_PARAMS.has(key.toLowerCase()) || FILTERED_PARAM_PART.test(name);
+  if (FILTERED_PARAM_PART.test(name)) return true;
+  return name.split(NAME_SEPARATOR).some((part) => FILTERED_PARAMS.has(part.toLowerCase()));
 }
 
-/** Il valore di un parametro: quelli da filtrare si filtrano; uno codificato si pulisce decodificato. */
-function scrubParamValue(name: string, value: string): string {
+/**
+ * Il valore di un parametro al livello di annidamento `depth`: quelli da filtrare si filtrano; uno codificato si pulisce
+ * decodificato e si ricodifica.
+ */
+function scrubParamValue(name: string, value: string, depth: number): string {
   if (isFilteredParam(name)) return FILTERED;
   if (!value.includes('%')) return value;
+  // Oltre cinque livelli il valore non si decodifica più: si filtra intero (seconda revisione di OPS-T04).
+  if (depth >= MAX_NESTING) return FILTERED;
   let decoded: string;
   try {
     decoded = decodeURIComponent(value);
@@ -74,27 +100,89 @@ function scrubParamValue(name: string, value: string): string {
     // Una codifica sbagliata non si può pulire (next=%2Finvito%2F<token>%ZZ): il valore intero si filtra (B2).
     return FILTERED;
   }
-  const scrubbed = scrubUrl(decoded).replace(EMAIL, FILTERED);
-  return scrubbed === decoded ? value : encodeURIComponent(scrubbed);
+  const scrubbed = replaceEmails(scrubUrlAt(decoded, depth + 1));
+  if (scrubbed === decoded) return value;
+  try {
+    return encodeURIComponent(scrubbed);
+  } catch {
+    // Mezza coppia di surrogati (un'emoji tagliata a metà) non si ricodifica: il valore intero si filtra, invece di
+    // far fallire il filtro e perdere l'evento (seconda revisione di OPS-T04).
+    return FILTERED;
+  }
+}
+
+/** scrubUrl al livello di annidamento `depth` (0 per il testo dell'evento). */
+function scrubUrlAt(value: string, depth: number): string {
+  return stripFragments(value)
+    .replace(
+      QUERY_PARAM,
+      (_match, before: string, name: string, paramValue: string) =>
+        `${before}${name}=${scrubParamValue(name, paramValue, depth)}`,
+    )
+    .replace(TOKEN_SEGMENT, `$1${FILTERED}`);
 }
 
 /** Pulisce un URL, un percorso, un nome di transazione o una query (anche senza «?»). */
 export function scrubUrl(value: string): string {
-  return value
-    .replace(FRAGMENT, '$1')
-    .replace(
-      QUERY_PARAM,
-      (_match, before: string, name: string, paramValue: string) =>
-        `${before}${name}=${scrubParamValue(name, paramValue)}`,
-    )
-    .replace(TOKEN_SEGMENT, `$1${FILTERED}`);
+  return scrubUrlAt(value, 0);
+}
+
+/**
+ * Sostituisce le email (EMAIL) con [filtrato]: lo stesso risultato di text.replace(EMAIL, FILTERED), in un tempo che
+ * cresce con la lunghezza del testo. Se un'email non inizia al primo carattere di una sequenza di caratteri ammessi
+ * prima della «@», non inizia in nessun punto della sequenza: chi inizia più avanti ha una parte prima della «@» che
+ * si allunga fino all'inizio della sequenza. Quindi la ricerca prova solo il primo carattere di ogni sequenza (e il
+ * punto dopo un'email trovata), e salta il resto.
+ */
+export function replaceEmails(text: string): string {
+  if (!text.includes('@') && !text.includes('%40')) return text;
+  let result = '';
+  let copied = 0;
+  let at = 0;
+  while (at < text.length) {
+    LOCAL_CHAR.lastIndex = at;
+    const start = LOCAL_CHAR.exec(text);
+    if (start === null) break;
+    at = start.index;
+    EMAIL_HERE.lastIndex = at;
+    const email = EMAIL_HERE.exec(text);
+    if (email === null) {
+      LOCAL_RUN.lastIndex = at;
+      LOCAL_RUN.exec(text);
+      at = LOCAL_RUN.lastIndex;
+    } else {
+      result += `${text.slice(copied, at)}${FILTERED}`;
+      at += email[0].length;
+      copied = at;
+    }
+  }
+  return result + text.slice(copied);
+}
+
+/**
+ * Toglie il frammento (#…) di un URL intero (http:// o https://) o di un percorso che inizia con «/» dopo un carattere
+ * che non fa parte di un nome: lo stesso risultato dell'espressione usata fino alla seconda revisione di OPS-T04
+ * (FRAGMENT_BEFORE in tests/unit/lib/sentry-scrub.test.ts), in un tempo che cresce con la lunghezza del testo. Un
+ * frammento sta dentro un pezzo senza spazi, virgolette e parentesi angolari, e arriva alla fine del pezzo; il primo
+ * inizio di URL del pezzo è l'unico da provare: se dopo di esso non c'è un «#», non c'è nemmeno dopo quelli che
+ * seguono. Il frammento comincia dal primo «#» dopo l'inizio dell'URL.
+ */
+export function stripFragments(text: string): string {
+  if (!text.includes('#')) return text;
+  return text.replace(FRAGMENT_TOKEN, (token) => {
+    if (!token.includes('#')) return token;
+    const start = URL_START.exec(token);
+    if (start === null) return token;
+    const hash = token.indexOf('#', start.index + start[0].length);
+    return hash < 0 ? token : token.slice(0, hash);
+  });
 }
 
 /** Le regole che valgono per ogni testo dell'evento: query del database, URL ed email. */
 function scrubText(value: string): string {
   const at = value.indexOf(FAILED_QUERY);
   if (at >= 0) return `${scrubText(value.slice(0, at))}${FILTERED}`;
-  return scrubUrl(value).replace(EMAIL, FILTERED);
+  return replaceEmails(scrubUrl(value));
 }
 
 /** Pulisce un messaggio: le regole di ogni testo, più le sequenze di 4–6 cifre. */

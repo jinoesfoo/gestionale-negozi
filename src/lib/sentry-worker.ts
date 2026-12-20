@@ -2,8 +2,8 @@
 // correzioni della revisione del 19/12/2026). @sentry/node con le opzioni del worker (workerSentryOptions), avviato da
 // src/worker.ts dopo la validazione dell'ambiente, solo se SENTRY_DSN non è un segnaposto.
 // - captureWorkerError manda gli errori che fermano il worker; sendWorkerTestError l'errore di prova (segnale SIGUSR2);
-//   closeWorkerSentry svuota le code allo spegnimento, aspettando al più 2 secondi (dentro i 20 di stop_grace_period
-//   del worker in infra/compose.yml).
+//   closeWorkerSentry svuota le code allo spegnimento con close(2000): l'SDK aspetta fino a 2 secondi l'elaborazione
+//   degli eventi e poi fino a 2 secondi l'invio, quindi circa 4 secondi al più (seconda revisione, 20/12/2026).
 // - capturePgBossError manda gli errori di pg-boss con un limite: con il database fermo ogni coda ne emette uno ogni
 //   2 secondi, e senza limite la quota di Sentry finirebbe in poche ore. Lo stesso errore (il messaggio senza il
 //   suffisso « (Queue: …, Worker: …)» che pg-boss aggiunge) va a Sentry al più una volta ogni 10 minuti, con il numero

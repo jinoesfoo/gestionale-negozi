@@ -8,8 +8,9 @@
 //    segnali senza gestore (nota (20) di FON-T06); un segnale arrivato durante l'avvio ferma pg-boss appena avviato;
 // 3. si collega alla coda come app_jobs (DATABASE_JOBS_URL, schema pgboss), crea e controlla le code con
 //    ensureQueues() (una coda esistente con un'altra politica: esce con 1) e registra i gestori dei lavori;
-// 4. all'arresto ferma pg-boss aspettando i lavori in corso, entro i 20 secondi di stop_grace_period del worker in
-//    infra/compose.yml, ed esce con 0.
+// 4. all'arresto ferma pg-boss, che aspetta fino a 8 secondi un comando BAM in corso (un indice del suo schema) e poi
+//    fino ad altri 8 i lavori in corso, svuota le code di Sentry ed esce con 0: di solito sta nei 20 secondi di
+//    stop_grace_period del worker in infra/compose.yml, ma non c'è un limite complessivo (08, limiti noti di OPS-T04).
 // Sentry (08 OPS-012; OPS-T04, note del piano del 17/12/2026, «Scelte su Sentry», Worker): parte dopo la validazione e
 // prima di pg-boss, solo con un SENTRY_DSN vero; riceve gli errori di pg-boss passando da un limite (capturePgBossError,
 // revisione di OPS-T04 del 19/12/2026); il segnale SIGUSR2 gli manda l'errore di prova senza fermare il worker;
@@ -31,8 +32,11 @@ import { QueueConfigError, ensureQueues } from '@/server/jobs/queues';
 import { registerJobs } from '@/server/jobs/registry';
 
 /**
- * Attesa massima dei lavori in corso all'arresto. Poi Sentry svuota le code fino a 2 secondi: tutto dentro i 20
- * secondi di stop_grace_period del worker (infra/compose.yml), dopo cui Docker uccide il processo.
+ * Attesa massima di pg-boss all'arresto, usata due volte di seguito: per un comando BAM in corso, dall'inizio
+ * dell'arresto, e poi per i lavori in corso. Poi Sentry svuota le code, fino a circa 4 secondi (close(2000) di
+ * src/lib/sentry-worker.ts). Un passaggio di manutenzione in corso pg-boss lo aspetta senza limite: tutto sta nei 20
+ * secondi di stop_grace_period del worker (infra/compose.yml), dopo cui Docker uccide il processo, solo con un database
+ * che risponde e senza un comando BAM o una manutenzione lunghi in corso (08, limiti noti di OPS-T04).
  */
 export const WORKER_STOP_TIMEOUT_MS = 8000;
 
@@ -69,10 +73,9 @@ function validate(env: Env, exit: Exit): WorkerEnv | undefined {
  */
 async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean): Promise<RunningWorker | undefined> {
   const boss = createWorkerBoss(parsed.DATABASE_JOBS_URL);
-  // Senza ascoltatore, un errore di pg-boss (per esempio il database riavviato) farebbe cadere il processo. pg-boss
-  // emette Error veri e copie semplici ({ ...error, message, stack }): a Sentry vanno dal limite di capturePgBossError.
-  boss.on('error', (error: unknown) => {
-    console.error(`Errore della coda dei lavori: ${bossErrorMessage(error)}`);
+  // Senza ascoltatore, un errore di pg-boss (per esempio il database riavviato) farebbe cadere il processo.
+  boss.on('error', (error: Error) => {
+    console.error(`Errore della coda dei lavori: ${error.message}`);
     capturePgBossError(error);
   });
   const worker: RunningWorker = {
@@ -106,18 +109,6 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
   await registerJobs(boss, { sender: createEmailSender(parsed), isSuppressed: isEmailSuppressed });
   console.log(`Worker avviato (versione ${parsed.APP_VERSION}).`);
   return worker;
-}
-
-/** Il messaggio di quello che emette pg-boss, per il registro: un Error o una sua copia semplice; mai un'eccezione. */
-function bossErrorMessage(error: unknown): string {
-  if (typeof error === 'string') return error;
-  if (typeof error !== 'object' || error === null) return 'errore senza messaggio';
-  try {
-    const { message } = error as { message?: unknown };
-    return typeof message === 'string' ? message : 'errore senza messaggio';
-  } catch {
-    return 'errore senza messaggio';
-  }
 }
 
 /**
