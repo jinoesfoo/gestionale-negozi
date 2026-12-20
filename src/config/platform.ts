@@ -119,7 +119,7 @@ export const platform = {
 
   // --- Pannello (07 ADM-009) ---
   /** URL del progetto nel pannello Sentry (non il DSN); se assente la pagina Sistema non mostra il link. */
-  sentryProjectUrl: undefined as string | undefined,
+  sentryProjectUrl: 'https://foondaco.sentry.io/projects/javascript-nextjs/' as string | undefined,
 } as const;
 
 export type Platform = typeof platform;

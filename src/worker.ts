@@ -8,17 +8,36 @@
 //    segnali senza gestore (nota (20) di FON-T06); un segnale arrivato durante l'avvio ferma pg-boss appena avviato;
 // 3. si collega alla coda come app_jobs (DATABASE_JOBS_URL, schema pgboss), crea e controlla le code con
 //    ensureQueues() (una coda esistente con un'altra politica: esce con 1) e registra i gestori dei lavori;
-// 4. all'arresto ferma pg-boss aspettando i lavori in corso, entro i 10 secondi di `docker stop`, ed esce con 0.
+// 4. all'arresto ferma pg-boss, che aspetta fino a 8 secondi un comando BAM in corso (un indice del suo schema) e poi
+//    fino ad altri 8 i lavori in corso, svuota le code di Sentry ed esce con 0: di solito sta nei 20 secondi di
+//    stop_grace_period del worker in infra/compose.yml, ma non c'è un limite complessivo (08, limiti noti di OPS-T04).
+// Sentry (08 OPS-012; OPS-T04, note del piano del 17/12/2026, «Scelte su Sentry», Worker): parte dopo la validazione e
+// prima di pg-boss, solo con un SENTRY_DSN vero; riceve gli errori di pg-boss passando da un limite (capturePgBossError,
+// revisione di OPS-T04 del 19/12/2026); il segnale SIGUSR2 gli manda l'errore di prova senza fermare il worker;
+// all'arresto, dopo pg-boss e prima dell'uscita, si svuotano le sue code.
 import { EnvError, parseWorkerEnv, type WorkerEnv } from '@/config/env';
 import { isEntryPoint } from '@/lib/entry-point';
 import { errorMessage } from '@/lib/errors';
+import {
+  capturePgBossError,
+  captureWorkerError,
+  closeWorkerSentry,
+  initWorkerSentry,
+  sendWorkerTestError,
+} from '@/lib/sentry-worker';
 import { isEmailSuppressed } from '@/server/db/email-suppressions';
 import { createEmailSender } from '@/server/email/provider';
 import { createWorkerBoss } from '@/server/jobs/boss';
 import { QueueConfigError, ensureQueues } from '@/server/jobs/queues';
 import { registerJobs } from '@/server/jobs/registry';
 
-/** Attesa massima dei lavori in corso all'arresto: meno dei 10 secondi dopo cui `docker stop` uccide il processo. */
+/**
+ * Attesa massima di pg-boss all'arresto, usata due volte di seguito: per un comando BAM in corso, dall'inizio
+ * dell'arresto, e poi per i lavori in corso. Poi Sentry svuota le code, fino a circa 4 secondi (close(2000) di
+ * src/lib/sentry-worker.ts). Un passaggio di manutenzione in corso pg-boss lo aspetta senza limite: tutto sta nei 20
+ * secondi di stop_grace_period del worker (infra/compose.yml), dopo cui Docker uccide il processo, solo con un database
+ * che risponde e senza un comando BAM o una manutenzione lunghi in corso (08, limiti noti di OPS-T04).
+ */
 export const WORKER_STOP_TIMEOUT_MS = 8000;
 
 /** Il worker avviato. */
@@ -29,7 +48,7 @@ export interface RunningWorker {
 
 /** Il processo, per main(): i segnali e l'uscita (nei test un processo finto). */
 export interface WorkerProcess {
-  on(signal: 'SIGTERM' | 'SIGINT', listener: (signal: NodeJS.Signals) => void): unknown;
+  on(signal: 'SIGTERM' | 'SIGINT' | 'SIGUSR2', listener: (signal: NodeJS.Signals) => void): unknown;
   exit(code: number): void;
 }
 
@@ -57,6 +76,7 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
   // Senza ascoltatore, un errore di pg-boss (per esempio il database riavviato) farebbe cadere il processo.
   boss.on('error', (error: Error) => {
     console.error(`Errore della coda dei lavori: ${error.message}`);
+    capturePgBossError(error);
   });
   const worker: RunningWorker = {
     stop: async () => {
@@ -68,6 +88,7 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
     await boss.start();
   } catch (error) {
     console.error(`Avvio del worker non riuscito: la coda dei lavori non risponde (${errorMessage(error)}).`);
+    await reportFatal(error);
     exit(1);
     return undefined;
   }
@@ -79,6 +100,7 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
     const detail = error instanceof QueueConfigError ? error.message : `code non pronte (${errorMessage(error)})`;
     console.error(`Avvio del worker rifiutato. ${detail}`);
     await boss.stop({ graceful: false }).catch(() => undefined);
+    await reportFatal(error);
     exit(1);
     return undefined;
   }
@@ -87,6 +109,16 @@ async function launch(parsed: WorkerEnv, exit: Exit, shouldStop: () => boolean):
   await registerJobs(boss, { sender: createEmailSender(parsed), isSuppressed: isEmailSuppressed });
   console.log(`Worker avviato (versione ${parsed.APP_VERSION}).`);
   return worker;
+}
+
+/**
+ * Un errore che ferma il worker va anche a Sentry (OPS-012), e le sue code si svuotano prima dell'uscita: senza,
+ * un worker che riparte in ciclo per un errore all'avvio non lascerebbe traccia (rilettura anticipata di OPS-T04, M1).
+ * Senza Sentry avviato le due chiamate non fanno niente.
+ */
+async function reportFatal(error: unknown): Promise<void> {
+  captureWorkerError(error);
+  await closeWorkerSentry().catch(() => undefined);
 }
 
 /** Valida l'ambiente e avvia il worker; un errore scrive il motivo ed esce con 1 (process.exit). */
@@ -104,18 +136,21 @@ export async function main(env: Env, proc: WorkerProcess = process): Promise<voi
   const exit: Exit = (code) => proc.exit(code);
   const parsed = validate(env, exit);
   if (parsed === undefined) return;
+  initWorkerSentry(env);
 
   const current: { worker?: RunningWorker } = {};
   let started = false;
   let stopping = false;
   const shutdown = async () => {
+    let code = 0;
     try {
       await current.worker?.stop();
-      exit(0);
     } catch (error) {
       console.error(`Arresto del worker non riuscito: ${errorMessage(error)}`);
-      exit(1);
+      code = 1;
     }
+    await closeWorkerSentry().catch(() => undefined);
+    exit(code);
   };
   const onSignal = (signal: NodeJS.Signals) => {
     if (stopping) return;
@@ -126,6 +161,7 @@ export async function main(env: Env, proc: WorkerProcess = process): Promise<voi
   };
   proc.on('SIGTERM', onSignal);
   proc.on('SIGINT', onSignal);
+  proc.on('SIGUSR2', () => sendWorkerTestError());
 
   current.worker = await launch(parsed, exit, () => stopping);
   started = true;
@@ -134,8 +170,9 @@ export async function main(env: Env, proc: WorkerProcess = process): Promise<voi
 }
 
 if (isEntryPoint(import.meta.url, 'worker')) {
-  main(process.env).catch((error: unknown) => {
+  main(process.env).catch(async (error: unknown) => {
     console.error(`Avvio del worker non riuscito: ${errorMessage(error)}`);
+    await reportFatal(error);
     process.exit(1);
   });
 }

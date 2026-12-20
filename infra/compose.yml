@@ -69,6 +69,13 @@ services:
       pgbackrest-init:
         condition: service_completed_successfully
     restart: unless-stopped
+    # All'arresto il worker aspetta i lavori in corso fino a 8 secondi (WORKER_STOP_TIMEOUT_MS di src/worker.ts), poi
+    # svuota le code di Sentry fino a circa 4 (close(2000) di src/lib/sentry-worker.ts; 08 OPS-012): con i 10 secondi
+    # predefiniti non resterebbe margine prima del SIGKILL (revisione di OPS-T04, 19/12/2026). Prima dei lavori pg-boss
+    # aspetta fino ad altri 8 secondi un comando BAM in corso, e un passaggio di manutenzione in corso senza limite:
+    # i 20 secondi bastano solo con un database che risponde e senza un comando BAM o una manutenzione lunghi in corso
+    # (seconda revisione, 20/12/2026).
+    stop_grace_period: 20s
     logging: *logging
 
   # Una tantum: `/srv/app/dc run --rm migrate` (migrazioni) e `/srv/app/dc run --rm migrate node dist/cli.js

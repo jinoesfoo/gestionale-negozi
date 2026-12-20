@@ -2768,8 +2768,8 @@ Su ciascun server, dopo i tre file. In Cloudflare, Email Routing della zona `foo
 Su ciascun server, per ultimo: nel gestore di password e nella copia sigillata (OPS-009) ci sono i valori nuovi dei tre file di quel server. Cioè la nota del punto 1 e la chiave di Brevo del punto 3, e in tutti e due un appunto su quali voci usano i tre file: la chiave `sk_test_` della sua sandbox, la chiave S3 dei file (`file-test` o `file-prod`), le password della nota `postgres.env · …` e l'indirizzo di `ADMIN_ALERT_EMAIL`. Rispondi a Claude «fatto», e Claude annota qui la data.
 
 Copia fuori linea di `app.env`, `worker.env` e `migrate.env`, nelle note `app.env e worker.env · test` e `app.env e worker.env · prod`, nelle voci delle chiavi e nella copia sigillata:
-- server di test: 27/11/2026;
-- produzione: 27/11/2026.
+- server di test: 27/11/2026; aggiornata il 19/12/2026 (OPS-T04): `HEALTH_TOKEN` nuovo, nella nota e nella copia sigillata, e l'appunto sul DSN di Sentry;
+- produzione: 27/11/2026; aggiornata il 19/12/2026 (OPS-T04, per BIL-T11): l'appunto sul token Openapi di produzione nella nota, e il token con la sua scadenza nella copia sigillata.
 
 ### BIL-T01
 
@@ -3035,7 +3035,52 @@ Per cambiare una riga (per esempio dopo la rotazione di una chiave S3) si rifà 
 
 ### OPS-T04
 
-_Da scrivere in OPS-T04:_ `SENTRY_DSN`. `HEALTH_TOKEN` si scrive già in FON-T07b, con il valore vero (sottosezione FON-T07b, qui sopra).
+`SENTRY_DSN` (08 OPS-012 e §Sentry; note del piano di OPS-T04): il DSN del progetto di Sentry («Monitoraggio (OPS-T04)», «Sentry»), in `app.env` e in `worker.env` di ciascun server, con lo stesso valore nei due file e sui due server (l'ambiente, `test` o `prod`, lo dà `APP_ENV`). Dall'avvio iniziale (FON-T07b) le due righe ci sono già, con il segnaposto `placeholder-sentry-dsn`, con cui Sentry non parte: il DSN vero prende il loro posto, e i conteggi restano 23 e 21. È un segreto per le regole del progetto: non passa in chat, nelle schermate né in git; si copia dal gestore di password. `HEALTH_TOKEN` c'è già dal FON-T07b, con il valore vero (sottosezione FON-T07b, qui sopra).
+
+**Quando.** Sul server di test prima del rilascio del ramo (C2 di `docs/verifiche/ops-t04.md`); in produzione dopo l'unione e prima del rilascio `v*` (D1). L'immagine di prima non avvia Sentry, ma controlla già la forma di `SENTRY_DSN` all'avvio (`src/config/env.ts`): con un valore sbagliato `app` e `worker` non ripartono alla prossima ricreazione. Al rilascio `v*`, un valore vuoto o con caratteri come `!`, `#` o `$` ferma `deploy.sh` prima dello scambio (passo 5), con il sito acceso; un valore fatto di caratteri ammessi, come l'indirizzo della pagina del progetto, ferma `app` e `worker` anche dopo il ripristino di `deploy.sh`, che rimette l'immagine di prima con gli stessi file di ambiente. Per questo il blocco qui sotto controlla la forma prima del `mv`. Quella di OPS-T04 lo legge all'avvio, quindi non serve riavviare nulla: il rilascio ricrea `app` e `worker` (terza revisione di OPS-T04, 20/12/2026).
+
+**Le righe (utente).** Come `deploy`: `ssh -t test-admin sudo -iu deploy` (in produzione `prod-admin`), poi, un comando alla volta:
+
+```bash
+hostname                      # srv2155002 per il test, srv1874119 per la produzione
+whoami                        # deploy
+umask 077
+set +o history
+unset HISTFILE
+grep -v '^SENTRY_DSN=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
+read -rs V && >> /srv/app/env/app.env.nuovo printf 'SENTRY_DSN=%s\n' "${V#SENTRY_DSN=}" && unset V        # il DSN di Sentry
+```
+
+Dopo il `read -rs V` il terminale aspetta: incolli il DSN (non si vede) e premi Invio; va bene anche la riga intera `SENTRY_DSN=…`. Le righe fin qui si possono incollare insieme: il `read` è l'ultima. Poi, anche queste insieme (usate il 18/12/2026 sul server di test, prima del controllo della forma aggiunto nella terza revisione):
+
+```bash
+true                          # riga di sicurezza: se il terminale aspetta ancora il DSN, la prende al suo posto
+grep -qxE 'SENTRY_DSN=https://[A-Za-z0-9]+@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+' /srv/app/env/app.env.nuovo || echo 'forma del DSN sbagliata'
+test "$(grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo)" = 23 && grep -qxE 'SENTRY_DSN=https://[A-Za-z0-9]+@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+' /srv/app/env/app.env.nuovo && mv /srv/app/env/app.env.nuovo /srv/app/env/app.env && echo 'app.env: fatto'
+grep -v '^SENTRY_DSN=' /srv/app/env/worker.env > /srv/app/env/worker.env.nuovo
+grep '^SENTRY_DSN=' /srv/app/env/app.env >> /srv/app/env/worker.env.nuovo
+test ! -e /srv/app/env/app.env.nuovo && test "$(grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env.nuovo)" = 21 && grep -qxE 'SENTRY_DSN=https://[A-Za-z0-9]+@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+' /srv/app/env/worker.env.nuovo && mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env && echo 'worker.env: fatto'
+stat -c '%U %a' /srv/app/env/app.env /srv/app/env/worker.env | grep -vx 'deploy 600'
+ls /srv/app/env/ | grep nuovo
+echo 'fine'
+```
+
+La prima riga non fa niente: serve se il blocco arriva mentre il terminale aspetta ancora il DSN, per esempio dopo un DSN incollato senza Invio. Allora il `read` prende lei, la forma non torna e compare il messaggio del secondo comando. Il secondo comando controlla la forma del valore prima che il file vero cambi, con la stessa regola di `check-sentry-dsn.sh`: `https://`, la chiave, `@o<numero>.ingest.de.sentry.io/` e l'id del progetto. Così si fermano un Invio dato senza aver incollato, la password di `sudo` rimasta negli appunti e l'indirizzo della pagina del progetto al posto del DSN; il comando non stampa il valore. Il `mv` si fa solo se la forma e il conteggio sono giusti (23 per `app.env`, 21 per `worker.env`), e allora compare «fatto». In `worker.env` la riga si copia da `app.env`, così il DSN si incolla una volta sola; il `mv` di `worker.env` si fa solo dopo quello di `app.env` (`test ! -e …`).
+
+Il blocco non ha `exit`: si resta come `deploy` finché non si è fatto il passo indicato qui sotto per l'esito che compare, e solo dopo si scrive `exit`.
+- Atteso: «app.env: fatto», «worker.env: fatto», poi subito «fine». Allora `exit`.
+- Con i due «fatto» e, prima di «fine», il nome di un altro file `.nuovo` (rimasto da un'altra procedura): il DSN è scritto. Si scrive `exit`, e il nome del file si dice a Claude, senza cancellarlo (verifica finale di OPS-T04, 20/12/2026).
+- Con «forma del DSN sbagliata»: `rm -f /srv/app/env/app.env.nuovo /srv/app/env/worker.env.nuovo`, poi si rifà da `umask 077`, ricopiando il DSN dalla voce «Sentry DSN» del gestore di password.
+- Senza un «fatto» e senza «forma del DSN sbagliata»: un conteggio non è quello atteso. Lo stesso `rm -f`, poi `exit`, e lo si dice a Claude, senza rifare il blocco.
+- Con un permesso diverso da `deploy 600` dopo i due «fatto» (la copia è nata senza `umask 077`): `chmod 600 /srv/app/env/app.env /srv/app/env/worker.env`, e lo stesso `stat` non stampa più niente. Poi `exit`.
+
+**Il controllo (Claude).** `ssh test bash /srv/app/infra/scripts/check-sentry-dsn.sh` (in produzione `prod`). Stampa tre righe «sì» o «no», mai il valore: lo stesso DSN nei due file, non un segnaposto, l'indirizzo d'ingestione nell'Unione europea (`….ingest.de.sentry.io`). Esce con 0 solo con tre «sì». Con un «no» si rifanno le righe qui sopra.
+
+**Dopo una riscrittura dei file.** I blocchi del punto 4 di FON-T07b, che la tabella di `check-env-app.sh` indica per riscrivere un file intero, scrivono ancora il segnaposto `placeholder-sentry-dsn`, e «Una riga riscritta» prende i comandi da lì. `check-env-app.sh` e l'app accettano il segnaposto, quindi Sentry si spegnerebbe senza avvisi. Dopo una riscrittura di `app.env` o di `worker.env` si rifanno le righe qui sopra, e Claude lancia `check-sentry-dsn.sh` (terza revisione di OPS-T04, 20/12/2026).
+
+**Ultimo passo: la copia fuori linea (OPS-009, utente).** Il DSN sta nella voce «Sentry DSN» del gestore di password e nella copia sigillata («Sentry (C1)»). Nella nota `app.env e worker.env · <server>` di quel server c'è l'appunto «`SENTRY_DSN`: nella voce «Sentry DSN»». Rispondi a Claude una riga per server, e Claude annota qui la data. In produzione questo passo chiude D1.
+- server di test: 19/12/2026 (appunto nella nota; DSN nella copia sigillata);
+- produzione: da fare con D1 (l'appunto nella nota `app.env e worker.env · prod`).
 
 ## Primo avvio completo (FON-T07b)
 
@@ -4030,7 +4075,133 @@ L'avviso `document_not_composed` (05, passo 6 di `billing.sync`, R14) dice che u
 
 ## Monitoraggio (OPS-T04)
 
-_Da scrivere in OPS-T04:_ Sentry, servizio di controllo esterno (sottodominio `<casuale>` annotato qui), timer `host-metrics`.
+Specifica: 08, OPS-010, OPS-011 e OPS-012, con le note del piano di OPS-T04. Lista di controllo: `docs/verifiche/ops-t04.md`, le cui righe (C1–C13 sul server di test, D1–D8 in produzione) sono le sigle usate qui. Esiti: `docs/verifiche/ops-t04-esito.md`. Il DSN di Sentry nei file di ambiente: «File di ambiente dei server», OPS-T04.
+
+**Ordine.** Sul server di test, con l'immagine del ramo: C1, le righe di C2, C3 (fermo dei rilasci, spinta del ramo, rilascio del ramo), il controllo di C2, poi C4–C13. Il controllo di C2 viene dopo il rilascio perché `check-sentry-dsn.sh` arriva in `/srv/app/infra` con l'immagine del ramo; le righe invece vanno scritte prima, così l'app e il worker del ramo partono già con il DSN. In produzione, dopo l'unione: le righe di D1 prima del rilascio `v*`, D2 (via il fermo, rilascio di `main` sul server di test, poi `v*`), il controllo di D1 (lo script arriva con l'immagine del `v*`), poi D3–D8.
+
+Valori (non segreti):
+
+| Cosa | Server di test | Produzione |
+|---|---|---|
+| Dominio | `foondaco.it` | `foondaco.com` |
+| `<casuale>` del controllo `verifica-` (scelto il 18/12/2026) | `zamyegihfitb`: `https://verifica-zamyegihfitb.foondaco.it/` | `dazjseuoyhcm`: `https://verifica-dazjseuoyhcm.foondaco.com/` |
+
+### Sentry (C1, utente)
+
+1. Account su `https://sentry.io`. **L'organizzazione si crea con i dati nell'Unione europea** («Data Storage Location»: European Union): la regione non si cambia più. Il nome dell'organizzazione sia neutro (senza dati personali): finisce negli indirizzi del sito di Sentry.
+2. Un progetto, piattaforma **Next.js**, per app, worker e browser, sui due server: gli ambienti `test` e `prod` li distingue `APP_ENV`. L'avviso proposto alla creazione («Alert me on every new issue», per email) va bene.
+3. Nelle impostazioni del progetto, «Security & Privacy»: «Prevent Storing of IP Addresses» acceso, «Data Scrubber» acceso, «Use Default Scrubbers» acceso. Sono una seconda difesa: i filtri veri stanno nel codice (`src/lib/sentry-scrub.ts`).
+   Nella stessa pagina, «Advanced Data Scrubbing» › «Add Rule»: metodo «Remove», tipo «Anything», origine `$user.geo.**`, poi «Save». Sentry ricava città, regione e paese dall'indirizzo da cui arriva ogni evento, anche con «Prevent Storing of IP Addresses» acceso e anche se il browser chiede di non farlo (`infer_ip: "never"`): senza la regola, negli errori del browser resta il luogo di chi visita il sito (C8 del 18/12/2026). La regola vale solo per gli eventi che arrivano dopo.
+4. Il DSN: impostazioni del progetto › «Client Keys (DSN)» › il DSN della chiave predefinita. Si copia nel gestore di password, nella voce «Sentry DSN», e nella copia sigillata (OPS-009); da lì nei file di ambiente («File di ambiente dei server», OPS-T04). La forma è `https://<chiave>@o<numero>.ingest.de.sentry.io/<numero>`: con `ingest.de` la regione è quella giusta. Voce «Sentry DSN» creata il 18/12/2026; nella copia sigillata dal 19/12/2026.
+
+Detta a Claude una risposta per voce: la regione è l'Unione europea, il progetto esiste, le tre impostazioni sono accese, la regola `$user.geo.**` c'è. Le schermate non devono mostrare il DSN.
+
+### Il timer `host-metrics` (C4, D3, Claude)
+
+`infra/scripts/host-metrics.sh`, ogni 5 minuti: misura l'uso del disco di `/var/lib/docker` (`df`) e della memoria (`/proc/meminfo`, `MemAvailable`) e lo registra in `ops_host_metrics` con `ops:record-host-metrics`, attraverso `/srv/app/dc run --rm --no-deps -T migrate`, dentro il blocco dei backup (`DC_LOCKED=1`): se un backup tiene il blocco per più di 4 minuti, la misura si salta con un avviso. Il controllo `disk` di `/api/health/deep` fallisce se l'ultima misura ha più di 60 minuti o il disco è oltre l'80 %. **Limite noto:** un backup, o sul server di test la copia specchio delle 5:30 (`backup-mirror.sh`, che tiene il blocco per tutta la copia, fino a 3 ore), che tiene il blocco per più di circa 55 minuti fa saltare abbastanza misure da far fallire `disk`, anche con il disco in ordine: il controllo approfondito di UptimeRobot manda un avviso falso. Oggi le copie durano meno di un minuto (la prima copia completa 28 minuti, il 10/12/2026); da rivedere se backup o copie diventano così lunghi, per esempio con la misura fuori dal blocco. Come `deploy`, un comando alla volta (in produzione `prod` al posto di `test`):
+
+```bash
+ssh test install -m 644 /srv/app/infra/systemd/host-metrics.service /srv/app/infra/systemd/host-metrics.timer .config/systemd/user/
+ssh test cmp /srv/app/infra/systemd/host-metrics.service .config/systemd/user/host-metrics.service
+ssh test cmp /srv/app/infra/systemd/host-metrics.timer .config/systemd/user/host-metrics.timer
+ssh test systemctl --user daemon-reload
+ssh test systemctl --user enable --now host-metrics.timer
+ssh test systemctl --user list-timers host-metrics.timer
+ssh test df --output=target,pcent /var/lib/docker
+ssh test free -m
+ssh test journalctl --user -u host-metrics.service -n 5 --no-pager
+```
+
+- I due `cmp`: nessuna uscita.
+- `list-timers` mostra `host-metrics.timer`, con la prossima esecuzione entro 5 minuti.
+- `df` dice su quale file system sta `/var/lib/docker` (sui due server `/`, il disco della VPS) e la sua percentuale.
+- Entro 10 minuti il registro ha la riga «Registrato: disco N%, memoria M%.», con N uguale alla percentuale di `df` e M vicino a `(total - available) / total` di `free`, arrotondato.
+
+Un aggiornamento delle due unità si installa con gli stessi comandi.
+
+### Il controllo approfondito (C5, C6, D4, D5, Claude)
+
+`ssh test bash /srv/app/infra/scripts/check-health-deep.sh` (in produzione `prod`). Legge `HEALTH_TOKEN` e `PUBLIC_BASE_DOMAIN` da `app.env` e chiama `https://app.<dominio>/api/health/deep` tre volte: senza token (atteso 401), con l'header `x-health-token` (200) e con il parametro `k` (200). Stampa solo i codici, e con un 503 i nomi dei controlli falliti; il token non passa dalla riga di comando di `curl`. Esce con 0 solo con 401, 200 e 200.
+
+Con `--prova-sentry` fa anche una quarta chiamata, con il token e `?sentry=prova`: l'app lancia l'errore di prova (atteso 500), che in Sentry arriva come «SentryTestError: Prova di Sentry (app, OPS-T04): [filtrato], codice [filtrato], /invito/[filtrato]». Con l'opzione esce con 0 solo con 401, 200, 200 e 500: un 200 alla quarta chiamata vuol dire che l'errore di prova non è partito.
+
+In produzione (D4) la risposta è 200 solo se ci sono anche una prova di ripristino riuscita da meno di 40 giorni e una copia specchio riuscita da meno di 48 ore. La prima prova di ripristino è dell'11/12/2026: se D4 si fa dopo il 20/01/2027 circa, prima si fa la prova mensile («Prova di ripristino mensile», M1–M18).
+
+La notte del passaggio all'ora solare (l'ultima domenica di ottobre) `backup` può fallire finché non finisce il backup completo, se il completo dura più di un'ora in più del differenziale del sabato: è un falso allarme noto (08, limiti noti di OPS-T04). Oggi i backup durano pochi minuti.
+
+### Le prove di Sentry nel worker e nel browser (C7, C8)
+
+- **Worker (Claude).** `ssh test /srv/app/dc kill -s SIGUSR2 worker`, poi `ssh test /srv/app/dc ps worker`: il worker resta acceso, con lo stesso container e senza riavvii. In Sentry arriva «SentryTestError: Prova di Sentry (worker, OPS-T04): …», con `[filtrato]`.
+- **Errori di pg-boss nel worker.** Con il database fermo pg-boss segnala lo stesso errore ogni 2 secondi per coda. A Sentry ne arriva uno ogni 10 minuti, come «PgBossError: <messaggio>», con i tag `queue` e `code` quando ci sono; in «Additional Data», `similarErrorsSkipped` dice quanti errori uguali sono stati saltati dall'invio precedente. Nel registro del worker (`/srv/app/dc logs worker`) restano tutti.
+- **Promessa rifiutata senza gestione nel worker.** Il worker scrive «Worker: promessa rifiutata senza gestione, arresto (dettagli in Sentry).», manda l'errore a Sentry come fatale ed esce con 1; Docker lo riavvia (`restart: unless-stopped`).
+- **Browser (utente).** Apre `https://app.foondaco.it/accedi`, guarda il sorgente della pagina (Ctrl+U) e cerca `sentry-dsn`: risponde «sì» se c'è, senza copiarne il valore. Poi apre gli strumenti per sviluppatori (F12), scheda «Console», incolla la riga della lista di controllo (C8) e preme Invio. In Sentry arriva l'errore del browser, con `[filtrato]` al posto dell'email, del numero e del token.
+
+### Il controllo esterno: UptimeRobot (C9–C13, D6, utente)
+
+Piano **Solo** (10 controlli, ogni 60 secondi), scelto il 17/12/2026. Gli avvisi sul telefono arrivano con **Telegram** (scelta dell'utente del 19/12/2026: sul suo Android le notifiche dell'app di UptimeRobot non si attivano, e la richiesta all'assistenza è aperta). Telegram si collega una volta sola all'account: «Integrations & API» nel menu a sinistra › Telegram › il collegamento o il codice QR aperto sul telefono › «Avvia» nella chat del robot di UptimeRobot; nell'elenco delle integrazioni compare «Telegram integration #1». Se un giorno l'app funzionerà, si potrà aggiungere anche lei («Notifications & reports» › «Push notifications»). Per ciascun dominio cinque controlli di tipo «HTTP(s)», intervallo 60 secondi, regione Europa, avviso dopo 1 minuto (qui sotto, «Gli avvisi»):
+
+| Nome del controllo | Indirizzo | Impostazioni in più |
+|---|---|---|
+| `<dominio> sito` | `https://<dominio>/api/health` | — |
+| `<dominio> app` | `https://app.<dominio>/api/health` | — |
+| `<dominio> admin` | `https://admin.<dominio>/api/health` | — |
+| `<dominio> approfondito` | `https://app.<dominio>/api/health/deep?k=<HEALTH_TOKEN>` | il token si copia dalla nota del gestore di password, solo il valore (qui sotto); le schermate di questo controllo non devono mostrare l'indirizzo, e nemmeno quelle dell'elenco finché il controllo non ha il suo nome (qui sotto) |
+| `<dominio> verifica` | `https://verifica-<casuale>.<dominio>/` | «Up HTTP Status Codes» solo `404`; controllo dei certificati («SSL errors» e scadenza) acceso |
+
+Il controllo `verifica-` chiede un sottodominio che non è un negozio: l'app risponde 404 con il certificato jolly (`*.<dominio>`), e così prova Caddy, il certificato jolly e il proxy dell'app senza dipendere da un negozio. Un 200 vuol dire che il sottodominio è diventato un negozio, o che Caddy risponde da solo: il controllo va «Down».
+
+**Il token per il controllo approfondito.** È `HEALTH_TOKEN` di quel server: si copia dalla nota `app.env e worker.env · test` (in produzione `app.env e worker.env · prod`) del gestore di password, dove sta dal FON-T07b (punto 1 di «File di ambiente dei server»), e si incolla nel campo dell'indirizzo di UptimeRobot, subito dopo `k=`. Così non si stampa sul server. Si copia **solo il valore**, senza `HEALTH_TOKEN=`: un doppio clic sul valore, che è esadecimale, seleziona lui solo. Con la riga intera l'indirizzo diventerebbe `…?k=HEALTH_TOKEN=…`: l'app risponderebbe 401 e il controllo resterebbe «Down».
+
+**Se il token cambia** (per esempio perché è finito in una schermata, come il 19/12/2026 sul server di test: C9 di `docs/verifiche/ops-t04-esito.md`), si fa tutto nell'ordine qui sotto, con i passi 2, 3 e 4 uno dopo l'altro (seconda revisione di OPS-T04, 20/12/2026):
+
+1. **Il token nuovo, su yoo (utente).** Nel tuo terminale di yoo, non sul server: `printf 'HEALTH_TOKEN=%s\n' "$(openssl rand -hex 32)"`. Copia la riga stampata; nella nota `app.env e worker.env · <server>` sostituisci la riga `HEALTH_TOKEN=…` con quella nuova, salva, riapri la nota e controlla che la riga sia una sola e intera. Poi `clear`. Se ci si ferma qui, la nota ha già il token nuovo e il server ancora quello di prima, con cui UptimeRobot resta «Up»: si riprende dal passo 2 appena si può (terza revisione).
+2. **`app.env` e l'app ricreata (utente).** Come `deploy`: `ssh -t test-admin sudo -iu deploy` (in produzione `prod-admin`), poi, un comando alla volta:
+
+   ```bash
+   hostname                      # srv2155002 per il test, srv1874119 per la produzione
+   whoami                        # deploy
+   umask 077
+   set +o history
+   unset HISTFILE
+   grep -v '^HEALTH_TOKEN=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
+   read -rs V && >> /srv/app/env/app.env.nuovo printf 'HEALTH_TOKEN=%s\n' "${V#HEALTH_TOKEN=}" && unset V        # HEALTH_TOKEN, dalla nota
+   ```
+
+   Dopo il `read -rs V` il terminale aspetta: incolli la riga `HEALTH_TOKEN=…` della nota (non si vede) e premi Invio; va bene anche il solo valore. Poi, anche queste insieme:
+
+   ```bash
+   true                          # riga di sicurezza: se il terminale aspetta ancora il token, la prende al suo posto
+   grep -qxE 'HEALTH_TOKEN=[0-9a-f]{64}' /srv/app/env/app.env.nuovo || echo 'forma del token sbagliata'
+   test "$(grep '^HEALTH_TOKEN=' /srv/app/env/app.env.nuovo)" != "$(grep '^HEALTH_TOKEN=' /srv/app/env/app.env)" || echo 'token uguale a quello di prima'
+   test "$(grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo)" = 23 && grep -qxE 'HEALTH_TOKEN=[0-9a-f]{64}' /srv/app/env/app.env.nuovo && test "$(grep '^HEALTH_TOKEN=' /srv/app/env/app.env.nuovo)" != "$(grep '^HEALTH_TOKEN=' /srv/app/env/app.env)" && mv /srv/app/env/app.env.nuovo /srv/app/env/app.env && echo 'app.env: fatto'
+   stat -c '%U %a' /srv/app/env/app.env | grep -vx 'deploy 600'
+   ls /srv/app/env/ | grep nuovo
+   echo 'fine'
+   ```
+
+   Atteso: «app.env: fatto», poi subito «fine». La prima riga non fa niente: serve se il blocco arriva mentre il terminale aspetta ancora il token, per esempio dopo un valore incollato senza Invio; allora il `read` prende lei e compare «forma del token sbagliata» (terza revisione). Il secondo e il terzo comando controllano il valore prima che il file vero cambi: 64 caratteri esadecimali, come li stampa il passo 1, e diverso da quello di prima. Così si fermano un Invio dato senza aver incollato, la password di `sudo` rimasta negli appunti e una nota non salvata al passo 1; nessuno dei due stampa il token. Senza «fatto» il file vero non è cambiato e `app` **non** si ricrea: `rm -f /srv/app/env/app.env.nuovo`, poi si rifanno da `umask 077` i due blocchi, `read -rs V` compreso (con «token uguale a quello di prima», prima si ricontrolla la nota del passo 1). Se «token uguale a quello di prima» torna anche con la nota ricontrollata: `rm -f /srv/app/env/app.env.nuovo`, `exit`, e lo si dice a Claude, senza rifare i blocchi. Il controllo del passo 3 distingue i casi: un 401 anche con l'header e con `k` vuol dire che il file ha già il token nuovo, da un giro precedente arrivato a «fatto», e manca solo la ricreazione (si rientra come `deploy` e si lancia il solo blocco dell'`up`, qui sotto); un 200 vuol dire che l'app usa già il token del file, perché la nota non ha il token nuovo oppure perché il cambio era già finito, e si decide con Claude (verifica finale di OPS-T04). Se non compare né «fatto» né uno dei due messaggi, il conteggio delle righe non è 23: dopo `rm -f` si scrive `exit` e lo si dice a Claude, senza rifare i blocchi (terza revisione). Se dopo «fatto» compare un permesso diverso da `deploy 600`: `chmod 600 /srv/app/env/app.env`, e lo stesso `stat` non stampa più niente. Se dopo «fatto» compare il nome di un altro file `.nuovo` (rimasto da un'altra procedura): si va avanti con il blocco qui sotto, e il nome si dice a Claude al passo 3, senza cancellarlo. Con «fatto», l'app rilegge il file solo se il container si ricrea:
+
+   ```bash
+   /srv/app/dc up -d --force-recreate app
+   exit
+   ```
+
+   Se è in corso un rilascio o un backup, `dc` scrive «dc: aspetto il blocco … (rilascio o backup in corso), al più 600 secondi.» e aspetta: non si interrompe, e `exit` si scrive solo quando il comando è finito. Se dopo l'attesa scrive «… occupato da più di 600 secondi …», questo comando non ha ricreato l'app: lo si rilancia subito (`dc` riprende ad aspettare), poi `exit` e il passo 3. Se nel frattempo è finito un rilascio, l'app ha già il token nuovo, e il passo 3 lo mostra.
+
+3. **Il controllo (Claude).** `ssh test bash /srv/app/infra/scripts/check-health-deep.sh` (in produzione `prod`). Atteso: «senza token: 401», 200 con l'header e con il parametro `k`, poi «riuscito». Un 502 subito dopo la ricreazione vuol dire che l'app sta ancora partendo: si aspetta mezzo minuto e si rilancia. Un 503 al posto di un 200 prova comunque il token: l'app l'ha accettato e ha trovato un guasto vero, scritto fra parentesi, che si guarda a parte; un 401 con il token no. Un 401 anche con l'header e con `k` vuol dire che l'app ha ancora il token di prima, perché il container non si è ricreato: l'utente rientra come `deploy`, rifà `/srv/app/dc up -d --force-recreate app` ed `exit`, e Claude rilancia il controllo (terza revisione). Fuori da un compito Claude non usa `ssh`: lo stesso comando lo lancia l'utente nel suo terminale e detta a Claude le righe che stampa, che non contengono il token.
+4. **UptimeRobot, subito dopo «riuscito» o un 503 (utente).** «…» › «Edit» sulla riga di `<dominio> approfondito`: nell'indirizzo si sostituisce quello che c'è dopo `k=` con il valore nuovo, copiato dalla nota come qui sopra, poi «Save changes». Nell'elenco il controllo deve chiamarsi ancora `<dominio> approfondito`: se al suo posto compare l'indirizzo, si rimette il nome («I nomi dei controlli», qui sotto) prima di qualunque schermata. Entro un paio di minuti il controllo torna «Up». Dal passo 2 fino a qui il controllo riceve 401 e va «Down», con un avviso (in produzione anche su Telegram): è atteso, e per questo i passi 2–4 si fanno di seguito; finché è «Down», un guasto vero non manda avvisi nuovi. Dopo un 503 al passo 3, invece, il controllo resta «Down» anche con il token nuovo, finché il guasto non è risolto: lo si dice a Claude con il motivo che mostra UptimeRobot (503, non 401), senza schermate. Dopo «riuscito», se dopo 3 minuti il controllo non è ancora «Up», ci si ferma e lo si dice a Claude, senza schermate: di solito nell'indirizzo c'è un valore diverso da quello della nota.
+5. **Per ultima, la copia fuori linea (OPS-009, utente e Claude).** L'utente scrive la riga nuova nella copia sigillata e risponde «fatto», e Claude annota la data in «Copia fuori linea di `app.env`…». Se il token cambia fuori da un compito, la data la annota il primo compito di yoo che segue.
+
+**I nomi dei controlli.** Il modulo «New monitor» non ha un campo per il nome: UptimeRobot chiama il controllo con il suo indirizzo, e così nell'elenco (e negli avvisi) quello approfondito mostra il token. Subito dopo «Create monitor», prima di qualunque schermata, si apre «…» › «Edit» sulla riga del controllo e si scrive il nome della tabella; lo stesso per gli altri. Sul server di test il 19/12/2026 una schermata dell'elenco ha mostrato il token in chat, e `HEALTH_TOKEN` si è dovuto cambiare (`docs/verifiche/ops-t04-esito.md`, C9).
+
+**Gli avvisi.** Per ogni controllo («…» › «Edit» sulla sua riga, poi «Save changes» in fondo):
+- «How will we notify you?»: «E-mail» acceso con «Delay notification» a 1 minuto (l'icona con le due frecce accanto a «No delay, no repeat»; dopo il salvataggio la riga dice «Wait 1 min, no repeat»); «SMS message» e «Voice call» spenti, perché consumano crediti; «Push» spento finché le notifiche dell'app non funzionano;
+- scheda «Integrations & Team», in basso «Connect integrations»: «Telegram integration #1» spuntata, con lo stesso «Delay notification» a 1 minuto («Wait 1 min, no repeat»). Solo in produzione: dal server di test si toglie (C13);
+- «Location to monitor from»: solo «Europe». «Advanced settings» › «HTTP method»: `GET`.
+
+**Produzione (D6, utente).** I cinque controlli di `foondaco.com`, come nella tabella, con il nome dato subito («I nomi dei controlli») e gli avvisi come qui sopra, Telegram compreso. Poi si apre uno dei cinque, quello senza token (`foondaco.com verifica`), e si clicca «Test Notification» in alto a destra: su Telegram arriva un messaggio di prova. A Claude si detta una risposta per controllo, per esempio «`foondaco.com app`: Up, e-mail e Telegram con Wait 1 min», e l'ora del messaggio di prova. Niente schermate degli avvisi né di Telegram: quello del controllo approfondito può contenere il token.
+
+**Server di test, dopo le prove (C13).** I cinque controlli di `foondaco.it` restano, ma con il solo avviso per email: gli spegnimenti del server di test non devono suonare sul telefono. L'integrazione di Telegram resta nell'account, per la produzione.
 
 ## Strumenti sull'host
 

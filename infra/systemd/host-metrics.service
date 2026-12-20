@@ -1,0 +1,14 @@
+# Rilevazione dell'uso del disco e della memoria dell'host (08, riga di OPS-T04 e note del piano, «Metriche dell'host»;
+# OPS-010, il controllo del disco di /api/health/deep): servizio dell'utente deploy, su tutti e due i server, avviato da
+# host-metrics.timer. Si installa per copia in ~/.config/systemd/user/ di deploy, con il timer (infra/README.md,
+# «Monitoraggio (OPS-T04)»); un compito che cambia questi file li reinstalla.
+[Unit]
+Description=Uso del disco e della memoria dell'host (host-metrics.sh)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /srv/app/infra/scripts/host-metrics.sh
+# Ultimo limite: host-metrics.sh aspetta il blocco di dc al più 4 minuti, poi la scrittura della riga dura pochi
+# secondi; questo ferma host-metrics.sh, se dopo resta bloccato.
+TimeoutStartSec=6min
+SyslogIdentifier=host-metrics
