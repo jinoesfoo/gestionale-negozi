@@ -149,9 +149,11 @@ function snapshotFailures(snapshot: Outcome<DeepHealthSnapshot>, prod: boolean):
   const { dbNow, lastBackupOkAt, lastMirrorOkAt, lastRestoreTestOkAt, hostMetric, walArchive } = snapshot.value;
   const failing: DeepCheckName[] = [];
   if (olderThan(lastBackupOkAt, dbNow, BACKUP_MAX_AGE_MS)) failing.push('backup');
-  // Un errore di archiviazione più recente dell'ultimo WAL archiviato, o un errore senza nessun WAL archiviato.
+  // Un errore di archiviazione più recente dell'ultimo WAL archiviato, o un errore senza nessun WAL archiviato. Scritto
+  // come «non archiviato dopo l'errore»: con una data non valida (NaN) il confronto è falso e il controllo fallisce
+  // (revisione di OPS-T04, 19/12/2026).
   const { lastArchivedAt, lastFailedAt } = walArchive;
-  if (lastFailedAt !== null && (lastArchivedAt === null || lastFailedAt.getTime() > lastArchivedAt.getTime())) {
+  if (lastFailedAt !== null && !(lastArchivedAt !== null && lastFailedAt.getTime() <= lastArchivedAt.getTime())) {
     failing.push('wal_archive');
   }
   if (

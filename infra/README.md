@@ -2768,8 +2768,8 @@ Su ciascun server, dopo i tre file. In Cloudflare, Email Routing della zona `foo
 Su ciascun server, per ultimo: nel gestore di password e nella copia sigillata (OPS-009) ci sono i valori nuovi dei tre file di quel server. Cioè la nota del punto 1 e la chiave di Brevo del punto 3, e in tutti e due un appunto su quali voci usano i tre file: la chiave `sk_test_` della sua sandbox, la chiave S3 dei file (`file-test` o `file-prod`), le password della nota `postgres.env · …` e l'indirizzo di `ADMIN_ALERT_EMAIL`. Rispondi a Claude «fatto», e Claude annota qui la data.
 
 Copia fuori linea di `app.env`, `worker.env` e `migrate.env`, nelle note `app.env e worker.env · test` e `app.env e worker.env · prod`, nelle voci delle chiavi e nella copia sigillata:
-- server di test: 27/11/2026;
-- produzione: 27/11/2026.
+- server di test: 27/11/2026; aggiornata il 19/12/2026 (OPS-T04): `HEALTH_TOKEN` nuovo, nella nota e nella copia sigillata, e l'appunto sul DSN di Sentry;
+- produzione: 27/11/2026; aggiornata il 19/12/2026 (OPS-T04, per BIL-T11): l'appunto sul token Openapi di produzione nella nota, e il token con la sua scadenza nella copia sigillata.
 
 ### BIL-T01
 
@@ -3067,6 +3067,10 @@ exit
 Il `mv` si fa solo se il conteggio è giusto (23 per `app.env`, 21 per `worker.env`), e allora compare «fatto». In `worker.env` la riga si copia da `app.env`, così il DSN si incolla una volta sola. Atteso: «app.env: fatto», «worker.env: fatto», poi subito «fine». Se manca un «fatto», o prima di «fine» compare una riga (un permesso diverso da `deploy 600`, cioè la copia è nata senza `umask 077`, oppure un file `.nuovo` rimasto), cancella i file `.nuovo` con `rm` e rifai dall'inizio.
 
 **Il controllo (Claude).** `ssh test bash /srv/app/infra/scripts/check-sentry-dsn.sh` (in produzione `prod`). Stampa tre righe «sì» o «no», mai il valore: lo stesso DSN nei due file, non un segnaposto, l'indirizzo d'ingestione nell'Unione europea (`….ingest.de.sentry.io`). Esce con 0 solo con tre «sì». Con un «no» si rifanno le righe qui sopra.
+
+**Ultimo passo: la copia fuori linea (OPS-009, utente).** Il DSN sta nella voce «Sentry DSN» del gestore di password e nella copia sigillata («Sentry (C1)»). Nella nota `app.env e worker.env · <server>` di quel server c'è l'appunto «`SENTRY_DSN`: nella voce «Sentry DSN»». Rispondi a Claude una riga per server, e Claude annota qui la data. In produzione questo passo chiude D1.
+- server di test: 19/12/2026 (appunto nella nota; DSN nella copia sigillata);
+- produzione: da fare con D1 (l'appunto nella nota `app.env e worker.env · prod`).
 
 ## Primo avvio completo (FON-T07b)
 
@@ -4078,13 +4082,13 @@ Valori (non segreti):
 2. Un progetto, piattaforma **Next.js**, per app, worker e browser, sui due server: gli ambienti `test` e `prod` li distingue `APP_ENV`. L'avviso proposto alla creazione («Alert me on every new issue», per email) va bene.
 3. Nelle impostazioni del progetto, «Security & Privacy»: «Prevent Storing of IP Addresses» acceso, «Data Scrubber» acceso, «Use Default Scrubbers» acceso. Sono una seconda difesa: i filtri veri stanno nel codice (`src/lib/sentry-scrub.ts`).
    Nella stessa pagina, «Advanced Data Scrubbing» › «Add Rule»: metodo «Remove», tipo «Anything», origine `$user.geo.**`, poi «Save». Sentry ricava città, regione e paese dall'indirizzo da cui arriva ogni evento, anche con «Prevent Storing of IP Addresses» acceso e anche se il browser chiede di non farlo (`infer_ip: "never"`): senza la regola, negli errori del browser resta il luogo di chi visita il sito (C8 del 18/12/2026). La regola vale solo per gli eventi che arrivano dopo.
-4. Il DSN: impostazioni del progetto › «Client Keys (DSN)» › il DSN della chiave predefinita. Si copia nel gestore di password, nella voce «Sentry DSN», e da lì nei file di ambiente («File di ambiente dei server», OPS-T04). La forma è `https://<chiave>@o<numero>.ingest.de.sentry.io/<numero>`: con `ingest.de` la regione è quella giusta.
+4. Il DSN: impostazioni del progetto › «Client Keys (DSN)» › il DSN della chiave predefinita. Si copia nel gestore di password, nella voce «Sentry DSN», e nella copia sigillata (OPS-009); da lì nei file di ambiente («File di ambiente dei server», OPS-T04). La forma è `https://<chiave>@o<numero>.ingest.de.sentry.io/<numero>`: con `ingest.de` la regione è quella giusta. Voce «Sentry DSN» creata il 18/12/2026; nella copia sigillata dal 19/12/2026.
 
 Detta a Claude una risposta per voce: la regione è l'Unione europea, il progetto esiste, le tre impostazioni sono accese, la regola `$user.geo.**` c'è. Le schermate non devono mostrare il DSN.
 
 ### Il timer `host-metrics` (C4, D3, Claude)
 
-`infra/scripts/host-metrics.sh`, ogni 5 minuti: misura l'uso del disco di `/var/lib/docker` (`df`) e della memoria (`/proc/meminfo`, `MemAvailable`) e lo registra in `ops_host_metrics` con `ops:record-host-metrics`, attraverso `/srv/app/dc run --rm --no-deps -T migrate`, dentro il blocco dei backup (`DC_LOCKED=1`): se un backup tiene il blocco per più di 4 minuti, la misura si salta con un avviso. Il controllo `disk` di `/api/health/deep` fallisce se l'ultima misura ha più di 60 minuti o il disco è oltre l'80 %. Come `deploy`, un comando alla volta (in produzione `prod` al posto di `test`):
+`infra/scripts/host-metrics.sh`, ogni 5 minuti: misura l'uso del disco di `/var/lib/docker` (`df`) e della memoria (`/proc/meminfo`, `MemAvailable`) e lo registra in `ops_host_metrics` con `ops:record-host-metrics`, attraverso `/srv/app/dc run --rm --no-deps -T migrate`, dentro il blocco dei backup (`DC_LOCKED=1`): se un backup tiene il blocco per più di 4 minuti, la misura si salta con un avviso. Il controllo `disk` di `/api/health/deep` fallisce se l'ultima misura ha più di 60 minuti o il disco è oltre l'80 %. **Limite noto:** un backup, o sul server di test la copia specchio delle 5:30 (`backup-mirror.sh`, che tiene il blocco per tutta la copia, fino a 3 ore), che tiene il blocco per più di circa 55 minuti fa saltare abbastanza misure da far fallire `disk`, anche con il disco in ordine: il controllo approfondito di UptimeRobot manda un avviso falso. Oggi le copie durano meno di un minuto (la prima copia completa 28 minuti, il 10/12/2026); da rivedere se backup o copie diventano così lunghi, per esempio con la misura fuori dal blocco. Come `deploy`, un comando alla volta (in produzione `prod` al posto di `test`):
 
 ```bash
 ssh test install -m 644 /srv/app/infra/systemd/host-metrics.service /srv/app/infra/systemd/host-metrics.timer .config/systemd/user/
@@ -4111,14 +4115,18 @@ Un aggiornamento delle due unità si installa con gli stessi comandi.
 
 Con `--prova-sentry` fa anche una quarta chiamata, con il token e `?sentry=prova`: l'app lancia l'errore di prova (atteso 500), che in Sentry arriva come «SentryTestError: Prova di Sentry (app, OPS-T04): [filtrato], codice [filtrato], /invito/[filtrato]».
 
+In produzione (D4) la risposta è 200 solo se ci sono anche una prova di ripristino riuscita da meno di 40 giorni e una copia specchio riuscita da meno di 48 ore. La prima prova di ripristino è dell'11/12/2026: se D4 si fa dopo il 20/01/2027 circa, prima si fa la prova mensile («Prova di ripristino mensile», M1–M18).
+
 ### Le prove di Sentry nel worker e nel browser (C7, C8)
 
 - **Worker (Claude).** `ssh test /srv/app/dc kill -s SIGUSR2 worker`, poi `ssh test /srv/app/dc ps worker`: il worker resta acceso, con lo stesso container e senza riavvii. In Sentry arriva «SentryTestError: Prova di Sentry (worker, OPS-T04): …», con `[filtrato]`.
+- **Errori di pg-boss nel worker.** Con il database fermo pg-boss segnala lo stesso errore ogni 2 secondi per coda. A Sentry ne arriva uno ogni 10 minuti, come «PgBossError: <messaggio>», con i tag `queue` e `code` quando ci sono; in «Additional Data», `similarErrorsSkipped` dice quanti errori uguali sono stati saltati dall'invio precedente. Nel registro del worker (`/srv/app/dc logs worker`) restano tutti.
+- **Promessa rifiutata senza gestione nel worker.** Il worker scrive «Worker: promessa rifiutata senza gestione, arresto (dettagli in Sentry).», manda l'errore a Sentry come fatale ed esce con 1; Docker lo riavvia (`restart: unless-stopped`).
 - **Browser (utente).** Apre `https://app.foondaco.it/accedi`, guarda il sorgente della pagina (Ctrl+U) e cerca `sentry-dsn`: risponde «sì» se c'è, senza copiarne il valore. Poi apre gli strumenti per sviluppatori (F12), scheda «Console», incolla la riga della lista di controllo (C8) e preme Invio. In Sentry arriva l'errore del browser, con `[filtrato]` al posto dell'email, del numero e del token.
 
 ### Il controllo esterno: UptimeRobot (C9–C13, D6, utente)
 
-Piano **Solo** (10 controlli, ogni 60 secondi), scelto il 17/12/2026; l'app di UptimeRobot sul telefono, con le notifiche accese, collegata allo stesso account (in «My Settings» › «Alert Contacts» compare il telefono). Per ciascun dominio cinque controlli di tipo «HTTP(s)», intervallo 60 secondi, regione Europa, avviso all'app del telefono dopo 1 minuto («Notify after»):
+Piano **Solo** (10 controlli, ogni 60 secondi), scelto il 17/12/2026. Gli avvisi sul telefono arrivano con **Telegram** (scelta dell'utente del 19/12/2026: sul suo Android le notifiche dell'app di UptimeRobot non si attivano, e la richiesta all'assistenza è aperta). Telegram si collega una volta sola all'account: «Integrations & API» nel menu a sinistra › Telegram › il collegamento o il codice QR aperto sul telefono › «Avvia» nella chat del robot di UptimeRobot; nell'elenco delle integrazioni compare «Telegram integration #1». Se un giorno l'app funzionerà, si potrà aggiungere anche lei («Notifications & reports» › «Push notifications»). Per ciascun dominio cinque controlli di tipo «HTTP(s)», intervallo 60 secondi, regione Europa, avviso dopo 1 minuto (qui sotto, «Gli avvisi»):
 
 | Nome del controllo | Indirizzo | Impostazioni in più |
 |---|---|---|
@@ -4130,13 +4138,18 @@ Piano **Solo** (10 controlli, ogni 60 secondi), scelto il 17/12/2026; l'app di U
 
 Il controllo `verifica-` chiede un sottodominio che non è un negozio: l'app risponde 404 con il certificato jolly (`*.<dominio>`), e così prova Caddy, il certificato jolly e il proxy dell'app senza dipendere da un negozio. Un 200 vuol dire che il sottodominio è diventato un negozio, o che Caddy risponde da solo: il controllo va «Down».
 
-**Il token per il controllo approfondito.** Dal tuo terminale, come `deploy` (`ssh -t test-admin sudo -iu deploy`, in produzione `prod-admin`): `grep '^HEALTH_TOKEN=' /srv/app/env/app.env | cut -d= -f2-`, si copia il valore nel campo dell'indirizzo di UptimeRobot, poi `clear` e `exit`. Il token non va nel gestore di password né altrove: se cambia, si corregge l'indirizzo del controllo.
+**Il token per il controllo approfondito.** È `HEALTH_TOKEN` di quel server: si copia dalla nota `app.env e worker.env · test` (in produzione `app.env e worker.env · prod`) del gestore di password, dove sta dal FON-T07b (punto 1 di «File di ambiente dei server»), e si incolla nel campo dell'indirizzo di UptimeRobot. Così non si stampa sul server. Se il token cambia, si aggiornano tutti e quattro, nell'ordine: il file `app.env` (con le righe di «File di ambiente dei server», poi `/srv/app/dc up -d --force-recreate app`), la nota, la copia sigillata, con la data in «Copia fuori linea di `app.env`…» (OPS-009), e l'indirizzo del controllo. Il 19/12/2026 il token del server di test è cambiato così (C9 di `docs/verifiche/ops-t04-esito.md`).
 
 **I nomi dei controlli.** Il modulo «New monitor» non ha un campo per il nome: UptimeRobot chiama il controllo con il suo indirizzo, e così nell'elenco (e negli avvisi) quello approfondito mostra il token. Subito dopo «Create monitor», prima di qualunque schermata, si apre «…» › «Edit» sulla riga del controllo e si scrive il nome della tabella; lo stesso per gli altri. Sul server di test il 19/12/2026 una schermata dell'elenco ha mostrato il token in chat, e `HEALTH_TOKEN` si è dovuto cambiare (`docs/verifiche/ops-t04-esito.md`, C9).
 
-**Gli avvisi.** Per ogni controllo, in «How will we notify you?»: «E-mail» (e il telefono, in produzione: l'app di UptimeRobot oppure Telegram, scelta dell'utente del 19/12/2026, perché sul suo Android le notifiche dell'app non si attivano) con «Delay notification» a 1 minuto (l'icona con le due frecce accanto a «No delay, no repeat»), senza «SMS message» né «Voice call», che consumano crediti. «Location to monitor from»: solo «Europe». «Advanced settings» › «HTTP method»: `GET`.
+**Gli avvisi.** Per ogni controllo («…» › «Edit» sulla sua riga, poi «Save changes» in fondo):
+- «How will we notify you?»: «E-mail» acceso con «Delay notification» a 1 minuto (l'icona con le due frecce accanto a «No delay, no repeat»; dopo il salvataggio la riga dice «Wait 1 min, no repeat»); «SMS message» e «Voice call» spenti, perché consumano crediti; «Push» spento finché le notifiche dell'app non funzionano;
+- scheda «Integrations & Team», in basso «Connect integrations»: «Telegram integration #1» spuntata, con lo stesso «Delay notification» a 1 minuto («Wait 1 min, no repeat»). Solo in produzione: dal server di test si toglie (C13);
+- «Location to monitor from»: solo «Europe». «Advanced settings» › «HTTP method»: `GET`.
 
-**Server di test, dopo le prove (C13).** I cinque controlli di `foondaco.it` restano, ma con il solo avviso per email: gli spegnimenti del server di test non devono suonare sul telefono.
+**Produzione (D6, utente).** I cinque controlli di `foondaco.com`, come nella tabella, con il nome dato subito («I nomi dei controlli») e gli avvisi come qui sopra, Telegram compreso. Poi si apre uno dei cinque, quello senza token (`foondaco.com verifica`), e si clicca «Test Notification» in alto a destra: su Telegram arriva un messaggio di prova. A Claude si detta una risposta per controllo, per esempio «`foondaco.com app`: Up, e-mail e Telegram con Wait 1 min», e l'ora del messaggio di prova. Niente schermate degli avvisi né di Telegram: quello del controllo approfondito può contenere il token.
+
+**Server di test, dopo le prove (C13).** I cinque controlli di `foondaco.it` restano, ma con il solo avviso per email: gli spegnimenti del server di test non devono suonare sul telefono. L'integrazione di Telegram resta nell'account, per la produzione.
 
 ## Strumenti sull'host
 

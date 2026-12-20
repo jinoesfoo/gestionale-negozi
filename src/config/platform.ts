@@ -118,8 +118,11 @@ export const platform = {
   invitationDays: 7,
 
   // --- Pannello (07 ADM-009) ---
-  /** URL del progetto nel pannello Sentry (non il DSN); se assente la pagina Sistema non mostra il link. */
-  sentryProjectUrl: undefined as string | undefined,
+  /**
+   * URL del progetto nel pannello Sentry (non il DSN); se assente la pagina Sistema non mostra il link. Il progetto
+   * javascript-nextjs dell'organizzazione foondaco (OPS-T04, 08 OPS-012).
+   */
+  sentryProjectUrl: 'https://foondaco.sentry.io/projects/javascript-nextjs/' as string | undefined,
 } as const;
 
 export type Platform = typeof platform;
