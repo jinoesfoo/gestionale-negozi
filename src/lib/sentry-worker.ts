@@ -141,8 +141,8 @@ function readPgBossError(error: unknown): PgBossErrorFields {
 /**
  * Il limite degli errori di pg-boss: restituisce la funzione per boss.on('error'). `now` dà il tempo in millisecondi
  * da un orologio monotono (nei test un orologio finto): il calcolo usa solo differenze, e l'ora di sistema può saltare
- * avanti o indietro (terza revisione di OPS-T04, W1). La finestra di 10 minuti ricomincia a ogni invio, con il conto
- * dei saltati a zero.
+ * avanti o indietro (terza revisione di OPS-T04, 20/12/2026). La finestra di 10 minuti ricomincia a ogni invio, con il
+ * conto dei saltati a zero.
  */
 export function createPgBossErrorReporter(now: () => number = () => performance.now()): (error: unknown) => void {
   const seen = new Map<string, { sentAt: number; skipped: number }>();

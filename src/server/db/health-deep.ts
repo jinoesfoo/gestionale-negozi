@@ -63,8 +63,9 @@ export async function readDeepHealthSnapshot(): Promise<DeepHealthSnapshot> {
     return await getDb().transaction(
       async (tx) => {
         // Il limite di 5 secondi di /api/health/deep abbandona solo la promessa: questo libera anche la connessione del
-        // pool, se una lettura aspetta un blocco o è lenta (rilettura anticipata di OPS-T04, B3). Lo applica il
-        // server, quindi con un database fermo o irraggiungibile la connessione resta occupata fino all'errore di rete.
+        // pool, se una lettura aspetta un blocco o è lenta (rilettura anticipata di OPS-T04, B3). Vale 5 secondi per
+        // ogni istruzione, e lo applica il server: con un database fermo o irraggiungibile la connessione resta
+        // occupata fino all'errore di rete.
         await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
         // Una connessione sola: le letture vanno una dopo l'altra. pg_stat_archiver ha sempre una riga.
         const clock = await tx.execute<ClockRow>(sql`
