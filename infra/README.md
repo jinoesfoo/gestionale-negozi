@@ -26,6 +26,7 @@ Convenzioni:
 14. [Dashboard Stripe, compresa la fattura di recupero (BIL-T01, BIL-T02, BIL-T11)](#dashboard-stripe)
 15. [Monitoraggio (OPS-T04)](#monitoraggio-ops-t04)
 16. [Strumenti sull'host (OPS-T01b, COL-T01)](#strumenti-sullhost)
+17. [Dipendenze e intestazioni di sicurezza (OPS-T09)](#dipendenze-e-intestazioni-di-sicurezza-ops-t09)
 
 ---
 
@@ -2481,10 +2482,10 @@ Copia fuori linea di `postgres.env`, nelle note `postgres.env · test` e `postgr
 `app.env`, `worker.env` e `migrate.env`, al posto dei file vuoti di DOM-T02, dagli esempi di `infra/env.example/`. L'utente li scrive su ciascun server al passo 3 di «Primo avvio completo (FON-T07b)», dopo i preparativi dei punti 1–3 qui sotto (D1–D5), che si fanno prima di cominciare sui server. Le sigle (D1, E8, …) sono le righe di `docs/verifiche/fon-t07b.md`; gli esiti vanno in `docs/verifiche/fon-t07b-esito.md`.
 
 Regole dei tre file:
-- ogni file ha esattamente i nomi del suo esempio, una riga per nome, nella forma `NOME=valore`, senza apici, spazi o commenti in coda, tranne le due facoltative (sotto): 20 righe in `app.env`, 21 in `worker.env`, 14 in `migrate.env`. `migrate.env` ha anche `DATABASE_JOBS_URL` e `ISOLATION_APP_DATABASE_URL`, per `jobs:send` (C26) e `isolation-check` (C12). Lo controlla `check-env-app.sh` (punto 5);
+- ogni file ha esattamente i nomi del suo esempio, una riga per nome, nella forma `NOME=valore`, senza apici, spazi o commenti in coda, tranne la facoltativa di `migrate.env` (sotto): 23 righe in `app.env` (20 prima di BIL-T11), 21 in `worker.env`, 14 in `migrate.env`. `migrate.env` ha anche `DATABASE_JOBS_URL` e `ISOLATION_APP_DATABASE_URL`, per `jobs:send` (C26) e `isolation-check` (C12). Lo controlla `check-env-app.sh` (punto 5);
 - nessun valore con `CAMBIA`, e valori veri fin dal primo avvio, compresi `HEALTH_TOKEN` (OPS-T04 scrive solo `SENTRY_DSN`) e, in tutti e tre i file, la chiave `sk_test_` della sandbox Stripe di quel server;
-- i segnaposto dell'avvio iniziale (01 §Variabili d'ambiente), che iniziano con `placeholder`, solo in `STRIPE_WEBHOOK_SECRET` (fino a BIL-T02), `SENTRY_DSN` (fino a OPS-T04), `SDI_PROVIDER`, `SDI_API_KEY` e `SDI_API_URL` (fino a BIL-T11);
-- le facoltative ancora senza valore come nell'esempio, `NOME="" # facoltativa`: `STRIPE_PORTAL_CONFIGURATION_ID` in `app.env` (fino a BIL-T01) e `STRIPE_TEST_CLOCK_SETUP` in `migrate.env`;
+- i segnaposto dell'avvio iniziale (01 §Variabili d'ambiente), che iniziano con `placeholder`, erano in `STRIPE_WEBHOOK_SECRET` (fino a BIL-T02), `SENTRY_DSN` (fino a OPS-T04), `SDI_PROVIDER`, `SDI_API_KEY` e `SDI_API_URL` (fino a BIL-T11). Dal 21/12/2026 restano solo `SDI_API_KEY` e `SDI_API_URL` del server di test, con `SDI_PROVIDER=fake`, fino alla partita IVA (sottosezione BIL-T11): i blocchi del punto 4 scrivono i valori veri (correzione di OPS-T09);
+- la facoltativa ancora senza valore come nell'esempio, `NOME="" # facoltativa`: `STRIPE_TEST_CLOCK_SETUP` in `migrate.env`. `STRIPE_PORTAL_CONFIGURATION_ID` in `app.env` lo era fino a BIL-T01: ora ha l'id del portale di quel server;
 - permessi 600 e proprietario `deploy`: si scrivono come `deploy`, con `umask 077`.
 
 Valori di ciascun server, che non sono segreti:
@@ -2571,10 +2572,11 @@ unset HISTFILE                # e all'uscita non scrive la cronologia
 
 Le ultime due righe, come nel terminale delle chiavi di OPS-T03, fanno sì che nulla di questa sessione resti nella cronologia del server (`/home/deploy/.bash_history`), che Claude, come `deploy`, potrebbe leggere: neanche una riga incollata per errore al posto di un comando.
 
-Ogni file si scrive in una copia `.nuovo`, che poi prende il posto del file vuoto con `mv`: così nessun programma legge mai un file a metà (`docs/due-postazioni.md`, «Variabili e valori dei server»). Tre modi di scrivere una riga:
+Ogni file si scrive in una copia `.nuovo`, che poi prende il posto del file vuoto con `mv`: così nessun programma legge mai un file a metà (`docs/due-postazioni.md`, «Variabili e valori dei server»). Quattro modi di scrivere una riga:
 - **righe senza segreti**: un `printf` con il valore scritto nel comando. Dove il valore cambia fra i server ci sono due righe, «solo sul server di test» e «solo in produzione»: si lancia solo quella del server su cui sei;
 - **righe del punto 1**, dalla nota `app.env e worker.env · test` (in produzione `… · prod`): `read -rs V`, e un `printf` che scrive il nome e il valore incollato. Va bene incollare la riga intera `NOME=valore` (triplo clic sulla riga) oppure il solo valore: `${V#NOME=}` toglie il nome, se c'è. Sul server di test (27/11/2026) il primo comando voleva la riga intera, l'utente aveva incollato i soli valori, e nel file mancavano i nomi. Un valore base64, che finisce con `=`, si seleziona trascinando dal primo carattere all'ultimo `=`, oppure con la riga intera: il doppio clic si fermerebbe a `+`, `/` o `=`;
-- **gli altri segreti**: `read -rs V`, e un `printf` che scrive la riga intera, con il nome e, negli indirizzi del database, le parti fisse attorno alla password. Le password vengono dalla nota `postgres.env · test` (in produzione `postgres.env · prod`), dalla riga che dice il commento, e le chiavi S3 dalla voce della chiave dei file. Per questi valori va bene la riga intera della nota, `Etichetta: valore` (triplo clic), perché `${V#*: }` toglie l'etichetta e i due punti, oppure il solo valore. Sul server di test (27/11/2026), con il doppio clic, la Secret key S3 risultava diversa nei tre file. Con la riga intera e `${V#*: }` è venuta uguale, di 40 caratteri. Le chiavi Stripe e Brevo vengono dalle loro voci, con il pulsante di copia del campo.
+- **gli altri segreti**: `read -rs V`, e un `printf` che scrive la riga intera, con il nome e, negli indirizzi del database, le parti fisse attorno alla password. Le password vengono dalla nota `postgres.env · test` (in produzione `postgres.env · prod`), dalla riga che dice il commento, e le chiavi S3 dalla voce della chiave dei file. Per questi valori va bene la riga intera della nota, `Etichetta: valore` (triplo clic), perché `${V#*: }` toglie l'etichetta e i due punti, oppure il solo valore. Sul server di test (27/11/2026), con il doppio clic, la Secret key S3 risultava diversa nei tre file. Con la riga intera e `${V#*: }` è venuta uguale, di 40 caratteri. Le chiavi Stripe e Brevo vengono dalle loro voci, con il pulsante di copia del campo, e così il segreto `whsec_` dei webhook (voce della sandbox del server), il DSN di Sentry (voce «Sentry DSN») e, solo in produzione, il token di Openapi (voce «Openapi sandbox · server di produzione»); per questi tre va bene anche la riga intera `NOME=valore`, perché `${V#NOME=}` toglie il nome;
+- **le righe uguali nei due file**: in `worker.env` le tre righe `SDI_` e `SENTRY_DSN` si copiano da `app.env` con `grep`, che non le mostra. Così ogni segreto si incolla una volta sola, e `app.env` si scrive per primo. Per riscrivere solo `worker.env`, `app.env` deve avere già le righe giuste: i controlli in fondo ai due blocchi ne guardano la forma, e Claude lancia poi `check-sentry-dsn.sh` (sottosezione OPS-T04). `check-env-app.sh` non confronta queste righe fra i due file.
 
 Dopo ogni `read` il terminale aspetta: incolli (il valore non si vede) e premi Invio; se la riga incollata va a capo da sola, il `read` è già finito, e un Invio in più non fa nulla. Prima di copiare, guarda che nella nota sia selezionata una riga sola. Se ne incolli più di una, il `read` prende solo la prima, e le altre la shell le esegue come comandi: una riga `NOME=valore` passa in silenzio, altre danno un errore. Allora fermati, senza schermate: di' a Claude che hai incollato più righe, senza valori, e riscrivi la copia `.nuovo` dal primo `printf`, quello con `>`, che la ricomincia da capo. Con `set +o history` e `unset HISTFILE` quelle righe non restano nella cronologia. `ADMIN_ALERT_EMAIL` si scrive con `read -r E`, senza `-s`: l'indirizzo non è un segreto, quindi si vede mentre lo scrivi, come `ACME_EMAIL` in DOM-T02. Deve essere lo stesso nei tre file.
 
@@ -2589,20 +2591,27 @@ read -rs V && printf 'BETTER_AUTH_SECRET=%s\n' "${V#BETTER_AUTH_SECRET=}" >> /sr
 read -rs V && printf 'JOB_PAYLOAD_KEY=%s\n' "${V#JOB_PAYLOAD_KEY=}" >> /srv/app/env/app.env.nuovo && unset V        # JOB_PAYLOAD_KEY, dalla nota del punto 1
 read -rs V && printf 'SHOP_SECRETS_KEY=%s\n' "${V#SHOP_SECRETS_KEY=}" >> /srv/app/env/app.env.nuovo && unset V        # SHOP_SECRETS_KEY, dalla nota del punto 1
 read -rs V && printf 'STRIPE_SECRET_KEY=%s\n' "$V" >> /srv/app/env/app.env.nuovo && unset V          # la chiave sk_test_ della sandbox di questo server
-printf 'STRIPE_WEBHOOK_SECRET=placeholder-stripe-webhook\n' >> /srv/app/env/app.env.nuovo
-printf '%s\n' 'STRIPE_PORTAL_CONFIGURATION_ID="" # facoltativa' >> /srv/app/env/app.env.nuovo
+read -rs V && printf 'STRIPE_WEBHOOK_SECRET=%s\n' "${V#STRIPE_WEBHOOK_SECRET=}" >> /srv/app/env/app.env.nuovo && unset V        # il segreto whsec_ dei webhook, dalla voce della sandbox di questo server (BIL-T02)
+printf 'STRIPE_PORTAL_CONFIGURATION_ID=bpc_1UirtaPSPPQPeftnBV1sZbsQ\n' >> /srv/app/env/app.env.nuovo     # solo sul server di test (BIL-T01)
+printf 'STRIPE_PORTAL_CONFIGURATION_ID=bpc_1UiscIAEUZRXDGkzek1WWPNE\n' >> /srv/app/env/app.env.nuovo     # solo in produzione (BIL-T01)
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file-test\n' >> /srv/app/env/app.env.nuovo    # solo sul server di test
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file\n' >> /srv/app/env/app.env.nuovo         # solo in produzione
 read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V           # Access key della chiave S3 dei file
 read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "${V#*: }" >> /srv/app/env/app.env.nuovo && unset V       # Secret key della stessa voce
 read -rs V && printf 'EMAIL_WEBHOOK_TOKEN=%s\n' "${V#EMAIL_WEBHOOK_TOKEN=}" >> /srv/app/env/app.env.nuovo && unset V        # EMAIL_WEBHOOK_TOKEN, dalla nota del punto 1
-printf 'SENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/app.env.nuovo
+read -rs V && printf 'SENTRY_DSN=%s\n' "${V#SENTRY_DSN=}" >> /srv/app/env/app.env.nuovo && unset V        # il DSN di Sentry, dalla voce «Sentry DSN» (OPS-T04)
 read -rs V && printf 'HEALTH_TOKEN=%s\n' "${V#HEALTH_TOKEN=}" >> /srv/app/env/app.env.nuovo && unset V        # HEALTH_TOKEN, dalla nota del punto 1
 read -r E && printf 'ADMIN_ALERT_EMAIL=%s\n' "$E" >> /srv/app/env/app.env.nuovo && unset E
+printf 'SDI_PROVIDER=fake\nSDI_API_KEY=placeholder-sdi-key\nSDI_API_URL=placeholder-sdi-url\n' >> /srv/app/env/app.env.nuovo     # solo sul server di test, fino alla partita IVA (BIL-T11)
+printf 'SDI_PROVIDER=openapi\nSDI_API_URL=https://test.invoice.openapi.com\n' >> /srv/app/env/app.env.nuovo                     # solo in produzione (BIL-T11)
+read -rs V && printf 'SDI_API_KEY=%s\n' "${V#SDI_API_KEY=}" >> /srv/app/env/app.env.nuovo && unset V        # solo in produzione: il token di Openapi, dalla voce «Openapi sandbox · server di produzione»
 stat -c '%U %a %n' /srv/app/env/app.env.nuovo                     # deploy 600
-grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20: una riga per nome dell'esempio
-grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo | sort | uniq -c   # 20 nomi, ciascuno con 1 davanti: mostra solo i nomi
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 23: una riga per nome dell'esempio
+grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo | sort | uniq -c   # 23 nomi, ciascuno con 1 davanti: mostra solo i nomi
 grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo                   # 0: nessuna riga senza nome
+grep -qxE 'STRIPE_WEBHOOK_SECRET=whsec_[A-Za-z0-9]+' /srv/app/env/app.env.nuovo || echo 'forma del segreto sbagliata'
+grep -qxE 'SENTRY_DSN=https://[A-Za-z0-9]+@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+' /srv/app/env/app.env.nuovo || echo 'forma del DSN sbagliata'
+grep -qxE 'SDI_API_KEY=[A-Za-z0-9._~-]{16,}' /srv/app/env/app.env.nuovo || echo 'forma del token sbagliata'   # solo in produzione
 mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
 ```
 
@@ -2616,19 +2625,22 @@ read -rs V && printf 'DATABASE_JOBS_URL=postgres://app_jobs:%s@postgres:5432/app
 read -rs V && printf 'JOB_PAYLOAD_KEY=%s\n' "${V#JOB_PAYLOAD_KEY=}" >> /srv/app/env/worker.env.nuovo && unset V        # JOB_PAYLOAD_KEY, dalla nota del punto 1
 read -rs V && printf 'SHOP_SECRETS_KEY=%s\n' "${V#SHOP_SECRETS_KEY=}" >> /srv/app/env/worker.env.nuovo && unset V        # SHOP_SECRETS_KEY, dalla nota del punto 1
 read -rs V && printf 'STRIPE_SECRET_KEY=%s\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V          # la chiave sk_test_ della sandbox di questo server
-printf 'SDI_PROVIDER=placeholder-sdi\nSDI_API_KEY=placeholder-sdi-key\nSDI_API_URL=placeholder-sdi-url\n' >> /srv/app/env/worker.env.nuovo
+grep '^SDI_' /srv/app/env/app.env >> /srv/app/env/worker.env.nuovo     # le tre righe SDI_ di app.env, scritto prima (BIL-T11)
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file-test\n' >> /srv/app/env/worker.env.nuovo    # solo sul server di test
 printf 'S3_ENDPOINT=https://fsn1.your-objectstorage.com\nS3_REGION=fsn1\nS3_BUCKET=foondaco-file\n' >> /srv/app/env/worker.env.nuovo         # solo in produzione
 read -rs V && printf 'S3_ACCESS_KEY_ID=%s\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V           # Access key della chiave S3 dei file
 read -rs V && printf 'S3_SECRET_ACCESS_KEY=%s\n' "${V#*: }" >> /srv/app/env/worker.env.nuovo && unset V       # Secret key della stessa voce
 read -rs V && printf 'EMAIL_API_KEY=%s\n' "$V" >> /srv/app/env/worker.env.nuovo && unset V              # la chiave di Brevo di questo server (D4)
-printf 'EMAIL_FROM=noreply@foondaco.it\nEMAIL_PROVIDER=brevo\nSENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/worker.env.nuovo      # solo sul server di test
-printf 'EMAIL_FROM=noreply@foondaco.com\nEMAIL_PROVIDER=brevo\nSENTRY_DSN=placeholder-sentry-dsn\n' >> /srv/app/env/worker.env.nuovo     # solo in produzione
+printf 'EMAIL_FROM=noreply@foondaco.it\nEMAIL_PROVIDER=brevo\n' >> /srv/app/env/worker.env.nuovo      # solo sul server di test
+printf 'EMAIL_FROM=noreply@foondaco.com\nEMAIL_PROVIDER=brevo\n' >> /srv/app/env/worker.env.nuovo     # solo in produzione
+grep '^SENTRY_DSN=' /srv/app/env/app.env >> /srv/app/env/worker.env.nuovo     # il DSN di app.env (OPS-T04)
 read -r E && printf 'ADMIN_ALERT_EMAIL=%s\n' "$E" >> /srv/app/env/worker.env.nuovo && unset E
 stat -c '%U %a %n' /srv/app/env/worker.env.nuovo                  # deploy 600
 grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/worker.env.nuovo      # 21: una riga per nome dell'esempio
 grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/worker.env.nuovo | sort | uniq -c   # 21 nomi, ciascuno con 1 davanti: mostra solo i nomi
 grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/worker.env.nuovo                   # 0: nessuna riga senza nome
+grep '^SDI_' /srv/app/env/worker.env.nuovo | cmp -s - <(grep '^SDI_' /srv/app/env/app.env) || echo 'righe SDI diverse nei due file'
+grep '^SENTRY_DSN=' /srv/app/env/worker.env.nuovo | cmp -s - <(grep '^SENTRY_DSN=' /srv/app/env/app.env) || echo 'DSN diverso nei due file'
 mv /srv/app/env/worker.env.nuovo /srv/app/env/worker.env
 ```
 
@@ -2655,7 +2667,7 @@ mv /srv/app/env/migrate.env.nuovo /srv/app/env/migrate.env
 exit
 ```
 
-L'utente detta a Claude le risposte dei quattro controlli, `stat`, il conteggio, l'elenco dei nomi (con quante volte compare ciascuno, mai un valore) e il conteggio delle righe senza nome, poi «fatto»: una risposta per file (E8, E9, E10). Se un numero è diverso, la copia si riscrive dal primo `printf`, quello con `>`, che la ricomincia da capo; il `mv` solo dopo. Nessun valore in chat né in una schermata.
+L'utente detta a Claude le risposte dei quattro controlli, `stat`, il conteggio, l'elenco dei nomi (con quante volte compare ciascuno, mai un valore) e il conteggio delle righe senza nome, poi «fatto»: una risposta per file (E8, E9, E10). Se un numero è diverso, la copia si riscrive dal primo `printf`, quello con `>`, che la ricomincia da capo; il `mv` solo dopo. Lo stesso se compare una delle righe dei controlli della forma, in fondo ai blocchi di `app.env` e di `worker.env`: `forma del segreto sbagliata`, `forma del DSN sbagliata`, `forma del token sbagliata` (solo in produzione), `righe SDI diverse nei due file` o `DSN diverso nei due file`. Quei controlli non stampano mai un valore, e senza errori non stampano niente. Nessun valore in chat né in una schermata. Dopo `app.env` e `worker.env` Claude lancia anche `check-sentry-dsn.sh` (sottosezione OPS-T04, «Il controllo»). Sul server di test le righe `SDI_` sono quelle del fornitore finto fino alla partita IVA; dopo si scrivono come in produzione, con il token del server di test (sottosezione BIL-T11). I due blocchi sono stati corretti il 21/12/2026 (OPS-T09): prima scrivevano i segnaposto dell'avvio iniziale e la facoltativa del portale vuota.
 
 #### 5. Controllo dei tre file: `check-env-app.sh` (E11, Claude)
 
@@ -2695,11 +2707,11 @@ grep -v '^NOME=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
 poi il comando di quella variabile, preso dal blocco del file al punto 4, che aggiunge la riga in fondo alla copia; poi:
 
 ```bash
-grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20 per app.env, 21 per worker.env, 14 per migrate.env
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 23 per app.env, 21 per worker.env, 14 per migrate.env
 mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
 ```
 
-`grep -v` copia tutte le righe tranne quelle di quel nome, senza mostrarle. Per due nomi insieme: `grep -vE '^(S3_ACCESS_KEY_ID|S3_SECRET_ACCESS_KEY)='`. Una riga senza segreti si riscrive con un `printf` della sola riga e `>>`, per esempio `printf 'S3_BUCKET=foondaco-file-test\n' >> /srv/app/env/app.env.nuovo`: i `printf` del blocco che scrivono più righe ripeterebbero le altre, e quelli con `>` cancellerebbero la copia.
+`grep -v` copia tutte le righe tranne quelle di quel nome, senza mostrarle. Per due nomi insieme: `grep -vE '^(S3_ACCESS_KEY_ID|S3_SECRET_ACCESS_KEY)='`. Una riga senza segreti si riscrive con un `printf` della sola riga e `>>`, per esempio `printf 'S3_BUCKET=foondaco-file-test\n' >> /srv/app/env/app.env.nuovo`: i `printf` del blocco che scrivono più righe ripeterebbero le altre, e quelli con `>` cancellerebbero la copia. Per alcune righe c'è una sottosezione apposta, con il controllo della forma, e si usa quella: `STRIPE_PORTAL_CONFIGURATION_ID` (BIL-T01), `STRIPE_WEBHOOK_SECRET` (BIL-T02, poi il riavvio di `app` che dice), le righe `SDI_` (BIL-T11) e `SENTRY_DSN` (OPS-T04); le ultime due scrivono insieme `app.env` e `worker.env`.
 
 Fanno eccezione, e lì ci si ferma (Claude annota l'esito, e il passo successivo si decide con l'utente):
 - `fallito: deploy-env: …`, che esce da sola, senza il conteggio: `/srv/app/deploy-env` non è quello di DOM-T02;
@@ -2783,11 +2795,11 @@ whoami                        # deploy
 umask 077
 grep -v '^STRIPE_PORTAL_CONFIGURATION_ID=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
 printf 'STRIPE_PORTAL_CONFIGURATION_ID=%s\n' 'bpc_…' >> /srv/app/env/app.env.nuovo
-grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 20: una riga per nome dell'esempio
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo         # 23 (20 prima di BIL-T11): una riga per nome dell'esempio
 mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
 ```
 
-`grep -v` copia tutte le righe tranne la facoltativa vuota (`STRIPE_PORTAL_CONFIGURATION_ID="" # facoltativa`), senza mostrarle; il `printf` aggiunge in fondo quella con l'id. Il valore non è un segreto: niente `read -s` e niente cronologia da spegnere. Se il conteggio non è 20 non fare il `mv`: ricomincia dal `grep -v`, che riscrive la copia da capo.
+`grep -v` copia tutte le righe tranne quella del portale (la facoltativa vuota, `STRIPE_PORTAL_CONFIGURATION_ID="" # facoltativa`, oppure l'id di prima), senza mostrarle; il `printf` aggiunge in fondo quella con l'id. Il valore non è un segreto: niente `read -s` e niente cronologia da spegnere. Se il conteggio non è 23 (20 prima di BIL-T11) non fare il `mv`: ricomincia dal `grep -v`, che riscrive la copia da capo.
 
 **Il controllo della forma.** Subito dopo, nella stessa shell:
 
@@ -2795,7 +2807,7 @@ mv /srv/app/env/app.env.nuovo /srv/app/env/app.env
 stat -c '%U %a' /srv/app/env/app.env | grep -vx 'deploy 600'
 grep -c '^STRIPE_PORTAL_CONFIGURATION_ID=' /srv/app/env/app.env | grep -vx 1
 grep '^STRIPE_PORTAL_CONFIGURATION_ID=' /srv/app/env/app.env | grep -vxE 'STRIPE_PORTAL_CONFIGURATION_ID=bpc_[A-Za-z0-9]+'
-grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env | grep -vx 20
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env | grep -vx 23
 echo 'fine del controllo'
 exit
 ```
@@ -2807,14 +2819,16 @@ Atteso: nessuna riga prima di `fine del controllo`. Le altre righe di `app.env` 
 | proprietario e permessi diversi da `deploy 600` | la copia è nata senza `umask 077`: rifai i comandi della riga dall'inizio |
 | un numero diverso da `1` | la riga manca (`0`) o è ripetuta: rifai i comandi della riga |
 | la riga `STRIPE_PORTAL_CONFIGURATION_ID=…` | l'id non ha la forma `bpc_` seguito da lettere e cifre (apici, spazi, un pezzo mancante): rifai i comandi della riga, con l'id ricopiato dal messaggio di Claude |
-| un numero diverso da `20` | il file ha perso o guadagnato righe: fermati e dillo a Claude |
+| un numero diverso da `23` (`20` prima di BIL-T11) | il file ha perso o guadagnato righe: fermati e dillo a Claude |
 
 `check-env-app.sh` accetta la facoltativa compilata («Una riga riscritta» non serve). Il valore lo legge solo il portale clienti, che arriva con BIL-T06: `app` lo riceve quando il suo container viene ricreato, cioè al primo rilascio con un'immagine nuova, e non serve riavviarla adesso.
 
 Id delle configurazioni del portale (non sono segreti), uno per sandbox:
 - `sviluppo-yoo` (in `.env.app` di yoo): `bpc_1Uih9hAr21duWj6262dO9Okf`, 03/12/2026;
-- server di test, sandbox `server-test`: da scrivere dopo R1;
-- produzione, sandbox `server-prod`: da scrivere dopo R5.
+- server di test, sandbox `server-test`: `bpc_1UirtaPSPPQPeftnBV1sZbsQ`, 04/12/2026 (R1, R2);
+- produzione, sandbox `server-prod`: `bpc_1UiscIAEUZRXDGkzek1WWPNE`, 04/12/2026 (R5, R6).
+
+Gli id dei due server stanno anche nel blocco di `app.env` di FON-T07b (punto 4), che li riscrive con il file intero (OPS-T09, 21/12/2026). Dopo `stripe:seed --live` l'id della produzione cambia: va cambiato qui e in quel blocco.
 
 ### BIL-T02
 
@@ -3076,11 +3090,11 @@ Il blocco non ha `exit`: si resta come `deploy` finché non si è fatto il passo
 
 **Il controllo (Claude).** `ssh test bash /srv/app/infra/scripts/check-sentry-dsn.sh` (in produzione `prod`). Stampa tre righe «sì» o «no», mai il valore: lo stesso DSN nei due file, non un segnaposto, l'indirizzo d'ingestione nell'Unione europea (`….ingest.de.sentry.io`). Esce con 0 solo con tre «sì». Con un «no» si rifanno le righe qui sopra.
 
-**Dopo una riscrittura dei file.** I blocchi del punto 4 di FON-T07b, che la tabella di `check-env-app.sh` indica per riscrivere un file intero, scrivono ancora il segnaposto `placeholder-sentry-dsn`, e «Una riga riscritta» prende i comandi da lì. `check-env-app.sh` e l'app accettano il segnaposto, quindi Sentry si spegnerebbe senza avvisi. Dopo una riscrittura di `app.env` o di `worker.env` si rifanno le righe qui sopra, e Claude lancia `check-sentry-dsn.sh` (terza revisione di OPS-T04, 20/12/2026).
+**Dopo una riscrittura dei file.** Fino al 21/12/2026 i blocchi del punto 4 di FON-T07b, che la tabella di `check-env-app.sh` indica per riscrivere un file intero, scrivevano il segnaposto `placeholder-sentry-dsn`, che `check-env-app.sh` e l'app accettano: Sentry si sarebbe spento senza avvisi (terza revisione di OPS-T04, 20/12/2026). OPS-T09 li ha corretti: ora scrivono il DSN vero, con lo stesso controllo della forma. Dopo una riscrittura di `app.env` o di `worker.env` Claude lancia comunque `check-sentry-dsn.sh`.
 
 **Ultimo passo: la copia fuori linea (OPS-009, utente).** Il DSN sta nella voce «Sentry DSN» del gestore di password e nella copia sigillata («Sentry (C1)»). Nella nota `app.env e worker.env · <server>` di quel server c'è l'appunto «`SENTRY_DSN`: nella voce «Sentry DSN»». Rispondi a Claude una riga per server, e Claude annota qui la data. In produzione questo passo chiude D1.
 - server di test: 19/12/2026 (appunto nella nota; DSN nella copia sigillata);
-- produzione: da fare con D1 (l'appunto nella nota `app.env e worker.env · prod`).
+- produzione: 21/12/2026 (appunto nella nota `app.env e worker.env · prod`, D1; DSN nella copia sigillata dal 19/12/2026). Scritta da OPS-T09, perché in chiusura OPS-T04 non modificava il README.
 
 ## Primo avvio completo (FON-T07b)
 
@@ -3774,7 +3788,7 @@ Il secondo comando ricava la chiave pubblica da quella privata e ne stampa l'imp
 
 ### Limiti
 
-- GHCR non ha tag immutabili: il flusso di un ramo, che ha `packages: write`, potrebbe riscrivere `app:<sha>` e `tested-<sha>`. La regola `rilasci` e l'approvazione decidono quale SHA va in produzione, non il contenuto della sua immagine; in produzione `deploy.sh` controlla almeno che `app:<sha>` e `app:tested-<sha>` siano la stessa immagine. Le attestazioni firmate arrivano con OPS-T09 (D15).
+- GHCR non ha tag immutabili: il flusso di un ramo, che ha `packages: write`, potrebbe riscrivere `app:<sha>` e `tested-<sha>`. La regola `rilasci` e l'approvazione decidono quale SHA va in produzione, non il contenuto della sua immagine; in produzione `deploy.sh` controlla almeno che `app:<sha>` e `app:tested-<sha>` siano la stessa immagine. Le attestazioni firmate (D15) sono rinviate a dopo la fase 0, prima di dare a un altro account il permesso di scrittura sul repository (`specs/10-rinviato.md` §8; piano di OPS-T09, 21/12/2026).
 - Con la regola `controlli`, in un'emergenza nessuno unisce finché l'utente non la spegne («Regole e ambienti di GitHub», sopra).
 - Docker Hub e i pacchetti Debian non fissati possono dare un rosso che non dipende dal codice: si rilancia.
 
@@ -4236,3 +4250,45 @@ Poi, come `deploy` (C1, ultima parte): `ssh -t test-admin sudo -iu deploy`, `rcl
 ### COL-T01
 
 _Da scrivere in COL-T01:_ versione di `k6` da installare (utente, con `admin-personale`).
+
+## Dipendenze e intestazioni di sicurezza (OPS-T09)
+
+### OPS-T09
+
+Da OPS-T09 (08 OPS-040, OPS-041, OPS-042; note del piano di OPS-T09). Le sigle C1, D3, … sono le righe di `docs/verifiche/ops-t09.md`; gli esiti vanno in `docs/verifiche/ops-t09-esito.md`.
+
+**Le intestazioni di sicurezza (OPS-040).** Le scrive l'app, non Caddy: `src/proxy.ts`, con i valori preparati da `src/server/ops/security-headers.ts`, su ogni risposta che passa dal proxy, cioè tutte tranne `/_next/static/…` e `/_next/image`. Sono `Content-Security-Policy`, con un nonce nuovo a ogni richiesta, `X-Content-Type-Options`, `Referrer-Policy` e `Permissions-Policy`. `Strict-Transport-Security` resta di Caddy («Caddy e certificati»), e il Caddyfile non cambia.
+- La CSP ammette, oltre al sito stesso: le immagini dell'archivio dei file (da `S3_ENDPOINT` e `S3_BUCKET`), l'invio degli errori del browser all'indirizzo d'ingestione di Sentry (da `SENTRY_DSN`, senza la chiave) e le pagine di Stripe (Checkout, portale clienti, fatture) come destinazione dei moduli.
+- I valori vengono dall'ambiente di `app`, letto a ogni richiesta: un bucket o un DSN cambiati valgono dopo la ricreazione di `app`. Con il DSN segnaposto l'invio a Sentry non è ammesso, e non serve.
+- Un servizio esterno nuovo nelle pagine (uno script, un'immagine, un carattere, una chiamata dal browser) va aggiunto al modulo, con un compito: altrimenti il browser lo blocca, e nella console compare un messaggio con «Content Security Policy» o «Refused to».
+- Il controllo sui server lo fa Claude, con `curl` dal suo computer (C2, C3 e D4): le intestazioni non contengono segreti. L'indirizzo d'ingestione di Sentry lo confronta con quello della pagina senza stamparlo, e risponde «sì» o «no».
+
+**I cookie (OPS-041).** Non cambiano: erano già `__Host-`, `Secure`, `HttpOnly` e `SameSite=Lax`. OPS-T09 aggiunge solo la prova end-to-end che legge ogni `Set-Cookie` dei login e delle uscite (`tests/e2e/cookies.spec.ts`). Un difetto trovato lì è una correzione di joo (`docs/due-postazioni.md`, OPS-T09).
+
+**Il controllo delle dipendenze nella CI (OPS-042).** Nel job `controlli` di `.github/workflows/ci.yml`, subito dopo l'installazione, il passo «Vulnerabilità delle dipendenze» lancia `pnpm audit --prod --audit-level high`. È rosso se una dipendenza che va in produzione ha una vulnerabilità alta o critica conosciuta. Le dipendenze di sviluppo non contano: il 21/12/2026 tre segnalazioni di `cross-spawn`, che valgono solo su Windows, toccano solo quelle. Che cosa si fa quando è rosso lo dice `docs/due-postazioni.md`, «Pull request automatiche delle dipendenze»: prima l'aggiornamento di sicurezza, se esiste; altrimenti un'eccezione.
+
+**Un'eccezione (utente, con Claude).** Sta in `pnpm-workspace.yaml`, sotto `audit.ignore`, mai nel comando di `ci.yml` né in `.npmrc`: pnpm 12 la legge solo da lì (esito del [VERIFICA] di OPS-T09, A3). Claude legge nel registro della CI l'id della vulnerabilità (`GHSA-…`) e il pacchetto, e scrive all'utente il testo da incollare, con la data e il motivo. L'utente:
+1. Sul sito di GitHub apre il repository, poi il file `pnpm-workspace.yaml` sul ramo `main`, e clicca la matita («Edit this file»).
+2. In fondo al file incolla il testo di Claude, che la prima volta ha questa forma:
+   ```yaml
+   # Eccezioni di pnpm audit (OPS-042; infra/README.md, «Dipendenze e intestazioni di sicurezza»).
+   audit:
+     ignore:
+       # <data>: <pacchetto>, <motivo>; si toglie con l'aggiornamento che lo corregge
+       - GHSA-xxxx-xxxx-xxxx
+   ```
+   Dalla seconda eccezione in poi si aggiungono solo le due righe del commento e dell'id, sotto `ignore:`, con gli stessi spazi.
+3. Clicca «Commit changes…», sceglie «Create a new branch for this commit and start a pull request», con il nome che dice Claude (per esempio `audit-eccezione-2027-01-15`), poi «Propose changes» e «Create pull request».
+4. Quando la CI è verde, la unisce con «Squash and merge», prima delle pull request dei compiti.
+
+L'eccezione si toglie allo stesso modo, cancellando le sue due righe, quando arriva l'aggiornamento che corregge la vulnerabilità, oppure con il compito che aggiorna la dipendenza.
+
+**Gli aggiornamenti automatici (OPS-042).** `.github/dependabot.yml`: Dependabot controlla ogni lunedì alle 6 le dipendenze npm e le azioni di GitHub, e apre al più una pull request per ciascuno dei due, con tutti gli aggiornamenti raggruppati. Gli aggiornamenti di sicurezza arrivano in un gruppo a parte, con un limite loro. Restano fuori:
+- le versioni maggiori, per tutte le dipendenze, e anche le minori di `stripe` (05 §Stripe): cambiano il comportamento, quindi diventano compiti;
+- le immagini Docker, che cambiano solo con un compito.
+
+Le pull request di Dependabot si uniscono con le regole di `docs/due-postazioni.md`, «Pull request automatiche delle dipendenze». Dependabot legge la configurazione da `main`: la prima scansione parte dopo l'unione di OPS-T09 (D3).
+
+**Le impostazioni del repository (utente, C6).** Sul sito di GitHub, nel repository, Settings → «Advanced Security» (nelle versioni precedenti «Code security»): «Dependency graph», «Dependabot alerts» e «Dependabot security updates» devono essere attivi. Claude non le può leggere: risponde l'utente.
+
+**La scansione (utente, D3).** Insights → «Dependency graph» → scheda «Dependabot»: per `npm` e per `github-actions` c'è l'ultima scansione («Last checked …»), senza errori. Se non è partita da sola, «Check for updates». Un errore lì (per esempio sul file `pnpm-lock.yaml` di pnpm 12) si dice a Claude, con una schermata della sola riga dell'errore.
