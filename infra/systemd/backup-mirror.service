@@ -1,0 +1,14 @@
+# Copia specchio notturna dei backup di produzione (08 §pgBackRest, «Copia specchio», OPS-008; OPS-T01b): servizio
+# dell'utente deploy, solo sul server di test, avviato da backup-mirror.timer. Si installa per copia in
+# ~/.config/systemd/user/ di deploy, con il timer (infra/README.md, «PostgreSQL e backup», OPS-T01b); un compito che
+# cambia questi file li reinstalla.
+[Unit]
+Description=Copia specchio dei backup di produzione (backup-mirror.sh)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /srv/app/infra/scripts/backup-mirror.sh
+# Ultimo limite: backup-mirror.sh aspetta il blocco di dc al più 20 minuti e ferma da sé rclone dopo 3 ore (timeout),
+# poi registra la copia interrotta; questo ferma backup-mirror.sh, se dopo resta bloccato.
+TimeoutStartSec=4h
+SyslogIdentifier=backup-mirror

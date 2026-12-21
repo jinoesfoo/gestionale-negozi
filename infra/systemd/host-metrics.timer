@@ -1,0 +1,14 @@
+# Uso del disco e della memoria dell'host ogni 5 minuti, ai minuti multipli di 5 (08, riga di OPS-T04 e note del piano,
+# «Metriche dell'host»; OPS-010). Timer dell'utente deploy, su tutti e due i server, installato con host-metrics.service
+# (infra/README.md, «Monitoraggio (OPS-T04)»). Persistent=false: una rilevazione saltata perché il server era spento non
+# si recupera all'accensione; /api/health/deep segnala il disco senza una rilevazione degli ultimi 60 minuti.
+[Unit]
+Description=Uso del disco e della memoria dell'host, ogni 5 minuti
+
+[Timer]
+OnCalendar=*:0/5
+Unit=host-metrics.service
+Persistent=false
+
+[Install]
+WantedBy=timers.target

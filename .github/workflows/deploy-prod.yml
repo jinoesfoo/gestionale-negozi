@@ -1,0 +1,75 @@
+# Rilascio in produzione (FON-007; 01 §CI/CD e note del piano di FON-T08, «Flussi di rilascio»). Parte solo dal
+# push di un tag v*, che l'utente crea dalla pagina Releases (D5: la regola rilasci lascia creare i tag v*
+# solo a «Repository admin»); nessun avvio a mano. Non costruisce e non pubblica nulla: mette in servizio
+# l'immagine app:<sha> già provata sul server di test. Prima dei rilasci con migrazioni è consigliato uno
+# snapshot della VPS (01 §CI/CD).
+#
+# - Job verifica, senza ambiente: il commit del tag sta su main (compare risponde identical o ahead), e
+#   tested-<sha>, che deploy-test.yml aggiunge solo dopo il controllo di salute sul server di test, esiste con
+#   il digest di app:<sha> (verify-prod.sh). Se fallisce, il rilascio non parte e non chiede l'approvazione.
+# - Job rilascio-produzione: ambiente production, con l'approvazione obbligatoria dell'utente; la chiave di
+#   rilascio della produzione sta solo fra i segreti dell'ambiente (D2). ssh verso la produzione, dove
+#   la chiave può lanciare solo deploy.sh, poi l'attesa di /api/health dal runner. Nel gruppo deploy-prod un
+#   rilascio alla volta, senza annullare quello in corso. 120 minuti: i 30 dell'attesa del blocco sul server
+#   più gli 80 circa di deploy.sh nel caso peggiore.
+#
+# Regole dei flussi di rilascio (le controlla tests/unit/ci/workflows.test.ts):
+# - nessuna azione di terzi: solo actions/checkout, fissata allo SHA completo con la versione in un commento e
+#   senza credenziali salvate; GHCR e ssh con i comandi del runner, negli script di .github/scripts/;
+# - segreti e contesti solo da env:, mai dentro run:; il token del flusso arriva a docker login sullo
+#   standard input.
+name: deploy-prod
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  verifica:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Accesso a GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # Legge soltanto: il confronto con main dall'API di GitHub, poi i due tag dell'app su GHCR.
+      - name: Commit su main e tag tested-
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/verify-prod.sh
+
+  rilascio-produzione:
+    needs: verifica
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: production
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # L'indirizzo della produzione di infra/README.md; un'uscita di ssh diversa da 0 fa fallire il job.
+      - name: Rilascio in produzione
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY_PROD }}
+          KNOWN_HOSTS: ${{ secrets.KNOWN_HOSTS }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/ssh-deploy.sh 91.108.122.251
+
+      - name: Salute della produzione
+        env:
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/wait-health.sh https://foondaco.com/api/health

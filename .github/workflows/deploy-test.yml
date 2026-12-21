@@ -1,0 +1,122 @@
+# Rilascio sul server di test (FON-006; 01 §CI/CD e note del piano di FON-T08, «Flussi di rilascio»). Parte a ogni
+# push su main, cioè a ogni unione, e con l'avvio a mano (gh workflow run deploy-test.yml --ref <ramo>).
+#
+# Job immagini, fuori dai gruppi di concorrenza: release-images.sh costruisce sul runner e pubblica su GHCR le
+# immagini di Caddy e PostgreSQL che servono, con la regola dei tag di infra/versions.env (tag mancante: si
+# costruisce; tag già pubblicato con i file di quell'immagine cambiati: errore, si alza la revisione), poi
+# app:<sha>, con il tag uguale al commit. Su un ramo le immagini di Caddy e PostgreSQL diverse da main prendono
+# il tag <tag>-<sha7>, e uno SHA che aggiunge o cambia migrazioni rispetto a main si rifiuta prima di costruire
+# (R-DATI-7).
+#
+# Job rilascio-test, solo se immagini è riuscito:
+# - il fermo: con la variabile TEST_DEPLOY_HOLD a 1 il rilascio di un'unione si salta, l'avvio a mano no;
+# - il gruppo si chiama deploy-test solo quando il job può partire: con il fermo ha un nome per esecuzione,
+#   così il job saltato non annulla un rilascio a mano in attesa; nel gruppo un rilascio alla volta, senza
+#   annullare quello in corso, e uno nuovo sostituisce quello in attesa, che resta senza tested-;
+# - l'ambiente si sceglie da github.ref (D14): test su main, senza revisori; test-rami sugli altri rami, con
+#   l'approvazione dell'utente; la chiave di rilascio sta solo fra i segreti dei due ambienti;
+# - su main il rilascio si ferma se lo SHA non è più la punta di main: una costruzione più lenta
+#   rimetterebbe in servizio codice vecchio;
+# - ssh verso il server di test, dove la chiave può lanciare solo deploy.sh; poi l'attesa di /api/health
+#   dal runner e, solo su main, il tag tested-<sha>, che deploy-prod.yml chiede prima di ogni rilascio in
+#   produzione;
+# - 120 minuti: i 30 dell'attesa del blocco sul server più gli 80 circa di deploy.sh nel caso peggiore.
+#
+# Regole dei flussi di rilascio (le controlla tests/unit/ci/workflows.test.ts):
+# - nessuna azione di terzi: solo actions/checkout, fissata allo SHA completo con la versione in un commento e
+#   senza credenziali salvate; GHCR, immagini, tag e ssh con i comandi del runner, negli script di
+#   .github/scripts/;
+# - segreti e contesti solo da env:, mai dentro run:; il token del flusso arriva a docker login sullo
+#   standard input;
+# - gli if usano github.ref, non github.ref_name.
+name: deploy-test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  immagini:
+    runs-on: ubuntu-latest
+    steps:
+      # Tutta la storia: release-images.sh confronta lo SHA con origin/main e con il commit di prima
+      # della spinta.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Accesso a GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # Caddy e PostgreSQL solo se servono, poi l'app: ogni tag si rilegge subito prima del suo push, e
+      # ogni digest pubblicato si confronta con quello costruito. EVENT_BEFORE è vuoto nell'avvio a mano.
+      - name: Immagini
+        env:
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: bash .github/scripts/release-images.sh
+
+  rilascio-test:
+    needs: immagini
+    # Il fermo vale solo per le unioni (push su main); il nome del gruppo segue la stessa condizione.
+    if: ${{ github.event_name != 'push' || vars.TEST_DEPLOY_HOLD != '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: ${{ github.ref == 'refs/heads/main' && 'test' || 'test-rami' }}
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'push' && vars.TEST_DEPLOY_HOLD == '1' && format('fermo-{0}', github.run_id)
+        || 'deploy-test' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # Su main: tip=true se lo SHA è ancora la punta di main; con tip=false il rilascio si ferma qui.
+      - name: Punta di main
+        id: punta
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/main-tip.sh
+
+      # L'indirizzo del server di test di infra/README.md; un'uscita di ssh diversa da 0 fa fallire il job.
+      - name: Rilascio sul server di test
+        if: ${{ github.ref != 'refs/heads/main' || steps.punta.outputs.tip == 'true' }}
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY_TEST }}
+          KNOWN_HOSTS: ${{ secrets.KNOWN_HOSTS }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/ssh-deploy.sh 145.14.158.72
+
+      - name: Salute del server di test
+        if: ${{ github.ref != 'refs/heads/main' || steps.punta.outputs.tip == 'true' }}
+        env:
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/wait-health.sh https://foondaco.it/api/health
+
+      # Solo su main: tested-<sha>, copia esatta di app:<sha> (imagetools create --prefer-index=false), con il
+      # digest confrontato.
+      - name: Accesso a GHCR
+        if: ${{ github.ref == 'refs/heads/main' && steps.punta.outputs.tip == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Tag tested-
+        if: ${{ github.ref == 'refs/heads/main' && steps.punta.outputs.tip == 'true' }}
+        env:
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: bash .github/scripts/mark-tested.sh

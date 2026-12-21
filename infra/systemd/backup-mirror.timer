@@ -1,0 +1,15 @@
+# Copia specchio dei backup di produzione ogni notte alle 5:30, ora di Roma, dopo il backup delle 3:30 (08, OPS-008;
+# OPS-T01b): un'ora che esiste una volta sola ogni notte, anche con il cambio dell'ora legale (02:00–02:59). Timer
+# dell'utente deploy, solo sul server di test, installato con backup-mirror.service (infra/README.md, «PostgreSQL e
+# backup», OPS-T01b). Persistent=false: una copia saltata perché il server era spento non si recupera all'accensione,
+# la segnala /api/health/deep in produzione (OPS-010).
+[Unit]
+Description=Copia specchio dei backup di produzione, ogni notte alle 5:30 (Europe/Rome)
+
+[Timer]
+OnCalendar=*-*-* 05:30:00 Europe/Rome
+Unit=backup-mirror.service
+Persistent=false
+
+[Install]
+WantedBy=timers.target
