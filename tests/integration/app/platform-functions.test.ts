@@ -139,6 +139,11 @@ const MUST_EXIST = [
   'admin_close_shop(uuid, text)',
   'admin_reopen_shop(uuid)',
   'shops_close_inactive_trials(int)',
+  // OPS-T08: la lettura del registro di piattaforma, l'oscuramento degli IP e le esportazioni da cancellare (08 OPS-022,
+  // OPS-023, OPS-031; 02, righe 165-167; nota del piano di OPS-T08, decisione 2). shops_to_purge resta (sostituita).
+  'admin_platform_audit(jsonb, int, int)',
+  'audit_redact_old_ips(int)',
+  'exports_to_expire()',
 ];
 
 const SIGNATURES = PLATFORM_FUNCTIONS.map(([signature]) => signature);
@@ -273,7 +278,7 @@ describe('funzioni di piattaforma', () => {
     expect(await checkPlatformFunctions(owner())).toEqual([]);
   });
 
-  it('NEG-006 NEG-012 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006 BIL-008 BIL-009 BIL-018 BIL-011 BIL-013 BIL-016 ADM-004 ADM-005 ADM-006 ADM-012 ADM-013 ADM-014: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02, di BIL-T02, di BIL-T05, di BIL-T07, di BIL-T09, di BIL-T11 e di ADM-T03 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record, billing_apply_state, billing_sync_modules, stripe_events_pending, stripe_events_mark, stripe_events_pending_customers, stripe_events_set_customer, stripe_events_exhausted, stripe_disputes_with_failure, billing_state_for_update, shops_in_billing_sweep, shops_to_purge, purge_shop, shops_purge_notice_release, sdi_invoices_pending_status, sdi_invoices_stale, admin_list_archived_invoices, sdi_document_number_next, sdi_invoices_without_files, admin_list_shops, admin_shop_summary, admin_list_sdi_invoices, admin_grant_module, admin_revoke_module, admin_close_shop, admin_reopen_shop, shops_close_inactive_trials)', async () => {
+  it('NEG-006 NEG-012 ACC-020 ADM-011 MOD-008 BIL-002 BIL-006 BIL-008 BIL-009 BIL-018 BIL-011 BIL-013 BIL-016 ADM-004 ADM-005 ADM-006 ADM-012 ADM-013 ADM-014 OPS-022 OPS-023 OPS-031: le funzioni dei compiti già chiusi, di NEG-T02, di ACC-T01, di ACC-T04, di ACC-T05, di ACC-T06, di ADM-T01, di MOD-T02, di BIL-T02, di BIL-T05, di BIL-T07, di BIL-T09, di BIL-T11, di ADM-T03 e di OPS-T08 esistono (audit_platform, platform_config_get, resolve_host, is_platform_admin, two_factor_purge_unverified, shops_for_user, shop_touch_activity, invitation_lookup, invitation_claim, platform_admin_since, admin_enrollment_claim, admin_create_shop, trials_ending, shop_id_for_stripe_customer, billing_customer_for_shop, billing_attach_checkout, stripe_event_record, billing_apply_state, billing_sync_modules, stripe_events_pending, stripe_events_mark, stripe_events_pending_customers, stripe_events_set_customer, stripe_events_exhausted, stripe_disputes_with_failure, billing_state_for_update, shops_in_billing_sweep, shops_to_purge, purge_shop, shops_purge_notice_release, sdi_invoices_pending_status, sdi_invoices_stale, admin_list_archived_invoices, sdi_document_number_next, sdi_invoices_without_files, admin_list_shops, admin_shop_summary, admin_list_sdi_invoices, admin_grant_module, admin_revoke_module, admin_close_shop, admin_reopen_shop, shops_close_inactive_trials, admin_platform_audit, audit_redact_old_ips, exports_to_expire)', async () => {
     const resolved = await resolveSignatures(owner());
     expect(MUST_EXIST.filter((signature) => resolved.get(signature) === null)).toEqual([]);
   });

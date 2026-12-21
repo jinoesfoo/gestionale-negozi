@@ -14,8 +14,9 @@
 // l'SDK) fallisce in meno di un secondo; uno che non risponde, o che manda le intestazioni della risposta e poi si
 // ferma, si abbandona dopo i tempi massimi qui sotto (l'SDK di suo non ne ha), così il lavoro shops.purge e il comando
 // admin:purge-test-shops non restano appesi a un archivio che smette di rispondere, nemmeno a metà di una risposta.
-// putObject, getDownloadUrl e la scrittura in streaming arrivano con OPS-T08 (08 §Esportazione). Le chiavi non vanno
-// mai nei log né nei messaggi d'errore: né la configurazione né il client si stampano.
+// putObject è arrivata con BIL-T11 (objects.ts); getDownloadUrl, la scrittura in streaming e l'elenco dei file di un
+// negozio con OPS-T08 (08 §Esportazione: download-url.ts, upload-stream.ts, shop-files.ts). Le chiavi non vanno mai
+// nei log né nei messaggi d'errore: né la configurazione né il client si stampano.
 import { isIP } from 'node:net';
 import { S3Client } from '@aws-sdk/client-s3';
 
@@ -28,9 +29,15 @@ export interface StorageConfig {
   secretAccessKey: string;
 }
 
-/** L'archivio come lo usano le funzioni di questa cartella: il client (basta `send`) e il bucket. */
+/**
+ * L'archivio come lo usano le funzioni di questa cartella: il client e il bucket. Per elencare, scrivere, leggere e
+ * cancellare basta `send`, e i test passano un client finto con il solo `send`; il caricamento in streaming (Upload di
+ * @aws-sdk/lib-storage) e i link firmati (getSignedUrl) vogliono il client intero dell'SDK, che createStorage dà sempre
+ * (OPS-T08, «Punti da controllare» della fase test): upload-stream.ts e download-url.ts lo riconoscono con
+ * sdkClient di shop-object.ts, dopo il controllo della chiave.
+ */
 export interface Storage {
-  client: Pick<S3Client, 'send'>;
+  client: Pick<S3Client, 'send'> | S3Client;
   bucket: string;
 }
 

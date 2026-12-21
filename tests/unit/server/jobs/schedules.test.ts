@@ -3,6 +3,8 @@ import { FakeEmailSender } from '@/server/email/fake';
 import { QUEUES } from '@/server/jobs/queues';
 import { registerJobs } from '@/server/jobs/registry';
 import { JOB_SCHEDULES, manualSendOptions } from '@/server/jobs/schedules';
+import { AUDIT_REDACT_IPS_CRON, AUDIT_REDACT_IPS_QUEUE } from '@/server/jobs/audit-redact-ips';
+import { EXPORTS_CLEANUP_CRON, EXPORTS_CLEANUP_QUEUE } from '@/server/jobs/exports-cleanup';
 import { SHOPS_CLOSE_INACTIVE_CRON, SHOPS_CLOSE_INACTIVE_QUEUE } from '@/server/jobs/shops-close-inactive';
 
 // L'elenco comune delle pianificazioni, src/server/jobs/schedules.ts (07 ADM-013 e §jobs:send; ADM-T03, note (7) e (8)
@@ -10,12 +12,15 @@ import { SHOPS_CLOSE_INACTIVE_CRON, SHOPS_CLOSE_INACTIVE_QUEUE } from '@/server/
 // per ogni schedule() del registro dei lavori, nello stesso ordine e con gli stessi valori: il registro le legge da qui,
 // e anche il comando jobs:send, che accoda a mano solo le code pianificate. manualSendOptions(coda) dà le opzioni d'invio
 // di una coda pianificata, cioè il solo retryLimit della sua pianificazione se c'è (altrimenti un oggetto vuoto), oppure
-// null se la coda non è pianificata (billing.sync, email.send, invoicing.sdi, exports.build hanno bisogno di dati;
-// exports.cleanup e audit.redactIps non hanno ancora un gestore, li pianifica OPS-T08), se è shops.purge (la
+// null se la coda non è pianificata (billing.sync, email.send, invoicing.sdi, exports.build hanno bisogno di dati), se è shops.purge (la
 // cancellazione dei negozi non si lancia a mano) o se il nome non è una coda. ADM-T03 aggiunge la pianificazione di
 // shops.closeInactiveTrials, subito dopo quella di shops.purge: ogni giorno alle 8:00 di Roma, senza nuovi tentativi
-// (SHOPS_CLOSE_INACTIVE_CRON = '0 8 * * *'). Il registro qui riceve un'istanza pg-boss finta: conta solo che cosa
-// pianifica. In fase test i moduli non esistono: il file fallisce al caricamento.
+// (SHOPS_CLOSE_INACTIVE_CRON = '0 8 * * *'). OPS-T08 (08 OPS-023, OPS-031; note del piano, decisioni 7 e 8) aggiunge
+// in fondo, dopo invoicing.pollStatus, exports.cleanup ogni giorno alle 4:10 di Roma (EXPORTS_CLEANUP_CRON =
+// '10 4 * * *', in src/server/jobs/exports-cleanup.ts) e audit.redactIps alle 4:20 (AUDIT_REDACT_IPS_CRON =
+// '20 4 * * *', in src/server/jobs/audit-redact-ips.ts), tutte e due con i tentativi della coda (nessun retryLimit:
+// ripetere è innocuo); da allora jobs:send le accoda a mano. Il registro qui riceve un'istanza pg-boss finta: conta
+// solo che cosa pianifica.
 
 const deps = { sender: new FakeEmailSender(), isSuppressed: async () => false };
 
@@ -35,6 +40,13 @@ describe('pianificazioni dei lavori (src/server/jobs/schedules.ts)', () => {
     expect(SHOPS_CLOSE_INACTIVE_CRON).toBe('0 8 * * *');
   });
 
+  it('OPS-031 OPS-023: exports.cleanup si pianifica ogni giorno alle 4:10 (cron 10 4 * * *), audit.redactIps alle 4:20 (cron 20 4 * * *)', () => {
+    expect(EXPORTS_CLEANUP_QUEUE).toBe('exports.cleanup');
+    expect(EXPORTS_CLEANUP_CRON).toBe('10 4 * * *');
+    expect(AUDIT_REDACT_IPS_QUEUE).toBe('audit.redactIps');
+    expect(AUDIT_REDACT_IPS_CRON).toBe('20 4 * * *');
+  });
+
   it('FON-003 ADM-013: JOB_SCHEDULES ha una voce per ogni schedule() del registro, nello stesso ordine e con gli stessi valori (coda, orario, nessun dato, opzioni)', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
@@ -43,7 +55,7 @@ describe('pianificazioni dei lavori (src/server/jobs/schedules.ts)', () => {
     );
   });
 
-  it('ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016: JOB_SCHEDULES è l’elenco delle sette pianificazioni, con shops.closeInactiveTrials subito dopo shops.purge', () => {
+  it('ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016 OPS-031 OPS-023: JOB_SCHEDULES è l’elenco delle nove pianificazioni, con shops.closeInactiveTrials subito dopo shops.purge ed exports.cleanup e audit.redactIps in fondo', () => {
     expect(JOB_SCHEDULES).toEqual([
       { queue: 'auth.cleanupLoginFailures', cron: '30 4 * * *', options: { tz: ROME } },
       { queue: 'modules.trialReminders', cron: '0 9 * * *', options: { tz: ROME, retryLimit: 0 } },
@@ -52,6 +64,8 @@ describe('pianificazioni dei lavori (src/server/jobs/schedules.ts)', () => {
       { queue: 'shops.purge', cron: '0 3 * * *', options: { tz: ROME, retryLimit: 0 } },
       { queue: 'shops.closeInactiveTrials', cron: '0 8 * * *', options: { tz: ROME, retryLimit: 0 } },
       { queue: 'invoicing.pollStatus', cron: '20 * * * *', options: { tz: ROME, retryLimit: 0 } },
+      { queue: 'exports.cleanup', cron: '10 4 * * *', options: { tz: ROME } },
+      { queue: 'audit.redactIps', cron: '20 4 * * *', options: { tz: ROME } },
     ]);
   });
 
@@ -68,8 +82,10 @@ describe('pianificazioni dei lavori (src/server/jobs/schedules.ts)', () => {
     ['billing.sweep', { retryLimit: 0 }],
     ['shops.closeInactiveTrials', { retryLimit: 0 }],
     ['invoicing.pollStatus', { retryLimit: 0 }],
+    ['exports.cleanup', {}],
+    ['audit.redactIps', {}],
   ])(
-    'ADM-013: manualSendOptions(%s) dà le opzioni d’invio della sua pianificazione, cioè il solo retryLimit se c’è: %j',
+    'ADM-013 OPS-031 OPS-023: manualSendOptions(%s) dà le opzioni d’invio della sua pianificazione, cioè il solo retryLimit se c’è: %j',
     (queue, expected) => {
       expect(manualSendOptions(queue)).toEqual(expected);
     },
@@ -81,8 +97,6 @@ describe('pianificazioni dei lavori (src/server/jobs/schedules.ts)', () => {
     ['email.send', 'non pianificata: ha bisogno di dati'],
     ['invoicing.sdi', 'non pianificata: ha bisogno di dati'],
     ['exports.build', 'non pianificata: ha bisogno di dati'],
-    ['exports.cleanup', 'senza gestore né pianificazione fino a OPS-T08'],
-    ['audit.redactIps', 'senza gestore né pianificazione fino a OPS-T08'],
     ['nome-sconosciuto', 'non è una coda'],
     ['', 'nome vuoto'],
     ['SHOPS.CLOSEINACTIVETRIALS', 'il nome si confronta esatto'],

@@ -7,11 +7,16 @@
 //   purge_notice, con lo stesso limite (correzioni della revisione del 13/12/2026, punto 1). Se una di queste email
 //   non si accoda, libera l'avviso con shops_purge_notice_release: si riprova la notte dopo e la cancellazione slitta
 //   (decisione 2);
-// - un negozio da cancellare: se la sua riga di subscriptions ha ancora un abbonamento Stripe non annullato
-//   (stripe_subscription_id non nullo, stato diverso da canceled e incomplete_expired) non lo tocca (decisione 4);
-//   altrimenti cancella tutte le versioni dei file sotto shops/<id>/ e solo dopo chiama purge_shop: se i file non si
-//   cancellano, il database resta com'è. L'archivio delle variabili S3_* si crea al primo negozio da cancellare, una
-//   volta per giro.
+// - un negozio da cancellare: con un'esportazione in corso (has_active_export, un'esportazione queued o running
+//   dell'ultimo giorno) quel giorno non si tocca, senza email, e si riprova la notte dopo; non conta né fra i
+//   cancellati né fra i non riusciti (OPS-T08, decisione 9). Se la sua riga di subscriptions ha ancora un abbonamento
+//   Stripe non annullato (stripe_subscription_id non nullo, stato diverso da canceled e incomplete_expired) non lo
+//   tocca (decisione 4); altrimenti cancella tutte le versioni dei file sotto shops/<id>/ e solo dopo chiama
+//   purge_shop: se i file non si cancellano, il database resta com'è. Dopo purge_shop cancella i file una seconda
+//   volta, per un'esportazione caricata mentre il negozio si cancellava (08 §Esportazione): se questa non riesce, il
+//   negozio è già cancellato dal database e conta fra i cancellati, ma finisce anche nell'avviso purge_failed con il
+//   passo files. L'archivio delle variabili S3_* si crea al primo negozio da cancellare, una volta per giro.
+// Una riga da avvisare si avvisa anche con un'esportazione in corso: il rinvio vale solo per la cancellazione.
 // Un negozio non riuscito non ferma gli altri (decisione 13): alla fine, se qualcosa non è riuscito, accoda un solo
 // avviso purge_failed con negozio, passo e codice di ogni errore e termina con un errore che dice solo quanti sono; la
 // pianificazione è senza nuovi tentativi (retryLimit 0), e il giro della notte dopo riprova. Il codice di un errore è
@@ -20,9 +25,8 @@
 // passa solo se rispetta SAFE_CODE: se manca o non la rispetta è `unknown`. Il log non riporta mai il messaggio di un
 // errore né indirizzi, solo passo e codice, e l'id di un negozio solo nella riga di un avviso non accodato e non
 // liberato, l'unico caso che senza l'id non si potrebbe rimediare; negli avvisi all'amministratore mai nomi di persone
-// né indirizzi (00 §4.2, decisione 12). has_active_export non conta in BIL-T09: il rinvio per un'esportazione in corso
-// arriva con OPS-T08, che modifica questo gestore. Usa il pool del processo: nel worker app_worker. Gestore e
-// pianificazione li registra registry.ts.
+// né indirizzi (00 §4.2, decisione 12). Usa il pool del processo: nel worker app_worker. Gestore e pianificazione li
+// registra registry.ts.
 import { loginHosts } from '@/server/auth/host-endpoints';
 import { type ShopOwnerContacts, shopOwnerContacts } from '@/server/db/shop-owners';
 import {
@@ -49,7 +53,7 @@ export const SHOPS_PURGE_CRON = '0 3 * * *';
 /** L'avviso a titolari e amministratore parte 3 giorni prima della cancellazione (BIL-013). */
 export const PURGE_NOTICE_DAYS = 3;
 
-/** Il passo in cui un negozio non è riuscito: avviso, abbonamento, file o database. */
+/** Il passo in cui un negozio non è riuscito: avviso, abbonamento, file (prima o dopo purge_shop) o database. */
 export type PurgeFailureStep = 'notice' | 'subscription' | 'files' | 'database';
 
 /** Un negozio non riuscito, nell'avviso purge_failed: solo l'id, il passo e il codice dell'errore. */
@@ -84,7 +88,7 @@ export interface ShopsPurgeDeps {
 export interface ShopsPurgeResult {
   /** I negozi avvisati (email ai titolari e avviso all'amministratore accodati). */
   notified: number;
-  /** I negozi cancellati (file e database). */
+  /** I negozi cancellati dal database (anche se la seconda cancellazione dei file non è riuscita). */
   purged: number;
   /** I negozi non riusciti: con almeno uno il lavoro termina con errore, quindi nell'esito è sempre 0. */
   failed: number;
@@ -192,41 +196,58 @@ export async function runShopsPurge(deps: ShopsPurgeDeps): Promise<ShopsPurgeRes
     }
   }
 
-  /** Cancella il negozio: abbonamento, poi file, poi database; al primo passo non riuscito si ferma. */
-  async function purgeDue(row: ShopToPurge): Promise<PurgeFailure | null> {
+  /**
+   * Cancella il negozio: abbonamento, poi file, poi database, poi di nuovo i file; ai primi tre passi si ferma al primo
+   * non riuscito. `purged` è vero se il negozio non è più nel database, anche se la seconda cancellazione dei file non
+   * è riuscita (che resta un errore da segnalare).
+   */
+  async function purgeDue(row: ShopToPurge): Promise<{ purged: boolean; failure: PurgeFailure | null }> {
     const { shopId } = row;
+    const failed = (step: PurgeFailureStep, code: string) => ({ purged: false, failure: { shopId, step, code } });
     let current: PurgeSubscription | null;
     try {
       current = await subscription(shopId);
     } catch (error) {
-      return { shopId, step: 'subscription', code: errorCode(error) };
+      return failed('subscription', errorCode(error));
     }
     if (current !== null && current.subscriptionId !== null && !FINAL_STATUSES.has(current.status ?? '')) {
-      return { shopId, step: 'subscription', code: statusCode(current.status) };
+      return failed('subscription', statusCode(current.status));
     }
     try {
       await deleteFiles(shopId);
     } catch (error) {
-      return { shopId, step: 'files', code: errorCode(error) };
+      return failed('files', errorCode(error));
     }
     try {
       await purge(shopId);
     } catch (error) {
-      return { shopId, step: 'database', code: errorCode(error) };
+      return failed('database', errorCode(error));
     }
-    return null;
+    try {
+      await deleteFiles(shopId);
+    } catch (error) {
+      return { purged: true, failure: { shopId, step: 'files', code: errorCode(error) } };
+    }
+    return { purged: true, failure: null };
   }
 
   let notified = 0;
   let purged = 0;
   const failures: PurgeFailure[] = [];
   for (const row of rows) {
-    const failure = row.notify ? await notifyShop(row) : await purgeDue(row);
-    if (failure === null) {
-      if (row.notify) notified += 1;
-      else purged += 1;
+    let failure: PurgeFailure | null;
+    if (row.notify) {
+      failure = await notifyShop(row);
+      if (failure === null) notified += 1;
+    } else if (row.hasActiveExport) {
+      // Un'esportazione in corso rinvia la cancellazione alla notte dopo (decisione 9).
       continue;
+    } else {
+      const outcome = await purgeDue(row);
+      if (outcome.purged) purged += 1;
+      failure = outcome.failure;
     }
+    if (failure === null) continue;
     failures.push(failure);
     console.error(
       `Lavoro ${SHOPS_PURGE_QUEUE}: un negozio non riuscito (passo ${failure.step}, codice ${failure.code}).`,

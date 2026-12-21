@@ -1,12 +1,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeDb, getPool } from '@/server/db/client';
 import { createFixtureShop, type FixtureShop, SHOP_DATA_FIXTURES } from '@/server/db/isolation/fixtures';
-import type { ShopToPurge } from '@/server/db/shop-purge';
-import { runShopsPurge } from '@/server/jobs/shops-purge';
+import { purgeShop, type ShopToPurge } from '@/server/db/shop-purge';
+import { PURGE_NOTICE_DAYS, runShopsPurge } from '@/server/jobs/shops-purge';
+import { rolledBack } from '../../fixtures/admin-panel';
 import { createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
 import { closeRolePools, rolePool } from '../../fixtures/db';
+import { exportOf, insertExport } from '../../fixtures/exports';
 import { addShopMember, addShopOwner, createTestShop, deleteTestShops, type TestShop } from '../../fixtures/shops';
 
 // Il lavoro `shops.purge` con le dipendenze vere (05 BIL-013 e §Lavori periodici; note del piano di BIL-T09, decisioni
@@ -26,6 +29,16 @@ import { addShopMember, addShopOwner, createTestShop, deleteTestShops, type Test
 // finché mancano, le prove falliscono. Dal piano rivisto di BIL-T11 (R4; punto 5 della revisione del 17/12/2026): PDF e
 // XML dei documenti della fattura elettronica stanno in platform/invoices/<anno>/<id della riga>, fuori da shops/<id>/,
 // e la cancellazione del negozio non li tocca: restano, con la riga copiata in issued_invoices_archive.
+// OPS-T08 (05 BIL-013 e §Lavori periodici; 08 §Esportazione; note del piano di OPS-T08, decisioni 2 e 9) aggiunge due
+// regole, provate qui sul percorso vero: un negozio da cancellare con has_active_export vero (un'esportazione queued o
+// running dell'ultimo giorno) quel giorno non si tocca (riga di shops, esportazione e file restano, nessuna email); e
+// dopo purge_shop la cancellazione di tutte le versioni sotto shops/<id>/ si ripete, per un'esportazione caricata
+// mentre il negozio si cancella. Per queste prove la riga del lavoro viene da shops_to_purge vera, letta in una
+// transazione del proprietario (che possiede anche la funzione) annullata subito dopo: così has_active_export è quello
+// che calcola la funzione da exports. Un'esportazione bloccata (queued di 2 giorni) si scrive solo dentro quella
+// transazione: salvata, il lavoro exports.cleanup che gira in parallelo in exports-cleanup.test.ts la tratterebbe
+// (exports_to_expire è globale). Le esportazioni dell'ultimo giorno si scrivono con il proprietario (insertExport) e
+// seguono il negozio.
 
 const owner = () => rolePool('owner');
 const RUN = randomBytes(4).toString('hex');
@@ -215,6 +228,38 @@ async function purgeRow(shopId: string, notify: boolean): Promise<ShopToPurge> {
   const row = result.rows[0];
   if (row === undefined) throw new Error('Negozio di prova non trovato: manca la sua riga.');
   return { shopId, closedAt: row.closed_at, purgeOn: row.purge_on, notify, hasActiveExport: false };
+}
+
+/**
+ * La riga del negozio restituita da shops_to_purge(PURGE_NOTICE_DAYS) vera, con has_active_export calcolato da exports,
+ * in una transazione del proprietario che si annulla sempre (la funzione prenota gli avvisi di tutti i negozi chiusi
+ * del database). `prepare` scrive prima, nella stessa transazione, le righe che non devono restare.
+ */
+async function purgeRowFromFunction(
+  shopId: string,
+  prepare?: (client: PoolClient) => Promise<void>,
+): Promise<ShopToPurge> {
+  return rolledBack(owner(), {}, async (client) => {
+    if (prepare !== undefined) await prepare(client);
+    const result = await client.query<ShopToPurge>(
+      `SELECT shop_id::text AS "shopId", closed_at AS "closedAt", to_char(purge_on, 'YYYY-MM-DD') AS "purgeOn",
+              notify, has_active_export AS "hasActiveExport"
+         FROM public.shops_to_purge($1::int)
+        WHERE shop_id = $2::uuid`,
+      [PURGE_NOTICE_DAYS, shopId],
+    );
+    expect(result.rows, 'shops_to_purge restituisce il negozio una volta').toHaveLength(1);
+    return result.rows[0]!;
+  });
+}
+
+/** Un negozio closed da 40 giorni con l'avviso di 4 giorni fa (da cancellare) e i suoi file sotto shops/<id>/. */
+async function dueShopWithFiles(label: string): Promise<{ shop: TestShop; prefix: string }> {
+  const shop = await createTestShop(owner(), label);
+  shopIds.push(shop.id);
+  await closeLongAgo(shop.id);
+  const prefix = await putShopFiles(shop.id);
+  return { shop, prefix };
 }
 
 /** Le tabelle di public con una colonna shop_id (lo stesso criterio di purge_shop e del test di separazione). */
@@ -508,5 +553,76 @@ describe('lavoro shops.purge con il database e l’archivio veri', () => {
       },
     ]);
     expect(error.message).not.toContain(shop.id);
+  });
+
+  it.each([
+    ['queued', 0],
+    ['running', 20 * 60],
+  ] as const)(
+    'BIL-013 OPS-030: un negozio da cancellare con un’esportazione %s di meno di un giorno ha has_active_export vero in shops_to_purge, e quel giorno il lavoro non lo tocca: la riga di shops, l’esportazione e i file restano, nessuna email, e non conta né fra i cancellati né fra i non riusciti',
+    async (status, minutesAgo) => {
+      const { shop, prefix } = await dueShopWithFiles(`exp-${status.slice(0, 3)}`);
+      const filesBefore = await listVersions(prefix);
+      const active = await insertExport(owner(), {
+        shopId: shop.id,
+        requestedBy: `prova-ops-t08-${RUN}`,
+        status,
+        createdMinutesAgo: minutesAgo,
+      });
+      const row = await purgeRowFromFunction(shop.id);
+      expect(row).toMatchObject({ shopId: shop.id, notify: false, hasActiveExport: true });
+      const boss = fakeBoss();
+
+      const result = await runShopsPurge({ boss, rows: async () => [row], adminEmail: ADMIN });
+
+      expect(result).toEqual({ notified: 0, purged: 0, failed: 0 });
+      expect((await rowCounts(shop.id)).shops, 'il negozio resta').toBe(1);
+      expect(await exportOf(owner(), active.id), 'l’esportazione resta com’era').toEqual(active);
+      expect(await listVersions(prefix), 'i file restano tutti, con le loro versioni').toEqual(filesBefore);
+      expect(boss.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('BIL-013 OPS-030: con un’esportazione queued di 2 giorni (bloccata da un lavoro perso) has_active_export è falso e il negozio si cancella con tutti i suoi file', async () => {
+    const { shop, prefix } = await dueShopWithFiles('exp-vecchia');
+    const row = await purgeRowFromFunction(shop.id, async (client) => {
+      // Solo nella transazione annullata: salvata, exports.cleanup (in parallelo) la porterebbe a failed.
+      await insertExport(client, {
+        shopId: shop.id,
+        requestedBy: `prova-ops-t08-${RUN}`,
+        status: 'queued',
+        createdMinutesAgo: 2 * 24 * 60,
+      });
+    });
+    expect(row).toMatchObject({ shopId: shop.id, notify: false, hasActiveExport: false });
+
+    const result = await runShopsPurge({ boss: fakeBoss(), rows: async () => [row], adminEmail: ADMIN });
+
+    expect(result).toEqual({ notified: 0, purged: 1, failed: 0 });
+    expect((await rowCounts(shop.id)).shops).toBe(0);
+    expect(await listVersions(prefix)).toEqual({ versions: [], deleteMarkers: [] });
+  });
+
+  it('BIL-013 OPS-030: dopo purge_shop la cancellazione dei file sotto shops/<id>/ si ripete: un’esportazione caricata mentre il negozio si cancella (scritta subito dopo purge_shop) non resta nell’archivio', async () => {
+    const { shop, prefix } = await dueShopWithFiles('exp-tardiva');
+    const row = await purgeRowFromFunction(shop.id);
+    expect(row).toMatchObject({ notify: false, hasActiveExport: false });
+    const late = `${prefix}exports/${randomUUID()}.zip`;
+    const { client, bucket } = storage();
+    // purge_shop vera, poi il caricamento di un'esportazione che finisce in quel momento.
+    const purge = vi.fn(async (shopId: string) => {
+      await purgeShop(shopId);
+      await client.send(new PutObjectCommand({ Bucket: bucket, Key: late, Body: 'esportazione arrivata tardi' }));
+    });
+
+    const result = await runShopsPurge({ boss: fakeBoss(), rows: async () => [row], adminEmail: ADMIN, purge });
+
+    expect(purge.mock.calls).toEqual([[shop.id]]);
+    expect(result).toEqual({ notified: 0, purged: 1, failed: 0 });
+    expect((await rowCounts(shop.id)).shops).toBe(0);
+    expect(await listVersions(prefix), 'nessuna versione né delete marker, nemmeno dell’esportazione tardiva').toEqual({
+      versions: [],
+      deleteMarkers: [],
+    });
   });
 });

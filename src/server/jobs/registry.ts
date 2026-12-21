@@ -18,16 +18,23 @@
 // registra `shops.closeInactiveTrials` subito dopo shops.purge, ogni giorno alle 8:00, senza nuovi tentativi (07
 // ADM-013), che accoda le email ai titolari con send() della stessa istanza. Da ADM-T03 orari e opzioni delle
 // pianificazioni stanno in schedules.ts (JOB_SCHEDULES), che legge anche il comando jobs:send: qui ogni schedule() li
-// prende da lì, accanto al work() della sua coda.
-import type { PgBoss } from 'pg-boss';
+// prende da lì, accanto al work() della sua coda. OPS-T08 registra per ultimi `exports.build`, senza pianificazione (lo
+// accoda la richiesta dell'esportazione), con includeMetadata per sapere se un lavoro è all'ultimo tentativo, e che
+// accoda le email con send() della stessa istanza; `exports.cleanup`, ogni giorno alle 4:10, e `audit.redactIps`, ogni
+// giorno alle 4:20, tutti e due con i tentativi della coda (08 OPS-023, OPS-030, OPS-031; note del piano, decisioni 6,
+// 7 e 8).
+import type { JobWithMetadata, PgBoss } from 'pg-boss';
 import type { BillingSyncJobData } from '@/server/billing/sync-queue';
 import { EMAIL_SEND_QUEUE, type EmailJobData, type JobSender } from '@/server/email/enqueue';
 import type { InvoicingSdiJobData } from '@/server/invoicing/queue';
+import { AUDIT_REDACT_IPS_QUEUE, auditRedactIpsJob } from './audit-redact-ips';
 import { BILLING_EVENTS_RETRY_QUEUE, billingEventsRetryJob } from './billing-events-retry';
 import { BILLING_SWEEP_QUEUE, billingSweepJob } from './billing-sweep';
 import { BILLING_SYNC_QUEUE, billingSyncJob } from './billing-sync';
 import { CLEANUP_LOGIN_FAILURES_QUEUE, cleanupLoginFailures } from './cleanup-login-failures';
 import { createEmailSendHandler, type EmailSendDeps } from './email-send';
+import { exportsBuildJob } from './exports-build';
+import { EXPORTS_CLEANUP_QUEUE, exportsCleanupJob } from './exports-cleanup';
 import { INVOICING_POLL_STATUS_QUEUE, invoicingPollStatusJob } from './invoicing-poll-status';
 import { INVOICING_SDI_QUEUE, invoicingSdiJob } from './invoicing-sdi';
 import { jobSchedule } from './schedules';
@@ -38,6 +45,12 @@ import { TRIAL_REMINDERS_QUEUE, sendTrialReminders } from './trial-reminders';
 export { JOBS_TIME_ZONE } from './schedules';
 
 export type JobDeps = EmailSendDeps;
+
+/** La coda della costruzione delle esportazioni (la crea ensureQueues; la accoda la richiesta dell'esportazione). */
+const EXPORTS_BUILD_QUEUE = 'exports.build';
+
+/** I dati di un lavoro exports.build, come li vuole exportsBuildJob. */
+type ExportsBuildData = Parameters<typeof exportsBuildJob>[0];
 
 /** L'istanza pg-boss che registerJobs riceve: nel worker quella vera, che ha anche send(). */
 export type JobsBoss = Pick<PgBoss, 'work' | 'schedule'> & Partial<JobSender>;
@@ -128,4 +141,25 @@ export async function registerJobs(boss: JobsBoss, deps: JobDeps): Promise<void>
     return invoicingPollStatusJob({ boss });
   });
   await scheduleQueue(boss, INVOICING_POLL_STATUS_QUEUE);
+  // La costruzione delle esportazioni, una per ogni lavoro preso dalla coda (con i predefiniti, uno alla volta), senza
+  // pianificazione. includeMetadata dà a ogni lavoro retryCount e retryLimit: all'ultimo tentativo la costruzione porta
+  // la riga a failed e accoda l'email export-failed (decisione 6(h)); un errore fa fallire il lavoro, che pg-boss
+  // ritenta con i tentativi dell'invio.
+  await boss.work(EXPORTS_BUILD_QUEUE, { includeMetadata: true }, async (jobs: JobWithMetadata<ExportsBuildData>[]) => {
+    if (!canSend(boss)) throw new Error(`Lavoro ${EXPORTS_BUILD_QUEUE}: l'istanza pg-boss non può accodare email.`);
+    const results = [];
+    for (const job of jobs) {
+      const lastAttempt = job.retryCount >= job.retryLimit;
+      results.push(await exportsBuildJob(job.data, { boss, lastAttempt }));
+    }
+    return results;
+  });
+  // La pulizia delle esportazioni scadute o bloccate, una al giorno, senza dati; l'esito (conteggi) resta in
+  // pgboss.job.
+  await boss.work(EXPORTS_CLEANUP_QUEUE, async () => exportsCleanupJob());
+  await scheduleQueue(boss, EXPORTS_CLEANUP_QUEUE);
+  // L'azzeramento degli IP vecchi del registro, uno al giorno, senza dati; l'esito (il numero di righe) resta in
+  // pgboss.job.
+  await boss.work(AUDIT_REDACT_IPS_QUEUE, async () => auditRedactIpsJob());
+  await scheduleQueue(boss, AUDIT_REDACT_IPS_QUEUE);
 }

@@ -36,6 +36,18 @@ import { registerJobs } from '@/server/jobs/registry';
 // '0 8 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }), perché un secondo tentativo non ritroverebbe gli avvisi già
 // prenotati e finirebbe bene, nascondendo il fallimento. Il gestore chiama shopsCloseInactiveJob({ boss }) una volta,
 // con la stessa istanza pg-boss che accoda le email ai titolari, e senza send() fallisce senza chiudere nulla.
+// OPS-T08 (08 OPS-023, OPS-030, OPS-031, §Esportazione; note del piano, decisioni 6, 7 e 8) aggiunge per ultimi, dopo
+// invoicing.pollStatus, tre lavori. `exports.build` senza pianificazione (lo accoda la richiesta dell'esportazione,
+// POST /n/<slug>/api/exports), registrato con le sole opzioni { includeMetadata: true }, così ogni lavoro porta
+// retryCount e retryLimit (e, come gli altri, uno alla volta); il gestore chiama exportsBuildJob(data, { boss,
+// lastAttempt }) per ogni lavoro preso dalla coda, con lastAttempt = retryCount >= retryLimit (all'ultimo tentativo la
+// riga va a failed e parte l'email export-failed), con la stessa istanza pg-boss che accoda le email, e senza send()
+// fallisce senza costruire nulla. `exports.cleanup` (pulizia delle esportazioni scadute o bloccate) ogni giorno alle
+// 4:10 di Roma, schedule('exports.cleanup', '10 4 * * *', null, { tz: 'Europe/Rome' }), con exportsCleanupJob() una
+// volta; `audit.redactIps` (azzeramento degli IP del registro più vecchi di 90 giorni) ogni giorno alle 4:20,
+// schedule('audit.redactIps', '20 4 * * *', null, { tz: 'Europe/Rome' }), con auditRedactIpsJob() una volta. Le due
+// pianificazioni hanno i tentativi della coda (nessun retryLimit): ripeterle è innocuo. Ogni gestore e la sua
+// pianificazione si registrano insieme (05 §Lavori periodici).
 
 const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_QUEUE = 'modules.trialReminders';
@@ -46,6 +58,9 @@ const PURGE_QUEUE = 'shops.purge';
 const CLOSE_INACTIVE_QUEUE = 'shops.closeInactiveTrials';
 const SDI_QUEUE = 'invoicing.sdi';
 const POLL_QUEUE = 'invoicing.pollStatus';
+const EXPORTS_BUILD_QUEUE = 'exports.build';
+const EXPORTS_CLEANUP_QUEUE = 'exports.cleanup';
+const REDACT_IPS_QUEUE = 'audit.redactIps';
 
 const cleanupLoginFailures = vi.hoisted(() => vi.fn(async () => ({})));
 const sendTrialReminders = vi.hoisted(() => vi.fn(async () => ({ trials: 0, emails: 0 })));
@@ -76,6 +91,13 @@ const invoicingPollStatusJob = vi.hoisted(() =>
     errors: 0,
   })),
 );
+const exportsBuildJob = vi.hoisted(() =>
+  vi.fn<(data: unknown, deps: unknown) => Promise<unknown>>(async () => ({ outcome: 'ready', sizeBytes: 1234 })),
+);
+const exportsCleanupJob = vi.hoisted(() =>
+  vi.fn<(deps?: unknown) => Promise<unknown>>(async () => ({ expired: 0, stale: 0, errors: 0 })),
+);
+const auditRedactIpsJob = vi.hoisted(() => vi.fn<() => Promise<unknown>>(async () => ({ redacted: 0 })));
 // vi.mock sale in cima al file, prima degli import: il registro riceve i gestori finti.
 vi.mock('@/server/jobs/cleanup-login-failures', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -117,6 +139,20 @@ vi.mock('@/server/jobs/invoicing-poll-status', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   invoicingPollStatusJob,
 }));
+// OPS-T08: la costruzione delle esportazioni exports.build (08 OPS-030), la pulizia exports.cleanup (OPS-031) e
+// l'azzeramento degli IP del registro audit.redactIps (OPS-023).
+vi.mock('@/server/jobs/exports-build', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  exportsBuildJob,
+}));
+vi.mock('@/server/jobs/exports-cleanup', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  exportsCleanupJob,
+}));
+vi.mock('@/server/jobs/audit-redact-ips', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  auditRedactIpsJob,
+}));
 
 function fakeBoss() {
   return {
@@ -136,7 +172,7 @@ function handlerOf(boss: ReturnType<typeof fakeBoss>, queue: string) {
 }
 
 describe('registro dei lavori', () => {
-  it('FON-011 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials (subito dopo shops.purge), invoicing.sdi e invoicing.pollStatus', async () => {
+  it('FON-011 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016 OPS-030 OPS-031 OPS-023: registra il gestore di email.send, con un esito per lavoro (perJobResults), poi quelli di auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials (subito dopo shops.purge), invoicing.sdi, invoicing.pollStatus, exports.build, exports.cleanup e audit.redactIps', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     expect(boss.work.mock.calls.map(([name]) => name)).toEqual([
@@ -150,6 +186,9 @@ describe('registro dei lavori', () => {
       CLOSE_INACTIVE_QUEUE,
       SDI_QUEUE,
       POLL_QUEUE,
+      EXPORTS_BUILD_QUEUE,
+      EXPORTS_CLEANUP_QUEUE,
+      REDACT_IPS_QUEUE,
     ]);
     expect(boss.work).toHaveBeenCalledWith(
       'email.send',
@@ -183,12 +222,22 @@ describe('registro dei lavori', () => {
     expect(calls).toEqual([[TRIAL_QUEUE, '0 9 * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }]]);
   });
 
-  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials e invoicing.pollStatus', async () => {
+  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016 OPS-031 OPS-023: ogni coda pianificata ha il suo gestore registrato (nessuna pianificazione senza gestore), e le pianificazioni sono quelle di auth.cleanupLoginFailures, modules.trialReminders, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials, invoicing.pollStatus, exports.cleanup e audit.redactIps', async () => {
     const boss = fakeBoss();
     await registerJobs(boss, deps);
     const workers = new Set(boss.work.mock.calls.map(([name]) => name));
     expect(boss.schedule.mock.calls.map(([name]) => name).sort()).toEqual(
-      [CLEANUP_QUEUE, TRIAL_QUEUE, RETRY_QUEUE, SWEEP_QUEUE, PURGE_QUEUE, CLOSE_INACTIVE_QUEUE, POLL_QUEUE].sort(),
+      [
+        CLEANUP_QUEUE,
+        TRIAL_QUEUE,
+        RETRY_QUEUE,
+        SWEEP_QUEUE,
+        PURGE_QUEUE,
+        CLOSE_INACTIVE_QUEUE,
+        POLL_QUEUE,
+        EXPORTS_CLEANUP_QUEUE,
+        REDACT_IPS_QUEUE,
+      ].sort(),
     );
     for (const [name] of boss.schedule.mock.calls) expect(workers.has(name), name).toBe(true);
   });
@@ -451,5 +500,146 @@ describe('registro dei lavori', () => {
     }
     expect(invoicingSdiJob).not.toHaveBeenCalled();
     expect(invoicingPollStatusJob).not.toHaveBeenCalled();
+  });
+
+  it('OPS-030: exports.build non si pianifica: lo accoda la richiesta dell’esportazione (POST /n/<slug>/api/exports)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    expect(boss.schedule.mock.calls.filter(([name]) => name === EXPORTS_BUILD_QUEUE)).toEqual([]);
+  });
+
+  it('OPS-030: exports.build si registra con le sole opzioni { includeMetadata: true }, così il gestore vede retryCount e retryLimit di ogni lavoro', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.work.mock.calls.filter(([name]) => name === EXPORTS_BUILD_QUEUE);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(3);
+    expect(calls[0]![1]).toEqual({ includeMetadata: true });
+    expect(calls[0]![2]).toBeTypeOf('function');
+  });
+
+  it('OPS-030: il gestore di exports.build costruisce un’esportazione per ogni lavoro preso dalla coda, con i suoi dati, la stessa istanza pg-boss e lastAttempt = retryCount >= retryLimit, e restituisce gli esiti', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, EXPORTS_BUILD_QUEUE);
+    exportsBuildJob.mockClear();
+    const outcomes = [
+      { outcome: 'ready', sizeBytes: 1234 },
+      { outcome: 'skipped' },
+      { outcome: 'shop_deleted' },
+      { outcome: 'ready', sizeBytes: 99 },
+    ];
+    for (const outcome of outcomes) exportsBuildJob.mockResolvedValueOnce(outcome);
+    const attempts = [
+      { retryCount: 0, retryLimit: 2, lastAttempt: false },
+      { retryCount: 1, retryLimit: 2, lastAttempt: false },
+      { retryCount: 2, retryLimit: 2, lastAttempt: true },
+      { retryCount: 0, retryLimit: 0, lastAttempt: true },
+    ];
+    const jobs = attempts.map(({ retryCount, retryLimit }, index) => ({
+      id: `lavoro-${index + 1}`,
+      name: EXPORTS_BUILD_QUEUE,
+      data: { exportId: `esportazione-${index + 1}`, shopId: `negozio-${index + 1}` },
+      retryCount,
+      retryLimit,
+    }));
+    const result = await handler(jobs);
+    expect(exportsBuildJob.mock.calls.map(([data]) => data)).toEqual(jobs.map((job) => job.data));
+    exportsBuildJob.mock.calls.forEach(([, jobDeps], index) => {
+      const { boss: depsBoss, lastAttempt } = jobDeps as { boss: unknown; lastAttempt: unknown };
+      expect(depsBoss, `boss del lavoro ${index + 1}`).toBe(boss);
+      expect(lastAttempt, `lastAttempt del lavoro ${index + 1}`).toBe(attempts[index]!.lastAttempt);
+    });
+    expect(result).toEqual(outcomes);
+  });
+
+  it('OPS-030: un errore della costruzione fa fallire il lavoro, così pg-boss lo ritenta con i tentativi dell’invio (retryLimit 2)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, EXPORTS_BUILD_QUEUE);
+    exportsBuildJob.mockRejectedValueOnce(new Error('Esportazione non riuscita (passo upload).'));
+    await expect(
+      handler([
+        {
+          id: 'lavoro-1',
+          name: EXPORTS_BUILD_QUEUE,
+          data: { exportId: 'esportazione-1', shopId: 'negozio-1' },
+          retryCount: 0,
+          retryLimit: 2,
+        },
+      ]),
+    ).rejects.toThrow();
+  });
+
+  it('OPS-030: con un’istanza pg-boss che non può accodare (senza send) il gestore di exports.build fallisce senza costruire nulla', async () => {
+    const { work, schedule } = fakeBoss();
+    await registerJobs({ work, schedule }, deps);
+    const handler = work.mock.calls.find(([name]) => name === EXPORTS_BUILD_QUEUE)?.at(-1);
+    expect(handler, `gestore di ${EXPORTS_BUILD_QUEUE}`).toBeTypeOf('function');
+    exportsBuildJob.mockClear();
+    await expect(
+      (handler as (jobs: unknown[]) => Promise<unknown>)([
+        {
+          id: 'lavoro-1',
+          name: EXPORTS_BUILD_QUEUE,
+          data: { exportId: 'esportazione-1', shopId: 'negozio-1' },
+          retryCount: 0,
+          retryLimit: 2,
+        },
+      ]),
+    ).rejects.toThrow();
+    expect(exportsBuildJob).not.toHaveBeenCalled();
+  });
+
+  it('OPS-031: pianifica una sola volta exports.cleanup, ogni giorno alle 4:10 di Roma (cron 10 4 * * *, tz Europe/Rome), con i tentativi della coda (nessun retryLimit)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === EXPORTS_CLEANUP_QUEUE);
+    expect(calls).toEqual([[EXPORTS_CLEANUP_QUEUE, '10 4 * * *', null, { tz: 'Europe/Rome' }]]);
+  });
+
+  it('OPS-031: il gestore registrato per exports.cleanup esegue la pulizia delle esportazioni (exportsCleanupJob) una volta per il lavoro pianificato e restituisce il suo esito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, EXPORTS_CLEANUP_QUEUE);
+    exportsCleanupJob.mockClear();
+    exportsCleanupJob.mockResolvedValueOnce({ expired: 3, stale: 1, errors: 0 });
+    const result = await handler([{ id: 'lavoro-di-prova', name: EXPORTS_CLEANUP_QUEUE, data: null }]);
+    expect(exportsCleanupJob).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ expired: 3, stale: 1, errors: 0 });
+  });
+
+  it('OPS-031: un errore della pulizia delle esportazioni fa fallire il lavoro (pg-boss lo segna fallito)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, EXPORTS_CLEANUP_QUEUE);
+    exportsCleanupJob.mockRejectedValueOnce(new Error('Lavoro exports.cleanup: 2 esportazioni non riuscite.'));
+    await expect(handler([{ id: 'lavoro-di-prova', name: EXPORTS_CLEANUP_QUEUE, data: null }])).rejects.toThrow();
+  });
+
+  it('OPS-023: pianifica una sola volta audit.redactIps, ogni giorno alle 4:20 di Roma (cron 20 4 * * *, tz Europe/Rome), con i tentativi della coda (nessun retryLimit)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const calls = boss.schedule.mock.calls.filter(([name]) => name === REDACT_IPS_QUEUE);
+    expect(calls).toEqual([[REDACT_IPS_QUEUE, '20 4 * * *', null, { tz: 'Europe/Rome' }]]);
+  });
+
+  it('OPS-023: il gestore registrato per audit.redactIps azzera gli IP vecchi (auditRedactIpsJob) una volta per il lavoro pianificato e restituisce il suo esito', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, REDACT_IPS_QUEUE);
+    auditRedactIpsJob.mockClear();
+    auditRedactIpsJob.mockResolvedValueOnce({ redacted: 5 });
+    const result = await handler([{ id: 'lavoro-di-prova', name: REDACT_IPS_QUEUE, data: null }]);
+    expect(auditRedactIpsJob).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ redacted: 5 });
+  });
+
+  it('OPS-023: un errore dell’azzeramento degli IP fa fallire il lavoro (pg-boss lo segna fallito)', async () => {
+    const boss = fakeBoss();
+    await registerJobs(boss, deps);
+    const handler = handlerOf(boss, REDACT_IPS_QUEUE);
+    auditRedactIpsJob.mockRejectedValueOnce(new Error('Lavoro audit.redactIps non riuscito.'));
+    await expect(handler([{ id: 'lavoro-di-prova', name: REDACT_IPS_QUEUE, data: null }])).rejects.toThrow();
   });
 });

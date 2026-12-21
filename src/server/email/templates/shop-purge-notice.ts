@@ -3,12 +3,14 @@
 // di un negozio closed, quando shops_to_purge prenota l'avviso, 3 giorni prima della cancellazione. Dice che il negozio
 // è chiuso, da quando dati e file saranno cancellati, «a partire dalle 3:00 del gg/mm/aaaa» (con gli account delle
 // persone del negozio senza altri negozi, BIL-013), il link alla pagina del negozio (/n/<sottodominio>, che porta alla
-// pagina del negozio chiuso, con il contatto dell'assistenza) e che dopo la cancellazione i dati non si recuperano. Non
-// nomina l'esportazione dei dati: la frase la aggiunge OPS-T08, insieme alla pagina di esportazione. Nessun segreto: il
-// link porta a una pagina che richiede il login. `purgeOn` è un giorno (AAAA-MM-GG, la colonna `purge_on date` di
-// shops_to_purge), scritto gg/mm/aaaa senza passare da Date: nessun fuso del processo può spostarlo di un giorno. L'ora
-// è quella fissa del giro del lavoro, scritta qui una volta sola anche per l'avviso all'amministratore
-// (shop-purge-alert.ts).
+// pagina del negozio chiuso, con il contatto dell'assistenza) e che dopo la cancellazione i dati non si recuperano. Da
+// OPS-T08 (08 §Esportazione e nota di BIL-T09; note del piano di OPS-T08, decisione 9) dice anche, in un paragrafo suo
+// prima di quello con il link, che fino a prima della stessa ora dello stesso giorno si può scaricare l'esportazione
+// completa dei dati dalla pagina del negozio (che per un negozio chiuso porta alla pagina di chiusura, con «Esporta i
+// dati»): mai «fino al gg/mm/aaaa», che prometterebbe tutto il giorno. Nessun segreto: il link porta a una pagina che
+// richiede il login. `purgeOn` è un giorno (AAAA-MM-GG, la colonna `purge_on date` di shops_to_purge), scritto
+// gg/mm/aaaa senza passare da Date: nessun fuso del processo può spostarlo di un giorno. L'ora è quella fissa del giro
+// del lavoro, scritta qui una volta sola anche per l'avviso all'amministratore (shop-purge-alert.ts).
 import { platform } from '@/config/platform';
 import { composeEmail } from './compose';
 
@@ -51,6 +53,8 @@ export function shopPurgeNotice({ data }: ShopPurgeNoticeInput) {
   return composeEmail(`I dati del negozio ${data.shopName} saranno cancellati ${start}`, [
     `Il negozio ${data.shopName} su ${platform.productName} è chiuso: ${start} i suoi dati e i suoi file saranno ` +
       'cancellati, insieme agli account delle persone del negozio che non fanno parte di altri negozi.',
+    `Fino a prima delle ${PURGE_HOUR} del ${purgeDay(data.purgeOn)} puoi scaricare l'esportazione completa dei dati ` +
+      'dalla pagina del negozio.',
     { text: "Nella pagina del negozio trovi il contatto dell'assistenza, per qualsiasi domanda:", url: data.shopUrl },
     'Dopo la cancellazione i dati non si potranno più recuperare.',
   ]);

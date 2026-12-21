@@ -10,8 +10,8 @@
 //   ACC-003, lo stato closed (senza allowClosed) e la matrice di ACC-010 (solo con action), con la riga access_denied
 //   scritta in una withShop a sé. OPS-T11 inserirà le condizioni dopo closed e prima della matrice.
 // - requireShopAccess(slug, options) per pagine e azioni server: legge gli header di next/headers e traduce il rifiuto
-//   con throwDenial; requireShopAccess(slug, options, request) per i route handler: restituisce il contesto oppure la
-//   Response del rifiuto (`if (access instanceof Response) return access;`).
+//   con throwDenial (con loginNext nel next del login, OPS-T08); requireShopAccess(slug, options, request) per i route
+//   handler: restituisce il contesto oppure la Response del rifiuto (`if (access instanceof Response) return access;`).
 // - Una sola tabella dei rifiuti (DENIALS) per denialResponse (route), denialApiError (endpoint di Better Auth,
 //   ACC-T06) e throwDenial (pagine e azioni): fuori da questo file nessuno switch sui rifiuti.
 // allowClosed lo passano solo le pagine e le route dell'esportazione e della pagina di chiusura (test di architettura).
@@ -37,7 +37,17 @@ export interface ShopAccessOptions {
   action?: ShopAction;
   /** Ammette un negozio closed: solo la pagina di chiusura e l'esportazione (02 §Instradamento, punto 7). */
   allowClosed?: boolean;
+  /**
+   * La pagina del negozio a cui il login e l'attivazione riportano, aggiunta a /n/<slug> nel next (solo pagine; 03, nota
+   * (2) di ACC-T05, corretta; 08, note del piano di OPS-T08, decisione 11): il collegamento dell'email «esportazione
+   * pronta» porta a /n/<slug>/esporta anche dopo l'accesso. Solo come letterale di LOGIN_NEXT_PAGES (test di architettura).
+   */
+  loginNext?: ShopLoginNext;
 }
+
+/** Le pagine ammesse come loginNext (OPS-T08, decisione 11). */
+export const LOGIN_NEXT_PAGES = ['/esporta', '/registro'] as const;
+export type ShopLoginNext = (typeof LOGIN_NEXT_PAGES)[number];
 
 /** Una riga di shops_for_user(). */
 export type ShopForUserRow = {
@@ -170,10 +180,12 @@ export function denialApiError(denial: ShopDenial): APIError {
 
 /**
  * Il rifiuto per pagine e azioni server, con le funzioni di next/navigation: notFound() (404), il rimando al login o
- * all'attivazione con next = /n/<slug>, il rimando alla pagina di chiusura, forbidden() (403).
+ * all'attivazione con next = /n/<slug> (seguito da loginNext, se è una delle pagine ammesse), il rimando alla pagina
+ * di chiusura, forbidden() (403).
  */
-export function throwDenial(denial: ShopDenial, slug: string): never {
-  const next = encodeURIComponent(`/n/${slug}`);
+export function throwDenial(denial: ShopDenial, slug: string, loginNext?: ShopLoginNext): never {
+  const page = loginNext !== undefined && LOGIN_NEXT_PAGES.includes(loginNext) ? loginNext : '';
+  const next = encodeURIComponent(`/n/${slug}${page}`);
   if (denial === 'not_found') notFound();
   if (denial === 'unauthenticated') redirect(`/accedi?next=${next}`);
   if (denial === 'strong_auth_required') redirect(`/attiva-accesso?next=${next}`);
@@ -422,6 +434,6 @@ export async function requireShopAccess(
     return result.ok ? result.ctx : denialResponse(result.denial);
   }
   const result = await resolveShopAccess(await requestHeaders(), slug, options);
-  if (!result.ok) throwDenial(result.denial, slug);
+  if (!result.ok) throwDenial(result.denial, slug, options.loginNext);
   return result.ctx;
 }

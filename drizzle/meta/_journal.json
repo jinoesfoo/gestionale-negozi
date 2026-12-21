@@ -295,6 +295,20 @@
       "when": 1797550591610,
       "tag": "0041_shops_close_inactive_calendar",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797860587977,
+      "tag": "0042_exports",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797860623176,
+      "tag": "0043_exports_security",
+      "breakpoints": true
     }
   ]
 }

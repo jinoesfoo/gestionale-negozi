@@ -2,7 +2,9 @@
 specs/
 docs/
 infra/*.md
-registro/
+# Solo la cartella del registro nella radice: senza la barra iniziale la regola varrebbe
+# per ogni cartella registro/ (anche le pagine del registro e i loro test, OPS-T08).
+/registro/
 .claude/
 CLAUDE.md
 CLAUDE.local.md
