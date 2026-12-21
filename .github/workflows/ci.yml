@@ -68,6 +68,13 @@ jobs:
         id: install
         run: pnpm install --frozen-lockfile
 
+      # OPS-042: la CI fallisce se una dipendenza di produzione ha una vulnerabilità alta o critica. Le eccezioni (una
+      # vulnerabilità che non tocca il progetto, in attesa della correzione) stanno in pnpm-workspace.yaml, sotto
+      # audit.ignore, con la data e il motivo (infra/README.md, «OPS-T09»): mai nel comando.
+      - name: Vulnerabilità delle dipendenze
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm audit --prod --audit-level high
+
       # La forma dei flussi di .github/workflows/, con actionlint alla versione fissata nello script.
       - name: actionlint
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

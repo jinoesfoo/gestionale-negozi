@@ -343,7 +343,7 @@ describe('src/proxy.ts: header interni, matcher ed esportazioni', () => {
     expect(forwardedOf(outcome, 'app').get('x-nonce')).toBe(Buffer.alloc(16, 0xa5).toString('base64'));
   });
 
-  it('02§Instradamento: il matcher copre tutti i percorsi tranne /_next/static/…, /_next/image e /favicon.ico, qualunque header o cookie mandi il client', () => {
+  it('02§Instradamento OPS-040: il matcher copre tutti i percorsi tranne /_next/static/… e /_next/image, anche /favicon.ico (una pagina HTML del 404 senza CSP, OPS-T09), qualunque header o cookie mandi il client', () => {
     const runs = (url: string) => unstable_doesMiddlewareMatch({ config, url });
     // Un matcher con has o missing (per esempio quello che salta le richieste di prefetch) lascerebbe al client la
     // scelta di saltare il proxy (NEG-T04, note (2)(j) e (8)(e)).
@@ -366,7 +366,6 @@ describe('src/proxy.ts: header interni, matcher ed esportazioni', () => {
       '/_next/static/chunks/a.js',
       '/_next/static/css/b.css',
       '/_next/image?url=%2Flogo.png&w=64&q=75',
-      '/favicon.ico',
     ]) {
       expect(runs(url), url).toBe(false);
     }
@@ -384,6 +383,7 @@ describe('src/proxy.ts: header interni, matcher ed esportazioni', () => {
       '/_next/static',
       '/_next/staticfoo',
       '/_next/image/x',
+      '/favicon.ico',
       '/favicon.icox',
     ]) {
       expect(runs(url), url).toBe(true);
@@ -391,10 +391,10 @@ describe('src/proxy.ts: header interni, matcher ed esportazioni', () => {
     }
   });
 
-  it('02§Instradamento: il modulo esporta proxy e createProxy come funzioni e config con il solo matcher letterale della nota (2)(j), senza runtime', () => {
+  it('02§Instradamento OPS-040: il modulo esporta proxy e createProxy come funzioni e config con il solo matcher letterale della nota (2)(j), senza l’eccezione di /favicon.ico (OPS-T09) e senza runtime', () => {
     expect(typeof proxy).toBe('function');
     expect(typeof createProxy).toBe('function');
-    expect(config).toStrictEqual({ matcher: '/((?!_next/static/|_next/image$|favicon\\.ico$).*)' });
+    expect(config).toStrictEqual({ matcher: '/((?!_next/static/|_next/image$).*)' });
     expect(proxyModule).not.toHaveProperty('runtime');
   });
 
@@ -1126,6 +1126,143 @@ describe('src/proxy.ts: NEG-011, controllo di Origin', () => {
         );
       }
     }
+  });
+});
+
+// OPS-040 (08 §Intestazioni di sicurezza; OPS-T09, note del piano): su ogni strada che prosegue (next e riscritture) il
+// proxy mette la CSP con il nonce della richiesta sia fra gli header che arrivano all'app (Next.js legge il nonce da
+// `content-security-policy` della richiesta e lo mette da sé sui suoi script), sia sulla risposta, insieme a
+// X-Content-Type-Options, Referrer-Policy e Permissions-Policy. Il nonce della CSP è lo stesso di x-nonce. La CSP
+// mandata dal client si sostituisce sempre. NODE_ENV, SENTRY_DSN, S3_ENDPOINT e S3_BUCKET si leggono a ogni
+// richiesta (FON-002: niente letture all'importazione). Le risposte dirette (403, 404) e il 302 restano come in NEG-T04.
+describe('src/proxy.ts: OPS-040, intestazioni di sicurezza', () => {
+  const DSN = 'https://chiave-finta-ops-t09@o4500000000000001.ingest.de.sentry.io/4500000000000002';
+  const PROVIDER_ENV = {
+    NODE_ENV: 'production',
+    SENTRY_DSN: DSN,
+    S3_ENDPOINT: 'https://s3.eu-central-003.backblazeb2.com',
+    S3_BUCKET: 'negozi-prova',
+  } as const;
+  /** La CSP attesa in produzione con PROVIDER_ENV, per il nonce dato. */
+  const productionPolicy = (nonce: string) =>
+    [
+      "default-src 'self'",
+      `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob: https://negozi-prova.s3.eu-central-003.backblazeb2.com",
+      "connect-src 'self' https://o4500000000000001.ingest.de.sentry.io",
+      "frame-ancestors 'none'",
+      "base-uri 'self'",
+      "form-action 'self' https://checkout.stripe.com https://billing.stripe.com https://invoice.stripe.com",
+    ].join('; ');
+  const OTHER_HEADERS = {
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  } as const;
+  /** Le strade che proseguono, come in «header interni, matcher ed esportazioni», più una pagina che non esiste. */
+  const CONTINUING: ReadonlyArray<{ host: string; path: string; rewrite?: string }> = [
+    { host: APEX, path: '/api/health' },
+    { host: SHOP, path: '/api/health/deep' },
+    { host: APP, path: '/api/auth/get-session' },
+    { host: ADMIN, path: '/api/auth/get-session' },
+    { host: WWW, path: '/api/webhooks/email' },
+    { host: APEX, path: '/', rewrite: '/x-product' },
+    { host: ADMIN, path: '/accedi', rewrite: '/x-admin/accedi' },
+    { host: APP, path: '/accedi', rewrite: '/x-app/accedi' },
+    { host: APP, path: '/n/negozio-a', rewrite: '/x-gestione/negozio-a' },
+    { host: SHOP, path: '/', rewrite: '/x-site' },
+    { host: APP, path: '/favicon.ico', rewrite: '/x-app/favicon.ico' },
+    { host: SHOP, path: '/pagina-che-non-esiste', rewrite: '/x-site/pagina-che-non-esiste' },
+  ];
+
+  const stubProviderEnv = () => {
+    for (const [name, value] of Object.entries(PROVIDER_ENV)) vi.stubEnv(name, value);
+  };
+
+  it('OPS-040: su ogni strada che prosegue la risposta ha la CSP con il nonce di x-nonce e le altre tre intestazioni, e la stessa CSP arriva all’app', async () => {
+    stubProviderEnv();
+    for (const route of CONTINUING) {
+      const send: Send = { host: route.host, path: route.path, headers: CLIENT_OTHER };
+      const label = where(send);
+      const outcome = await run(send);
+      if (route.rewrite === undefined) expectNext(outcome, label);
+      else expectRewrite(outcome, route.rewrite, label);
+      const forwarded = forwardedOf(outcome, label);
+      const nonce = forwarded.get('x-nonce') ?? '';
+      expectNonce(nonce, label);
+      expect(outcome.response.get('content-security-policy'), `${label}: CSP della risposta`).toBe(
+        productionPolicy(nonce),
+      );
+      expect(forwarded.get('content-security-policy'), `${label}: CSP della richiesta per Next.js`).toBe(
+        productionPolicy(nonce),
+      );
+      for (const [name, value] of Object.entries(OTHER_HEADERS)) {
+        expect(outcome.response.get(name), `${label}: ${name}`).toBe(value);
+      }
+    }
+  });
+
+  it('OPS-040: la CSP (e la CSP report-only) mandata dal client non arriva all’app: Next.js legge il nonce dalla CSP del proxy', async () => {
+    stubProviderEnv();
+    const clientPolicy = "script-src * 'unsafe-inline' 'nonce-SCELTO-DAL-CLIENT'";
+    for (const send of [
+      { host: APP, path: '/accedi' },
+      { host: SHOP, path: '/' },
+      { host: APEX, path: '/api/health' },
+    ] satisfies Send[]) {
+      const outcome = await run({
+        ...send,
+        headers: {
+          ...CLIENT_INTERNAL,
+          'content-security-policy': clientPolicy,
+          'content-security-policy-report-only': clientPolicy,
+        },
+      });
+      const forwarded = forwardedOf(outcome, where(send));
+      const nonce = forwarded.get('x-nonce') ?? '';
+      expect(forwarded.get('content-security-policy'), where(send)).toBe(productionPolicy(nonce));
+      expect(forwarded.has('content-security-policy-report-only'), `${where(send)}: report-only`).toBe(false);
+    }
+  });
+
+  it('OPS-040: il nonce della CSP è nuovo a ogni richiesta e uguale a x-nonce', async () => {
+    const proxyUnderTest = createProxy({ resolveHost: shops() });
+    const nonces: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const outcome = await inspect(await proxyUnderTest(request({ host: APP, path: '/accedi' })));
+      const nonce = forwardedOf(outcome, 'app/accedi').get('x-nonce') ?? '';
+      const policy = outcome.response.get('content-security-policy') ?? '';
+      expect(policy, 'nonce della CSP').toContain(`'nonce-${nonce}'`);
+      expect(policy.match(/'nonce-[^']*'/g), 'un solo nonce').toHaveLength(1);
+      nonces.push(nonce);
+    }
+    expect(new Set(nonces).size).toBe(3);
+  });
+
+  it("OPS-040: l'ambiente si legge a ogni richiesta: 'unsafe-eval' solo con NODE_ENV=development, Sentry solo con un DSN vero", async () => {
+    const proxyUnderTest = createProxy({ resolveHost: shops() });
+    const policyNow = async () =>
+      (await inspect(await proxyUnderTest(request({ host: APP, path: '/accedi' })))).response.get(
+        'content-security-policy',
+      ) ?? '';
+    stubProviderEnv();
+    expect(await policyNow()).not.toContain("'unsafe-eval'");
+    expect(await policyNow()).toContain('https://o4500000000000001.ingest.de.sentry.io');
+    vi.stubEnv('NODE_ENV', 'development');
+    expect(await policyNow()).toMatch(/script-src [^;]*'unsafe-eval'/);
+    vi.stubEnv('NODE_ENV', 'test');
+    expect(await policyNow()).not.toContain("'unsafe-eval'");
+    vi.stubEnv('SENTRY_DSN', 'placeholder-sentry-dsn');
+    expect(await policyNow()).toMatch(/connect-src 'self'(;|$)/);
+  });
+
+  it('OPS-040: le risposte dirette (403, 404) e il 302 di /gestione restano senza header della richiesta, come in NEG-T04', async () => {
+    stubProviderEnv();
+    expectDirect(await run({ host: NO_SHOP, path: '/' }), 404, 'negozio inesistente');
+    expectDirect(await run({ host: APP, path: '/x-app' }), 404, 'percorso interno');
+    expectDirect(await run({ host: APP, path: '/api/x', method: 'POST' }), 403, 'POST senza Origin');
+    expectRedirect(await run({ host: SHOP, path: '/gestione' }), 'https://app.localhost/n/negozio-a', '/gestione');
   });
 });
 

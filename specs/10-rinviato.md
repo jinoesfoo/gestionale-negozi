@@ -11,6 +11,7 @@ Questo file conserva le decisioni di progetto già prese e gli errori già evita
 | 5 | Prova di ripristino automatica tra server | fase successiva (quando la prova mensile manuale pesa troppo) |
 | 6 | Fondamenta fiscali del modulo cassa | modulo `cassa` / modulo `fiscale` |
 | 7 | Sito pubblico su origine separata dal gestionale | già risolto dal singolo host (nota) |
+| 8 | Attestazioni firmate delle immagini (D15 di FON-T08) | fase successiva (prima di dare a un altro account il permesso di scrittura sul repository) |
 
 ## 1. Dispositivi del banco, PIN, ruolo `operator` (modulo `cassa`)
 
@@ -88,3 +89,16 @@ Il modulo cassa emetterà il **documento commerciale** (ex scontrino) tramite un
 ## 7. Sito pubblico e origine del gestionale (nota)
 
 Con il gestionale su `app.{{DOMINIO}}` e il sito del negozio su `<sub>.{{DOMINIO}}`, le due parti stanno su origini diverse: i contenuti dei negozi (moduli `sito` e `vetrina`) non condividono mai l'origine delle sessioni, e tutte le passkey usano `rpID = {{DOMINIO}}` con le sole origini `app` e `admin`. Resta valida la regola NEG-011 (controllo di `Origin`) perché i sottodomini sono lo stesso "sito" per i cookie `SameSite=Lax`. Quando il sito ospiterà contenuti dei negozi, valutare una CSP più stretta per `x-site` (nessuno script esterno) e l'impossibilità per il sito di fare richieste autenticate verso `app`.
+
+Nota di OPS-T09 (21/12/2026): la regola Fetch Metadata proposta nel piano di ACC-T05 (un 404 per le richieste a `/n/*` con `Sec-Fetch-Site` `cross-site` o `same-site` e `Sec-Fetch-Dest` diverso da `document`) è stata valutata e non è entrata in OPS-T09 (08, note del piano di OPS-T09). Va ripresa insieme ai punti di questo paragrafo, quando il sito ospiterà contenuti dei negozi.
+
+## 8. Attestazioni firmate delle immagini (fase successiva)
+
+**Da dove viene.** La decisione D15 del piano di FON-T08 (01, riga di FON-T08) rimandava a OPS-T09 le attestazioni firmate delle immagini. Nel piano di OPS-T09 (21/12/2026, approvato dall'utente) sono state rinviate qui: la riga di OPS-T09 non le nomina, e toccherebbero il percorso dei rilasci di produzione (FON-007: `release-images.sh`, `verify-prod.sh`, `deploy.sh` sul server), con un giro di prove sui due server tutto loro.
+
+**Il problema che chiudono.** GHCR non ha tag immutabili: un flusso di un ramo con `packages: write` può riscrivere `app:<sha>` e `tested-<sha>`. In fase 0 la regola sui tag e l'approvazione dell'ambiente `production` decidono quale SHA va in produzione, non il contenuto della sua immagine; per riscriverla serve un account con il permesso di scrittura sul repository, oggi solo quello usato da Claude (01, riga di FON-T08, «Rilettura della fase codice»). `deploy.sh` confronta già gli id delle immagini sul server.
+
+**Da progettare quando si riprende.**
+- L'attestazione della provenienza nel job che costruisce le immagini (`actions/attest-build-provenance`, con i permessi `id-token: write` e `attestations: write` solo in quel job), per `app`, `caddy` e `postgres`.
+- La verifica prima del rilascio in produzione (`gh attestation verify` sull'immagine per digest, con il repository e il flusso attesi), che fa fallire il rilascio se l'attestazione manca o non corrisponde.
+- Va fatta prima di dare a un altro account (una persona o un servizio) il permesso di scrittura sul repository.
