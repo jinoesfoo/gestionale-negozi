@@ -203,13 +203,16 @@ async function member(
 
 /**
  * Chiude il negozio 40 giorni fa, oltre i 30 di conservazione (purge_shop: closed_at < now() − conservazione), con
- * l'avviso prenotato 4 giorni fa, come un negozio che shops_to_purge restituirebbe da cancellare.
+ * l'avviso prenotato a mezzogiorno di 3 giorni di Roma fa, come un negozio che shops_to_purge restituirebbe da
+ * cancellare oggi (purge_on oggi: dal piano rivisto di OPS-T08, R3, contano in has_active_export solo le esportazioni
+ * create entro il giorno della cancellazione, e quelle delle prove sono di oggi).
  */
 async function closeLongAgo(shopId: string): Promise<void> {
   const result = await owner().query(
     `UPDATE public.shops
         SET status = 'closed', closed_at = now() - interval '40 days', status_changed_at = now() - interval '40 days',
-            purge_notice_sent_at = now() - interval '4 days'
+            purge_notice_sent_at = ((((now() AT TIME ZONE 'Europe/Rome')::date - 3)::timestamp + interval '12 hours')
+                                     AT TIME ZONE 'Europe/Rome')
       WHERE id = $1::uuid`,
     [shopId],
   );
@@ -253,7 +256,7 @@ async function purgeRowFromFunction(
   });
 }
 
-/** Un negozio closed da 40 giorni con l'avviso di 4 giorni fa (da cancellare) e i suoi file sotto shops/<id>/. */
+/** Un negozio closed da 40 giorni con l'avviso di 3 giorni di Roma fa (da cancellare oggi) e i file sotto shops/<id>/. */
 async function dueShopWithFiles(label: string): Promise<{ shop: TestShop; prefix: string }> {
   const shop = await createTestShop(owner(), label);
   shopIds.push(shop.id);

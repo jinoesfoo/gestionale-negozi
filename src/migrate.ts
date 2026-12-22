@@ -17,11 +17,26 @@ import { syncPlatformConfig } from '@/server/db/platform-config';
 const MIGRATIONS_FOLDER = fileURLToPath(new URL('../drizzle', import.meta.url));
 
 /**
+ * Limite di attesa dei blocchi delle migrazioni (01 §Contenuto dell'immagine; 08, piano rivisto di OPS-T08, R1): una
+ * migrazione che aspetta un blocco tenuto da una transazione lunga (la fotografia di un'esportazione) si annulla con
+ * 55P03 dopo 15 secondi, invece di far aspettare dietro di sé le query dell'app; il rilascio torna alla versione
+ * precedente e si rilancia dopo.
+ */
+export const MIGRATION_LOCK_TIMEOUT_MS = 15_000;
+
+export interface RunMigrationsOptions {
+  /** Il limite di attesa dei blocchi; senza, MIGRATION_LOCK_TIMEOUT_MS (le prove ne usano uno più breve). */
+  lockTimeoutMs?: number;
+}
+
+/**
  * Applica le migrazioni mancanti come il ruolo dell'indirizzo dato, poi riscrive platform_config dai valori del file e
  * allinea modules al registro dei moduli; su un database aggiornato lo schema non cambia.
  */
-export async function runMigrations(url: string): Promise<void> {
-  const owner = createOwnerConnection(url);
+export async function runMigrations(url: string, options: RunMigrationsOptions = {}): Promise<void> {
+  const owner = createOwnerConnection(url, {
+    lockTimeoutMs: options.lockTimeoutMs ?? MIGRATION_LOCK_TIMEOUT_MS,
+  });
   try {
     await migrate(owner.db, {
       migrationsFolder: MIGRATIONS_FOLDER,

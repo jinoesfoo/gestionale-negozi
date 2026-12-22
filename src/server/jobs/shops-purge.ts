@@ -29,6 +29,7 @@
 // registra registry.ts.
 import { loginHosts } from '@/server/auth/host-endpoints';
 import { type ShopOwnerContacts, shopOwnerContacts } from '@/server/db/shop-owners';
+import { PURGE_NOTICE_DAYS } from '@/server/db/purge-start';
 import {
   type PurgeSubscription,
   purgeShop,
@@ -50,8 +51,12 @@ export const SHOPS_PURGE_QUEUE = 'shops.purge';
  * che non importa da qui): se cambia, cambia anche lì, e finché non cambia fallisce il test dei modelli delle email.
  */
 export const SHOPS_PURGE_CRON = '0 3 * * *';
-/** L'avviso a titolari e amministratore parte 3 giorni prima della cancellazione (BIL-013). */
-export const PURGE_NOTICE_DAYS = 3;
+/**
+ * L'avviso a titolari e amministratore parte 3 giorni prima della cancellazione (BIL-013). Sta in
+ * src/server/db/purge-start.ts accanto a purgeStartSql, che lo usa per la data della cancellazione mostrata
+ * dall'esportazione; qui si riesporta per chi lo importa dal lavoro.
+ */
+export { PURGE_NOTICE_DAYS };
 
 /** Il passo in cui un negozio non è riuscito: avviso, abbonamento, file (prima o dopo purge_shop) o database. */
 export type PurgeFailureStep = 'notice' | 'subscription' | 'files' | 'database';

@@ -16,6 +16,7 @@ import ShopHomePage from '@/app/x-gestione/[slug]/page';
 import { platform } from '@/config/platform';
 import { closeDb } from '@/server/db/client';
 import { stopAppBoss } from '@/server/jobs/app-boss';
+import { PURGE_NOTICE_DAYS } from '@/server/jobs/shops-purge';
 import { rolledBack, sqlStateOf } from '../../fixtures/admin-panel';
 import { APP_HOST, createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
 import { changeSession, deleteQueuedEmails, signIn } from '../../fixtures/auth-flows';
@@ -29,6 +30,7 @@ import {
   insertExport,
   newExportId,
 } from '../../fixtures/exports';
+import { backendPid, settle, waitUntilBlockedBy } from '../../fixtures/pg-locks';
 import {
   addShopMember,
   addShopOwner,
@@ -132,6 +134,15 @@ interface Member {
   user: TestUser;
   cookie: string;
 }
+
+/**
+ * Il giorno di Roma del prossimo giro di shops.purge (le 3:00): oggi prima delle 3:00, domani dopo (seconda revisione
+ * di OPS-T08, punto 1). Un'espressione SQL da mettere nel GREATEST del giorno atteso della cancellazione.
+ */
+const NEXT_PURGE_RUN_DAY = `CASE WHEN now() < (((now() AT TIME ZONE 'Europe/Rome')::date::timestamp + interval '3 hours')
+                                               AT TIME ZONE 'Europe/Rome')
+                               THEN (now() AT TIME ZONE 'Europe/Rome')::date
+                               ELSE (now() AT TIME ZONE 'Europe/Rome')::date + 1 END`;
 
 async function newShop(label: string, status: 'trial' | 'closed' = 'trial'): Promise<TestShop> {
   const shop = await createTestShop(owner(), label, { status });
@@ -582,6 +593,49 @@ describe('POST /n/<slug>/api/exports (OPS-030, OPS-020, BIL-013)', () => {
     expect(await exportsBuildJobs(jobs(), [shop.id])).toEqual([]);
   });
 
+  // Piano rivisto di OPS-T08 dopo la prima revisione (08, 22/12/2026, R4): due richieste nello stesso momento. Il
+  // rivale (il proprietario) inserisce una riga queued del negozio senza confermarla: la richiesta non la vede nel
+  // controllo preliminare, si ferma sull'indice unico exports_one_active aspettando il rivale e, quando il rivale
+  // conferma, riceve 23505: la route risponde come per un'esportazione già in corso, e la sua transazione (con la riga
+  // di registro) si annulla. Schema di tests/fixtures/pg-locks.ts: il rivale si chiude sempre prima di aspettare la
+  // richiesta ferma.
+  it('OPS-030: con una riga queued di un’altra transazione non ancora confermata la richiesta si ferma sull’indice exports_one_active e, alla conferma, risponde 303 verso ?esito=in-corso (23505), senza seconda riga, registro né lavoro', async () => {
+    const shop = await newShop('er-gara');
+    const titolare = await newMember(shop, 'er-gara-tit', 'owner');
+    const rival = await owner().connect();
+    let rivalOpen = false;
+    let rivalId = '';
+    let outcome: Awaited<ReturnType<typeof settle<Response>>>;
+    try {
+      const pid = await backendPid(rival);
+      await rival.query('BEGIN');
+      rivalOpen = true;
+      const inserted = await rival.query<{ id: string }>(
+        `INSERT INTO public.exports (shop_id, requested_by) VALUES ($1::uuid, 'prova-rivale') RETURNING id::text AS id`,
+        [shop.id],
+      );
+      rivalId = inserted.rows[0]!.id;
+      const pending = settle(requestExport(shop, titolare.cookie));
+      try {
+        await waitUntilBlockedBy(owner(), pid);
+      } finally {
+        await rival.query('COMMIT');
+        rivalOpen = false;
+      }
+      outcome = await pending;
+    } finally {
+      if (rivalOpen) await rival.query('ROLLBACK').catch(() => undefined);
+      rival.release();
+    }
+
+    if (!('value' in outcome)) throw outcome.error;
+    expect(outcome.value.status).toBe(303);
+    expect(redirectTarget(outcome.value)).toBe(`/n/${shop.subdomain}/esporta?esito=in-corso`);
+    expect((await exportsOf(owner(), shop.id)).map((row) => row.id)).toEqual([rivalId]);
+    expect(await exportAudit(shop.id)).toEqual([]);
+    expect(await exportsBuildJobs(jobs(), [shop.id])).toEqual([]);
+  });
+
   it('OPS-030: con le sole esportazioni ready, failed ed expired del negozio la richiesta ne crea una nuova', async () => {
     const shop = await newShop('er-nuova');
     const titolare = await newMember(shop, 'er-nuo-tit', 'owner');
@@ -838,6 +892,51 @@ describe('pagina /n/<slug>/esporta (OPS-030, OPS-031, BIL-013)', () => {
     const banner = html.indexOf('aria-label="Avviso sul pagamento"');
     expect(banner).toBeGreaterThanOrEqual(0);
     expect(banner).toBeLessThan(html.indexOf('<h1>Esportazione dei dati</h1>'));
+  });
+
+  // Piano rivisto di OPS-T08 dopo la prima revisione (08, 22/12/2026, R2): la pagina di un negozio chiuso dice il
+  // giorno più vicino in cui i dati del negozio, e con loro le esportazioni, saranno cancellati (alle 3:00), con la
+  // regola di shops_to_purge: il più tardo fra il giorno di chiusura + closedRetentionDays + 1 e il giorno dell'avviso
+  // (oggi, se non è ancora partito) + PURGE_NOTICE_DAYS, in giorni di Roma. Seconda revisione, punti 1 e 2: mai prima
+  // del prossimo giro di shops.purge (oggi prima delle 3:00 di Roma, domani dopo), per un negozio la cui cancellazione
+  // è stata rinviata (il giorno della cancellazione è ieri); e un caso in cui vince il giorno dell'avviso (chiuso da 40
+  // giorni, avviso ieri: il giorno di chiusura + 31 è già passato).
+  it.each([
+    ['chiuso da 29 giorni, avviso partito ieri', "now() - interval '29 days'", 1],
+    ['chiuso adesso, avviso non ancora partito', 'now()', null],
+    ['chiuso da 40 giorni, avviso partito ieri (vince l’avviso)', "now() - interval '40 days'", 1],
+    ['chiuso da 40 giorni, avviso di 4 giorni fa (cancellazione rinviata)', "now() - interval '40 days'", 4],
+  ] as const)(
+    'OPS-031 BIL-013: sulla pagina di un negozio %s c’è il giorno della cancellazione dei dati e delle esportazioni, alle 3:00',
+    async (_label, closedAt, noticeRomeDaysAgo) => {
+      const shop = await newShop('ep-chiuso', 'closed');
+      const titolare = await newMember(shop, 'ep-ch-tit', 'owner');
+      await owner().query(
+        `UPDATE public.shops
+            SET closed_at = ${closedAt}, status_changed_at = ${closedAt},
+                purge_notice_sent_at = CASE WHEN $2::int IS NULL THEN NULL ELSE
+                  ((((now() AT TIME ZONE 'Europe/Rome')::date - $2::int)::timestamp + interval '12 hours')
+                    AT TIME ZONE 'Europe/Rome') END
+          WHERE id = $1::uuid`,
+        [shop.id, noticeRomeDaysAgo],
+      );
+      const expected = await owner().query<{ day: string }>(
+        `SELECT to_char(GREATEST((closed_at AT TIME ZONE 'Europe/Rome')::date + $2::int + 1,
+                                 (coalesce(purge_notice_sent_at, now()) AT TIME ZONE 'Europe/Rome')::date + $3::int,
+                                 ${NEXT_PURGE_RUN_DAY}),
+                        'DD/MM/YYYY') AS day
+           FROM public.shops WHERE id = $1::uuid`,
+        [shop.id, platform.closedRetentionDays, PURGE_NOTICE_DAYS],
+      );
+      const html = plain(await htmlOf(exportsPage, shop, titolare));
+      expect(html).toContain(`saranno cancellati il ${expected.rows[0]!.day} alle 3:00`);
+    },
+  );
+
+  it('OPS-031: sulla pagina di un negozio aperto nessuna frase sulla cancellazione', async () => {
+    const shop = await newShop('ep-aperto');
+    const titolare = await newMember(shop, 'ep-ap-tit', 'owner');
+    expect(await htmlOf(exportsPage, shop, titolare)).not.toMatch(/cancellat/);
   });
 
   it('OPS-030: con un’esportazione queued non c’è il modulo, e la pagina dice che è in preparazione', async () => {

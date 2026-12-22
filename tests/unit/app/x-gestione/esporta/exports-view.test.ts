@@ -6,7 +6,8 @@ import { attributes, formsOf, links, openTags, roleTexts, rowWith, textOf } from
 
 // La vista della pagina Esportazione dei dati del negozio, src/app/x-gestione/[slug]/esporta/exports-view.tsx (08
 // OPS-030, OPS-031 e §Esportazione; note del piano di OPS-T08, decisioni 4 e 5), disegnata con dati simulati.
-// Componente senza dati propri, con le proprietà { slug, exports, notice, now }: exports sono le esportazioni del
+// Componente senza dati propri, con le proprietà { slug, exports, notice, now, purgeAt } (purgeAt dal piano rivisto
+// dopo la prima revisione, R2: l'istante della cancellazione di un negozio chiuso, o null): exports sono le esportazioni del
 // negozio dalla più recente ({ id, status, createdAt, sizeBytes, expiresAt }), notice l'esito della richiesta
 // ('richiesta', 'in-corso' oppure null), now l'istante della pagina. Il banner di fatturazione lo mette la pagina, non
 // la vista. Contratto della fase test:
@@ -33,6 +34,8 @@ type ExportItem = Props['exports'][number];
 const SLUG = 'bottega-rossi';
 // 21/12/2026 11:00 a Roma (ora solare, UTC+1).
 const NOW = new Date('2026-12-21T10:00:00Z');
+/** Le 3:00 di Roma del 24/12/2026 (ora solare, UTC+1): purgeAt di un negozio chiuso (R2 del piano rivisto). */
+const PURGE_AT = new Date('2026-12-24T02:00:00Z');
 
 const READY: ExportItem = {
   id: '0193f000-0000-7000-8000-00000000e001',
@@ -94,6 +97,7 @@ function render(props: Partial<Props> = {}): string {
       exports: props.exports ?? DONE,
       notice: props.notice ?? null,
       now: props.now ?? NOW,
+      purgeAt: props.purgeAt ?? null,
     }),
   );
 }
@@ -230,10 +234,35 @@ describe('ExportsView (src/app/x-gestione/[slug]/esporta/exports-view.tsx)', () 
 
   it('OPS-030 OPS-031: nell’HTML non compaiono «undefined», «null» o «NaN», con tutti gli stati, valori mancanti e tutti e due i messaggi', () => {
     for (const notice of ['richiesta', 'in-corso', null] as const) {
-      const html = render({ exports: [QUEUED, RUNNING, ...DONE], notice });
-      expect(html).not.toMatch(/\bundefined\b/);
-      expect(html).not.toMatch(/\bnull\b/);
-      expect(html).not.toMatch(/\bNaN\b/);
+      for (const purgeAt of [null, PURGE_AT]) {
+        const html = render({ exports: [QUEUED, RUNNING, ...DONE], notice, purgeAt });
+        expect(html).not.toMatch(/\bundefined\b/);
+        expect(html).not.toMatch(/\bnull\b/);
+        expect(html).not.toMatch(/\bNaN\b/);
+      }
     }
+  });
+
+  // Piano rivisto di OPS-T08 dopo la prima revisione (08, 22/12/2026, R2): purgeAt è l'istante (le 3:00 di Roma) del
+  // giorno più vicino in cui il negozio chiuso può essere cancellato, o null per un negozio aperto. Con purgeAt la pagina
+  // dice sopra la tabella, in un paragrafo, che i dati del negozio, e con loro le esportazioni, saranno cancellati quel
+  // giorno alle 3:00; la colonna «Scadenza» resta quella del file.
+  it('OPS-031 BIL-013: con purgeAt la pagina dice in un paragrafo che i dati del negozio, e con loro le esportazioni, saranno cancellati il gg/mm/aaaa alle 3:00 di Roma; la scadenza delle righe non cambia', () => {
+    const html = render({ purgeAt: PURGE_AT });
+    const text = textOf(html);
+    expect(text).toContain('saranno cancellati il 24/12/2026 alle 3:00');
+    expect(text).toMatch(/esportazioni/);
+    expect(html).toMatch(/<p\b[^>]*>[^<]*saranno cancellati il 24\/12\/2026 alle 3:00/);
+    // La riga dell'esportazione pronta ha ancora la sua scadenza (28/12/2026 00:30 di Roma).
+    expect(textOf(rowWith(html, '1,2 MB'))).toContain('28/12/2026 00:30');
+
+    // Ora legale: le 01:00 UTC del 24/07 sono le 3:00 di Roma.
+    expect(textOf(render({ purgeAt: new Date('2026-07-24T01:00:00Z') }))).toContain(
+      'saranno cancellati il 24/07/2026 alle 3:00',
+    );
+  });
+
+  it('OPS-031: senza purgeAt (negozio aperto) nessuna frase sulla cancellazione', () => {
+    expect(textOf(render({ purgeAt: null }))).not.toMatch(/cancellat/);
   });
 });

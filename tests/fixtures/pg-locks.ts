@@ -47,3 +47,24 @@ export function settle<T>(promise: Promise<T>): Promise<{ value: T } | { error: 
     (error: unknown) => ({ error }),
   );
 }
+
+/**
+ * Aspetta, al più `timeoutMs`, che una connessione qualsiasi sia ferma su un blocco tenuto dalla connessione con il
+ * pid `blockerPid` (pg_blocking_pids), guardando da `observer`. Serve quando la chiamata provata usa una connessione di
+ * un pool che la prova non vede, come quello dell'app in una route, di cui non si conosce il pid (OPS-T08, piano
+ * rivisto dopo la prima revisione, R4).
+ */
+export async function waitUntilBlockedBy(observer: Pool, blockerPid: number, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const result = await observer.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1::int = ANY (pg_blocking_pids(pid))',
+      [blockerPid],
+    );
+    if ((result.rows[0]?.n ?? 0) > 0) return;
+    if (Date.now() > deadline) {
+      throw new Error('Nessuna connessione si è fermata ad aspettare il blocco del rivale.');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}

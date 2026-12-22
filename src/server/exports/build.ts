@@ -2,7 +2,11 @@
 // note del piano di OPS-T08, decisioni 6 e 14, e «ZIP» della nota della fase test). La chiama il lavoro exports.build
 // (src/server/jobs/exports-build.ts), che si occupa dei tentativi e delle email. Passi:
 // (a) claimExport: la riga passa a running se è queued o running, altrimenti l'esito è skipped e non si scrive nulla
-//     (anche per l'id di un'esportazione di un altro negozio, o di un negozio già cancellato);
+//     (anche per l'id di un'esportazione di un altro negozio, o di un negozio già cancellato). Se il negozio non
+//     esiste più (exportShopExists, in una transazione nuova), prima di skipped si cancellano tutte le versioni della
+//     chiave dell'esportazione: lo ZIP che un tentativo precedente ha caricato e non ha potuto cancellare (dopo
+//     shop_deleted, o con completeExport fallito) non resta nell'archivio (terza revisione, punto 1). Con il negozio
+//     presente non si cancella nulla: lo ZIP di una riga ready resta;
 // (b) nella fotografia, se il negozio non c'è più, skipped senza scrivere;
 // (c)-(f) dentro withExportSnapshot (sola lettura, repeatable read) si scoprono le tabelle (exportTables), si elencano i
 //     file correnti del negozio tranne le esportazioni precedenti (listShopFiles), e lo ZIP si scrive in streaming
@@ -22,7 +26,13 @@
 // negozio; le fatture della piattaforma sotto platform/invoices/ non ci sono (non stanno sotto shops/<id>/).
 import { Readable } from 'node:stream';
 import { platform } from '@/config/platform';
-import { claimExport, completeExport, type ExportSnapshot, withExportSnapshot } from '@/server/db/exports-build';
+import {
+  claimExport,
+  completeExport,
+  type ExportSnapshot,
+  exportShopExists,
+  withExportSnapshot,
+} from '@/server/db/exports-build';
 import { deleteAllVersions, shopFilesPrefix, StorageError } from '@/server/storage/delete-all-versions';
 import type { Storage } from '@/server/storage/s3';
 import { listShopFiles, readObjectStream, type ShopFile } from '@/server/storage/shop-files';
@@ -125,6 +135,9 @@ export function readmeText(): string {
     '- valori sì/no come true e false; dati strutturati come testo JSON nel CSV e come oggetti nel JSON; dati ' +
       'binari in base64.',
     '',
+    'Per aprire un CSV con un foglio di calcolo (Excel, LibreOffice), importalo indicando le colonne come testo: i ' +
+      'valori restano come sono, e un valore che comincia con =, +, - o @ non viene preso per una formula.',
+    '',
     'Non ci sono i campi segreti, come gli hash dei codici d’invito e i segreti cifrati del negozio. Ci sono invece ' +
       'gli indirizzi IP e i browser registrati nelle tabelle del negozio, che sono dati del negozio.',
     '',
@@ -216,10 +229,15 @@ async function writeZip(
 export async function buildExport(input: ExportBuildInput, storage: Storage): Promise<ExportBuildOutcome> {
   const { exportId, shopId } = input;
   const ctx = { shopId };
-  const claimed = await atStep('claim', () => claimExport(shopId, exportId));
-  if (claimed === null) return { outcome: 'skipped' };
-
   const key = exportObjectKey(shopId, exportId);
+  const claimed = await atStep('claim', () => claimExport(shopId, exportId));
+  if (claimed === null) {
+    if (!(await atStep('claim', () => exportShopExists(shopId)))) {
+      await atStep('cleanup', () => deleteAllVersions(storage, key));
+    }
+    return { outcome: 'skipped' };
+  }
+
   const written = await atStep('read', () =>
     withExportSnapshot(shopId, async (snapshot) => {
       if (!(await snapshot.shopExists())) return null;

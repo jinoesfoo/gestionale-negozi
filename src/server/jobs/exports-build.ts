@@ -75,7 +75,13 @@ async function notifyRequester(
       await enqueueEmail(deps.boss, {
         to: requester.email,
         template: 'export-ready',
-        data: { shopName: notice.shopName, exportsUrl, expiresAt: outcome.expiresAt.toISOString() },
+        data: {
+          shopName: notice.shopName,
+          exportsUrl,
+          expiresAt: outcome.expiresAt.toISOString(),
+          // Solo per un negozio chiuso (R2 del piano rivisto): il modello la usa se viene prima della scadenza.
+          ...(notice.purgeAt === null ? {} : { purgeAt: notice.purgeAt.toISOString() }),
+        },
       });
     } else {
       await enqueueEmail(deps.boss, {

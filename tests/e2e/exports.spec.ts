@@ -379,20 +379,30 @@ test.describe('esportazione dei dati', () => {
       Math.abs(ready!.expiresAt!.getTime() - ready!.createdAt.getTime() - 7 * DAY_MS),
       'expires_at = created_at + 7 giorni',
     ).toBeLessThanOrEqual(3_600_000);
-    // L'email export-ready, a chi ha chiesto, con il collegamento alla pagina dell'esportazione.
+    // L'email export-ready, a chi ha chiesto, con il collegamento alla pagina dell'esportazione. Il negozio è chiuso:
+    // dal piano rivisto dopo la prima revisione (R2) i dati portano anche purgeAt, il primo momento della cancellazione
+    // (qui dopo la scadenza, perché il negozio è stato chiuso adesso, quindi il testo dell'email non cambia).
     expect(build.sent).toEqual([
       {
         name: 'email.send',
         data: {
           to: owner.email,
           template: 'export-ready',
-          data: { shopName: shop.name, exportsUrl: exportsPage, expiresAt: expect.any(String) },
+          data: {
+            shopName: shop.name,
+            exportsUrl: exportsPage,
+            expiresAt: expect.any(String),
+            purgeAt: expect.any(String),
+          },
         },
         options: expect.anything(),
       },
     ]);
-    const readyEmail = build.sent[0]!.data.data as { expiresAt: string };
+    const readyEmail = build.sent[0]!.data.data as { expiresAt: string; purgeAt: string };
     expect(new Date(readyEmail.expiresAt).getTime(), 'scadenza nell’email').toBe(ready!.expiresAt!.getTime());
+    expect(new Date(readyEmail.purgeAt).getTime(), 'cancellazione dopo la scadenza').toBeGreaterThan(
+      ready!.expiresAt!.getTime(),
+    );
 
     // La pagina ricaricata: «Pronta», con data, dimensione, scadenza e «Scarica»; il modulo torna.
     await visit(page, exportsPage);

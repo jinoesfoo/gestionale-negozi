@@ -11,8 +11,10 @@
 //   riga running diventa ready con chiave, dimensione ed expires_at = created_at + exportRetentionDays giorni da 24 ore
 //   (platform_config_get, W), cioè un numero fisso di ore anche a cavallo del cambio dell'ora;
 // - failExport: all'ultimo tentativo la riga queued o running diventa failed;
-// - exportNotice: nome e sottodominio del negozio e, se c'è, la membership di chi ha chiesto l'esportazione con la sua
-//   email, per le email export-ready ed export-failed.
+// - exportShopExists: se il negozio c'è ancora, quando claimExport non trova la riga (terza revisione, punto 1);
+// - exportNotice: nome e sottodominio del negozio, il primo momento in cui un negozio chiuso può essere cancellato
+//   (purgeStartSql, piano rivisto dopo la prima revisione, R2) e, se c'è, la membership di chi ha chiesto
+//   l'esportazione con la sua email, per le email export-ready ed export-failed.
 // drizzle-orm (0.45.4) passa timestamptz, timestamp, date e interval così come li scrive PostgreSQL: nelle righe
 // esportate i timestamptz diventano Date con il parser di pg (le date ISO con i millisecondi della nota della fase
 // test), date, timestamp e interval restano il testo di PostgreSQL (una date letta da pg diventerebbe la mezzanotte nel
@@ -21,6 +23,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import { types } from 'pg';
 import { type Tx, withShop } from './context';
 import { toDbError } from './errors';
+import { purgeStartSql } from './purge-start';
 
 /** Le righe lette a ogni FETCH del cursore. */
 export const FETCH_ROWS = 500;
@@ -259,21 +262,38 @@ export async function failExport(shopId: string, exportId: string): Promise<{ re
 export interface ExportNotice {
   shopName: string;
   subdomain: string;
+  /** Per un negozio chiuso, il primo momento in cui può essere cancellato (le 3:00 di Roma); altrimenti null. */
+  purgeAt: Date | null;
   /** La membership di chi ha chiesto, nel negozio; null se non è (più) un membro. */
   requester: { email: string; role: string; active: boolean } | null;
 }
 
-/** Nome e sottodominio del negozio e la membership di chi ha chiesto l'esportazione; null se il negozio non c'è più. */
+/** Vero se la riga del negozio c'è ancora (in sola lettura, in una transazione a sé). */
+export async function exportShopExists(shopId: string): Promise<boolean> {
+  return withShop({ ...systemCtx(shopId), readOnly: true }, async (tx) => {
+    const result = await tx.execute<{ exists: boolean }>(
+      sql`SELECT EXISTS (SELECT 1 FROM public.shops WHERE id = ${shopId}::uuid) AS "exists"`,
+    );
+    return result.rows[0]?.exists === true;
+  });
+}
+
+/**
+ * Nome, sottodominio e momento della cancellazione del negozio e la membership di chi ha chiesto l'esportazione; null
+ * se il negozio non c'è più.
+ */
 export async function exportNotice(shopId: string, requestedBy: string): Promise<ExportNotice | null> {
   return withShop({ ...systemCtx(shopId), readOnly: true }, async (tx) => {
     const result = await tx.execute<{
       name: string;
       subdomain: string;
+      purge_at: Date | string | null;
       email: string | null;
       role: string | null;
       active: boolean | null;
     }>(
-      sql`SELECT s.name AS name, s.subdomain AS subdomain, u."email" AS email, m.role AS role, m.active AS active
+      sql`SELECT s.name AS name, s.subdomain AS subdomain, ${purgeStartSql()} AS purge_at, u."email" AS email,
+                 m.role AS role, m.active AS active
             FROM public.shops AS s
             LEFT JOIN public.memberships AS m ON m.shop_id = s.id AND m.user_id = ${requestedBy}
             LEFT JOIN public."user" AS u ON u."id" = m.user_id
@@ -285,6 +305,7 @@ export async function exportNotice(shopId: string, requestedBy: string): Promise
       row.email !== null && row.role !== null && row.active !== null
         ? { email: row.email, role: row.role, active: row.active }
         : null;
-    return { shopName: row.name, subdomain: row.subdomain, requester };
+    const purgeAt = row.purge_at === null ? null : row.purge_at instanceof Date ? row.purge_at : new Date(row.purge_at);
+    return { shopName: row.name, subdomain: row.subdomain, purgeAt, requester };
   });
 }

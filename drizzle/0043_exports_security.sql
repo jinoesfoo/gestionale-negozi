@@ -238,13 +238,13 @@ CREATE FUNCTION public.admin_platform_audit(p_filters jsonb, p_limit int, p_offs
     END;
 
     RETURN QUERY
-      SELECT a.id, a.created_at, a.actor_type, a.actor_user_id, u.email, a.action, a.object_type, a.object_id,
+      SELECT a.id, a.created_at, a.actor_type, a.actor_user_id, u."email", a.action, a.object_type, a.object_id,
              a.before, a.after, a.ip, a.user_agent
         FROM public.audit_log AS a
-        LEFT JOIN public."user" AS u ON u.id = a.actor_user_id
+        LEFT JOIN public."user" AS u ON u."id" = a.actor_user_id
        WHERE a.shop_id IS NULL
          AND (v_action IS NULL OR a.action = v_action)
-         AND (v_user IS NULL OR a.actor_user_id = v_user OR lower(u.email) = lower(v_user))
+         AND (v_user IS NULL OR a.actor_user_id = v_user OR lower(u."email") = lower(v_user))
          AND (v_from IS NULL OR a.created_at >= (v_from::timestamp AT TIME ZONE 'Europe/Rome'))
          AND (v_to IS NULL OR a.created_at < ((v_to + 1)::timestamp AT TIME ZONE 'Europe/Rome'))
        ORDER BY a.created_at DESC, a.id DESC

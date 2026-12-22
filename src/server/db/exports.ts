@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm';
 import type { Tx } from './context';
 import { DbError } from './errors';
 import type { ExportStatus } from './schema/exports';
+import { purgeStartSql } from './purge-start';
 
 export type { ExportStatus };
 
@@ -61,6 +62,21 @@ export async function shopExportsTx(tx: Tx): Promise<ShopExportRow[]> {
     createdAt: toDate(row.createdAt),
     expiresAt: row.expiresAt === null ? null : toDate(row.expiresAt),
   }));
+}
+
+/**
+ * Per un negozio chiuso, il primo momento in cui il negozio del contesto può essere cancellato (purgeStartSql: le 3:00
+ * di Roma del giorno di shops_to_purge; piano rivisto dopo la prima revisione, R2); null per un negozio aperto o di
+ * prova. app_user legge shops e platform_config_get (U); la RLS di shops mostra solo il negozio del contesto, e il
+ * filtro su app_shop_id() lo dice comunque.
+ */
+export async function shopPurgeAtTx(tx: Tx): Promise<Date | null> {
+  const result = await tx.execute<{ purgeAt: Date | string | null }>(sql`
+    SELECT ${purgeStartSql()} AS "purgeAt"
+      FROM public.shops AS s
+     WHERE s.id = public.app_shop_id()`);
+  const value = result.rows[0]?.purgeAt ?? null;
+  return value === null ? null : toDate(value);
 }
 
 /** Vero se il negozio del contesto ha un'esportazione queued o running. */

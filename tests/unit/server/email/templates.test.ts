@@ -1459,6 +1459,45 @@ describe('modelli delle email', () => {
     expect(email.html).toContain(htmlAnchor);
   });
 
+  // Piano rivisto di OPS-T08 dopo la prima revisione (08, 22/12/2026, R2): per un negozio chiuso il lavoro passa anche
+  // purgeAt (data ISO delle 3:00 di Roma del giorno più vicino in cui il negozio può essere cancellato). Se purgeAt
+  // viene prima di expiresAt, l'email non promette la scadenza: dice che il negozio è chiuso e che il file si scarica
+  // fino a prima delle 3:00 di quel giorno, quando i dati del negozio e il file saranno cancellati. Altrimenti il testo è
+  // quello di sempre.
+  it('OPS-031 BIL-013: export-ready con purgeAt prima di expiresAt dice che il negozio è chiuso e che il file si scarica fino a prima delle 3:00 del gg/mm/aaaa di Roma, quando dati e file saranno cancellati; la scadenza non compare', () => {
+    // Le 02:00 UTC del 24/12 sono le 3:00 di Roma (ora solare).
+    const email = renderEmail('export-ready', { data: { ...READY, purgeAt: '2026-12-24T02:00:00.000Z' } });
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain(EXPORTS_URL);
+      expect(value, part).toContain('prima delle 3:00 del 24/12/2026');
+      expect(value, part).not.toContain('il 28/12/2026 alle 04:10');
+    }
+    expect(email.text).toMatch(/chius/);
+    expect(email.text).toMatch(/cancellat/);
+    expect(email.subject).toBe(renderEmail('export-ready', { data: READY }).subject);
+
+    // Ora legale: le 01:00 UTC del 24/07 sono le 3:00 di Roma.
+    const summer = renderEmail('export-ready', {
+      data: { ...READY, expiresAt: '2026-07-28T10:00:00.000Z', purgeAt: '2026-07-24T01:00:00.000Z' },
+    });
+    expect(summer.text).toContain('prima delle 3:00 del 24/07/2026');
+  });
+
+  it('OPS-031: export-ready con purgeAt dopo expiresAt, o uguale, è identica a quella senza purgeAt', () => {
+    const plain = renderEmail('export-ready', { data: READY });
+    for (const purgeAt of ['2027-01-05T02:00:00.000Z', READY.expiresAt]) {
+      expect(renderEmail('export-ready', { data: { ...READY, purgeAt } }), purgeAt).toEqual(plain);
+    }
+  });
+
+  it('OPS-031: export-ready con purgeAt che non è una data ISO è un errore, come per expiresAt', () => {
+    expect(() => renderEmail('export-ready', { data: { ...READY, purgeAt: 'domani' } })).toThrow(RangeError);
+  });
+
   it('OPS-030: l’email export-failed nomina il negozio (anche nell’oggetto), dice che l’esportazione non è riuscita e che si può chiedere di nuovo dalla pagina, con il link', () => {
     const email = renderEmail('export-failed', { data: FAILED });
     expect(email.subject).toContain('Ferramenta Rossi');

@@ -1,10 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, ListObjectVersionsCommand, S3Client } from '@aws-sdk/client-s3';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { platform } from '@/config/platform';
 import { closeDb, getPool } from '@/server/db/client';
 import { createFixtureShop, SHOP_DATA_FIXTURES } from '@/server/db/isolation/fixtures';
 import { exportableColumns } from '@/server/exports/redact';
 import { exportsBuildJob } from '@/server/jobs/exports-build';
+import { PURGE_NOTICE_DAYS } from '@/server/jobs/shops-purge';
 import { committed } from '../../fixtures/admin-panel';
 import { APP_HOST, createTestUser, deleteTestUsers, type TestUser } from '../../fixtures/auth';
 import { closeRolePools, rolePool } from '../../fixtures/db';
@@ -744,6 +746,76 @@ describe('lavoro exports.build: richiedente, stati della riga e negozio (OPS-030
     ]);
   });
 
+  // Piano rivisto di OPS-T08 dopo la prima revisione (08, 22/12/2026, R2): per un negozio chiuso (non di prova)
+  // l'email porta anche purgeAt, le 3:00 di Roma del giorno più vicino in cui il negozio può essere cancellato, con la
+  // regola di shops_to_purge: il più tardo fra il giorno di chiusura + closedRetentionDays + 1 e il giorno dell'avviso
+  // (oggi, se non è ancora partito) + PURGE_NOTICE_DAYS, in giorni di Roma. Il modello decide se usarla (purgeAt prima
+  // della scadenza); il lavoro la passa sempre. Per un negozio aperto la chiave manca (prova del contabile, qui sopra).
+  // Seconda revisione, punti 1 e 2: purgeAt non è mai prima del prossimo giro di shops.purge (oggi alle 3:00 di Roma
+  // se non sono ancora passate, altrimenti domani), per un negozio la cui cancellazione è stata rinviata (il giorno
+  // della cancellazione è ieri), e un caso in cui vince il giorno dell'avviso (chiuso da 40 giorni, avviso ieri).
+  it.each([
+    ['chiuso da 29 giorni, avviso partito ieri', "now() - interval '29 days'", 1],
+    ['chiuso adesso, avviso non ancora partito', 'now()', null],
+    ['chiuso da 40 giorni, avviso partito ieri (vince l’avviso)', "now() - interval '40 days'", 1],
+    ['chiuso da 40 giorni, avviso di 4 giorni fa (cancellazione rinviata)', "now() - interval '40 days'", 4],
+  ] as const)(
+    'OPS-031 BIL-013: per un negozio %s l’email export-ready porta anche purgeAt, le 3:00 di Roma del giorno più vicino della cancellazione',
+    async (_label, closedAt, noticeRomeDaysAgo) => {
+      const shop = await simpleShop('chiuso');
+      const { user } = await member(shop.id, 'chiuso-tit', 'owner');
+      await owner().query(
+        `UPDATE public.shops
+            SET status = 'closed', closed_at = ${closedAt}, status_changed_at = ${closedAt},
+                purge_notice_sent_at = CASE WHEN $2::int IS NULL THEN NULL ELSE
+                  ((((now() AT TIME ZONE 'Europe/Rome')::date - $2::int)::timestamp + interval '12 hours')
+                    AT TIME ZONE 'Europe/Rome') END
+          WHERE id = $1::uuid`,
+        [shop.id, noticeRomeDaysAgo],
+      );
+      const expected = await owner().query<{ purge_at: Date }>(
+        `SELECT ((GREATEST((closed_at AT TIME ZONE 'Europe/Rome')::date + $2::int + 1,
+                           (coalesce(purge_notice_sent_at, now()) AT TIME ZONE 'Europe/Rome')::date + $3::int,
+                           CASE WHEN now() < (((now() AT TIME ZONE 'Europe/Rome')::date::timestamp + interval '3 hours')
+                                              AT TIME ZONE 'Europe/Rome')
+                                THEN (now() AT TIME ZONE 'Europe/Rome')::date
+                                ELSE (now() AT TIME ZONE 'Europe/Rome')::date + 1 END)::timestamp
+                  + interval '3 hours') AT TIME ZONE 'Europe/Rome') AS purge_at
+           FROM public.shops WHERE id = $1::uuid`,
+        [shop.id, platform.closedRetentionDays, PURGE_NOTICE_DAYS],
+      );
+      const purgeAt = expected.rows[0]!.purge_at;
+      // Mai nel passato, qualunque sia il caso.
+      expect(purgeAt.getTime(), 'purgeAt atteso nel futuro').toBeGreaterThan(Date.now());
+      const row = await exportRow(shop.id, user.id);
+      const boss = fakeBoss();
+
+      const result = await exportsBuildJob(
+        { exportId: row.id, shopId: shop.id },
+        { boss, lastAttempt: false, publicBaseDomain: 'esempio.it' },
+      );
+
+      expect(result).toMatchObject({ outcome: 'ready' });
+      const after = await exportOf(owner(), row.id);
+      expect(boss.send.mock.calls).toEqual([
+        [
+          'email.send',
+          {
+            to: user.email,
+            template: 'export-ready',
+            data: {
+              shopName: shop.name,
+              exportsUrl: `https://app.esempio.it/n/${shop.subdomain}/esporta`,
+              expiresAt: after?.expiresAt?.toISOString(),
+              purgeAt: purgeAt.toISOString(),
+            },
+          },
+          { deleteAfterSeconds: 3600 },
+        ],
+      ]);
+    },
+  );
+
   it.each([
     ['non è più un membro attivo', { active: false }],
     ['è diventato responsabile', { role: 'manager' as const }],
@@ -867,6 +939,56 @@ describe('lavoro exports.build: richiedente, stati della riga e negozio (OPS-030
     expect(result).toEqual({ outcome: 'shop_deleted' });
     expect(await listVersions(`shops/${shop.id}/`)).toEqual({ versions: [], deleteMarkers: [] });
     expect(await exportOf(owner(), row.id), 'la riga è andata con il negozio').toBeUndefined();
+    expect(boss.send).not.toHaveBeenCalled();
+  });
+
+  // Terza revisione di OPS-T08, punto 1 (08, 22/12/2026): un tentativo che ha caricato lo ZIP e poi è fallito (la
+  // cancellazione dell'oggetto dopo shop_deleted, completeExport, il worker fermato) lascia lo ZIP nell'archivio; se
+  // intanto il negozio è stato cancellato, la riga di exports non c'è più e claimExport non la trova. Al ritentativo il
+  // lavoro, se il negozio non esiste, cancella tutte le versioni della chiave della sua esportazione (e solo quella),
+  // poi dà { outcome: skipped }. Con il negozio ancora presente non cancella nulla: lo ZIP di una riga ready resta.
+  it('OPS-030 BIL-013 NEG-008: al ritentativo, con il negozio già cancellato, il lavoro cancella tutte le versioni dello ZIP rimasto da un tentativo precedente e solo quelle: { outcome: skipped }, nessuna email', async () => {
+    const shop = await simpleShop('resto');
+    const { user } = await member(shop.id, 'tit-resto', 'owner');
+    const row = await exportRow(shop.id, user.id, 'running');
+    const key = exportKey(shop.id, row.id);
+    const other = `shops/${shop.id}/documenti/listino.txt`;
+    await writeObject(key, 'zip del primo tentativo', 'application/zip');
+    await writeObject(key, 'zip del secondo tentativo', 'application/zip');
+    await writeObject(other, 'un file del negozio', 'text/plain');
+    await deleteShopNow(shop.id);
+    const boss = fakeBoss();
+    const { storage, calls } = recordingStorage();
+
+    const result = await exportsBuildJob({ exportId: row.id, shopId: shop.id }, { boss, lastAttempt: false, storage });
+
+    expect(result).toEqual({ outcome: 'skipped' });
+    expect(writesOf(calls)).toEqual([]);
+    expect(await listVersions(key), 'nessuna versione né delete marker della chiave').toEqual({
+      versions: [],
+      deleteMarkers: [],
+    });
+    // Gli altri file del negozio non sono affare di questo lavoro: li cancella shops.purge.
+    expect(await listVersions(`shops/${shop.id}/`)).toEqual({ versions: [other], deleteMarkers: [] });
+    expect(boss.send).not.toHaveBeenCalled();
+  });
+
+  it('OPS-030: con il negozio ancora presente e la riga ready, un lavoro ripetuto dà { outcome: skipped } e lo ZIP della riga resta, con una sola versione', async () => {
+    const shop = await simpleShop('ready-resta');
+    const { user } = await member(shop.id, 'tit-resta', 'owner');
+    const row = await exportRow(shop.id, user.id, 'ready');
+    const key = exportKey(shop.id, row.id);
+    await writeObject(key, 'zip pronto', 'application/zip');
+    const boss = fakeBoss();
+    const { storage, calls } = recordingStorage();
+
+    const result = await exportsBuildJob({ exportId: row.id, shopId: shop.id }, { boss, lastAttempt: false, storage });
+
+    expect(result).toEqual({ outcome: 'skipped' });
+    expect(writesOf(calls)).toEqual([]);
+    expect(await exportOf(owner(), row.id)).toEqual(row);
+    expect(await listVersions(`shops/${shop.id}/`)).toEqual({ versions: [key], deleteMarkers: [] });
+    expect((await readObject(key))?.body.toString('latin1')).toBe('zip pronto');
     expect(boss.send).not.toHaveBeenCalled();
   });
 });

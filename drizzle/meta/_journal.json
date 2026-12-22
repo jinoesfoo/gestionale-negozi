@@ -309,6 +309,13 @@
       "when": 1797860623176,
       "tag": "0043_exports_security",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797928798360,
+      "tag": "0044_shops_purge_export_cutoff",
+      "breakpoints": true
     }
   ]
 }

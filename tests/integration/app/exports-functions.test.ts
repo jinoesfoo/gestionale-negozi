@@ -14,8 +14,10 @@ import { type ExportRow, type ExportStatus, insertExport } from '../../fixtures/
 //   escluse le righe dei negozi is_test con purge_requested_at (un negozio is_test senza purge_requested_at no);
 // - shops_to_purge(p_notice_days) (W), sostituita in OPS-T08: has_active_export è vero solo con un'esportazione queued o
 //   running creata nell'ultimo giorno (22 ore sì, 26 no: lo scarto tiene conto di un cambio dell'ora), falso con
-//   ready, failed, expired o senza esportazioni; i negozi sono closed da 40 giorni con l'avviso prenotato da 4, cioè
-//   da cancellare (notify falso);
+//   ready, failed, expired o senza esportazioni; i negozi sono closed da 40 giorni con l'avviso prenotato a
+//   mezzogiorno di 3 giorni di Roma fa, cioè da cancellare oggi (notify falso). Dal piano rivisto dopo la prima
+//   revisione (R3) contano solo le esportazioni create prima della fine del giorno della cancellazione: con purge_on
+//   ieri, una creata adesso o alla mezzanotte di oggi non conta, una creata un secondo prima sì;
 // - audit_redact_old_ips(p_days) (W) → integer: azzera ip (solo ip: user_agent resta) delle righe di audit_log, di
 //   negozio e di piattaforma, con created_at più vecchio di p_days giorni; restituisce le righe aggiornate; p_days NULL
 //   o minore di 90 → 22023. Righe di 91 e 89 giorni (00 §5: confronto con now() del database);
@@ -72,6 +74,11 @@ interface ShopSetup {
   closedDaysAgo?: number;
   /** purge_notice_sent_at da tanti giorni. */
   noticeDaysAgo?: number;
+  /**
+   * purge_notice_sent_at a mezzogiorno di Roma di tanti giorni di calendario fa (al posto di noticeDaysAgo): con 3 il
+   * giorno della cancellazione (purge_on, avviso + 3 giorni) è oggi, con 4 è ieri, qualunque sia l'ora della prova.
+   */
+  noticeRomeDaysAgo?: number;
   isTest?: boolean;
   /** purge_requested_at adesso. */
   purgeRequested?: boolean;
@@ -88,7 +95,9 @@ async function insertShop(client: PoolClient, setup: ShopSetup = {}): Promise<st
      VALUES ($1, $2, CASE WHEN $3::double precision IS NULL THEN 'trial' ELSE 'closed' END,
              now() - make_interval(secs => $3::double precision),
              now() - make_interval(secs => coalesce($3::double precision, 0)),
-             now() - make_interval(secs => $4::double precision),
+             CASE WHEN $7::int IS NULL THEN now() - make_interval(secs => $4::double precision)
+                  ELSE ((((now() AT TIME ZONE 'Europe/Rome')::date - $7::int)::timestamp + interval '12 hours')
+                        AT TIME ZONE 'Europe/Rome') END,
              $5, CASE WHEN $6 THEN now() END)
      RETURNING id::text AS id`,
     [
@@ -98,6 +107,7 @@ async function insertShop(client: PoolClient, setup: ShopSetup = {}): Promise<st
       noticeSeconds,
       setup.isTest ?? false,
       setup.purgeRequested ?? false,
+      setup.noticeRomeDaysAgo ?? null,
     ],
   );
   return result.rows[0]!.id;
@@ -215,26 +225,80 @@ describe('shops_to_purge: has_active_export (BIL-013, OPS-030)', () => {
       ];
       const shopIds = new Map<string, string>();
       for (const [label, status, minutesAgo] of cases) {
-        // closed da 40 giorni, avviso prenotato 4 giorni fa: da cancellare con p_notice_days 3.
-        const shopId = await insertShop(client, { closedDaysAgo: 40, noticeDaysAgo: 4 });
+        // closed da 40 giorni, avviso prenotato a mezzogiorno di 3 giorni di Roma fa: da cancellare oggi con
+        // p_notice_days 3 (purge_on è oggi, così tutte le esportazioni della prova sono create entro quel giorno: R3).
+        const shopId = await insertShop(client, { closedDaysAgo: 40, noticeRomeDaysAgo: 3 });
         if (status !== null) await addExport(client, shopId, status, minutesAgo);
         shopIds.set(shopId, label);
       }
 
-      const result = await client.query<{ shop_id: string; notify: boolean; has_active_export: boolean }>(
-        'SELECT shop_id::text AS shop_id, notify, has_active_export FROM public.shops_to_purge(3)',
-      );
-      const mine = new Map(
-        result.rows.filter((row) => shopIds.has(row.shop_id)).map((row) => [shopIds.get(row.shop_id)!, row]),
-      );
+      const mine = await purgeRows(client, shopIds);
       for (const [label, , , active] of cases) {
         expect(mine.get(label), `${label}: negozio da cancellare restituito`).toEqual(
-          expect.objectContaining({ notify: false, has_active_export: active }),
+          expect.objectContaining({ notify: false, has_active_export: active, purge_on: await romeDay(client, 0) }),
+        );
+      }
+    });
+  });
+
+  // Piano rivisto di OPS-T08 dopo la prima revisione (08, 22/12/2026, R3; riga di 02): contano solo le esportazioni
+  // create prima della fine del giorno della cancellazione (la mezzanotte di Roma dopo purge_on), così chiedere
+  // un'esportazione ogni notte non rinvia la cancellazione senza fine. Il negozio qui ha purge_on ieri (avviso a
+  // mezzogiorno di 4 giorni di Roma fa): un'esportazione creata adesso o esattamente alla mezzanotte di oggi non conta;
+  // una creata un secondo prima conta ancora (è anche dell'ultimo giorno, salvo nell'ultimo secondo della giornata).
+  it('BIL-013 OPS-030: con il giorno della cancellazione già passato, has_active_export conta solo le esportazioni create prima della fine di quel giorno (mezzanotte di Roma): creata adesso o alla mezzanotte no, un secondo prima sì', async () => {
+    await ownerRolledBack(async (client) => {
+      const cases: readonly [label: string, createdAt: string, active: boolean][] = [
+        ['queued creata adesso', 'now()', false],
+        [
+          'queued creata alla mezzanotte di Roma che chiude il giorno della cancellazione',
+          "((now() AT TIME ZONE 'Europe/Rome')::date::timestamp AT TIME ZONE 'Europe/Rome')",
+          false,
+        ],
+        [
+          'queued creata un secondo prima di quella mezzanotte',
+          "((now() AT TIME ZONE 'Europe/Rome')::date::timestamp AT TIME ZONE 'Europe/Rome') - interval '1 second'",
+          true,
+        ],
+      ];
+      const shopIds = new Map<string, string>();
+      for (const [label, createdAt] of cases) {
+        const shopId = await insertShop(client, { closedDaysAgo: 40, noticeRomeDaysAgo: 4 });
+        const row = await addExport(client, shopId, 'queued', 0);
+        await client.query(`UPDATE public.exports SET created_at = ${createdAt} WHERE id = $1::uuid`, [row.id]);
+        shopIds.set(shopId, label);
+      }
+
+      const mine = await purgeRows(client, shopIds);
+      for (const [label, , active] of cases) {
+        expect(mine.get(label), `${label}: negozio da cancellare restituito`).toEqual(
+          expect.objectContaining({ notify: false, has_active_export: active, purge_on: await romeDay(client, -1) }),
         );
       }
     });
   });
 });
+
+/** Le righe di shops_to_purge(3) dei negozi della prova, per etichetta. */
+async function purgeRows(
+  client: PoolClient,
+  shopIds: ReadonlyMap<string, string>,
+): Promise<Map<string, { shop_id: string; notify: boolean; has_active_export: boolean; purge_on: string }>> {
+  const result = await client.query<{ shop_id: string; notify: boolean; has_active_export: boolean; purge_on: string }>(
+    `SELECT shop_id::text AS shop_id, notify, has_active_export, purge_on::text AS purge_on
+       FROM public.shops_to_purge(3)`,
+  );
+  return new Map(result.rows.filter((row) => shopIds.has(row.shop_id)).map((row) => [shopIds.get(row.shop_id)!, row]));
+}
+
+/** Il giorno di Roma di oggi più `offset` giorni, come AAAA-MM-GG. */
+async function romeDay(client: PoolClient, offset: number): Promise<string> {
+  const result = await client.query<{ day: string }>(
+    `SELECT ((now() AT TIME ZONE 'Europe/Rome')::date + $1::int)::text AS day`,
+    [offset],
+  );
+  return result.rows[0]!.day;
+}
 
 describe('audit_redact_old_ips (OPS-023)', () => {
   it('OPS-023: azzera solo ip delle righe di negozio e di piattaforma più vecchie di 90 giorni (91 sì, 89 no), lascia user_agent, e restituisce il numero di righe aggiornate', async () => {
