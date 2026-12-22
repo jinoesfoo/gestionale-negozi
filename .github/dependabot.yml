@@ -3,8 +3,11 @@
 # - Solo npm (package.json e pnpm-lock.yaml) e GitHub Actions: le immagini Docker cambiano solo con un compito.
 # - Ogni lunedì alle 6, al più una pull request aperta per ecosistema (il limite vale per gli aggiornamenti di
 #   versione); gli aggiornamenti di sicurezza in un gruppo a parte, con il loro limite.
-# - Le versioni maggiori restano fuori (di solito chiedono modifiche al codice: diventano compiti), e stripe anche le
-#   minori, perché ogni minore cambia la versione dell'API fissata (05 §Stripe).
+# - Le versioni maggiori restano fuori (di solito chiedono modifiche al codice: diventano compiti), e alcuni pacchetti
+#   anche nelle minori, che diventano compiti anche loro (nota «Dependabot (OPS-042)» di OPS-T09): stripe, perché ogni
+#   minore cambia la versione dell'API fissata (05 §Stripe); Better Auth, fissato a 1.7.x dalla costituzione; Drizzle,
+#   ancora 0.x, dove una minore può rompere il codice e le migrazioni; Next.js, le cui minori la costituzione vuole
+#   controllate. I nomi per intero, senza *.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -27,6 +30,22 @@ updates:
         update-types: [version-update:semver-major]
       - dependency-name: stripe
         update-types: [version-update:semver-minor, version-update:semver-major]
+      - dependency-name: better-auth
+        update-types: [version-update:semver-minor]
+      - dependency-name: '@better-auth/core'
+        update-types: [version-update:semver-minor]
+      - dependency-name: '@better-auth/passkey'
+        update-types: [version-update:semver-minor]
+      - dependency-name: auth
+        update-types: [version-update:semver-minor]
+      - dependency-name: drizzle-orm
+        update-types: [version-update:semver-minor]
+      - dependency-name: drizzle-kit
+        update-types: [version-update:semver-minor]
+      - dependency-name: next
+        update-types: [version-update:semver-minor]
+      - dependency-name: eslint-config-next
+        update-types: [version-update:semver-minor]
 
   - package-ecosystem: github-actions
     directory: /
