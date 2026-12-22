@@ -14,8 +14,10 @@ import { asMap, asSeq, asText, field, keysOf, parseYaml, type Plain, toPlain, ty
 // - Due gruppi per ecosistema: gli aggiornamenti di versione tutti in una pull request, quelli di sicurezza in un'altra
 //   (applies-to: security-updates).
 // - Le versioni maggiori restano fuori dal giro settimanale (di solito chiedono modifiche al codice: diventano compiti),
-//   e `stripe` resta fuori anche dalle minori, perché ogni minore cambia la versione dell'API fissata (05 §Stripe,
-//   nota di OPS-T09).
+//   e alcuni pacchetti restano fuori anche dalle minori (nota «Dependabot (OPS-042)» di OPS-T09, corretta dopo la
+//   revisione, 22/12/2026): `stripe`, perché ogni minore cambia la versione dell'API fissata (05 §Stripe); Better Auth,
+//   fissato a 1.7.x dalla costituzione; Drizzle, ancora 0.x, dove una minore può rompere il codice; Next.js, le cui
+//   minori la costituzione vuole controllate. I nomi sono scritti per intero, senza `*`.
 // La parte automatica (la scansione riuscita dopo l'unione) si prova con la lista di controllo docs/verifiche/ops-t09.md.
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -24,6 +26,21 @@ const FILE = '.github/dependabot.yml';
 const SCHEDULE = { interval: 'weekly', day: 'monday', time: '06:00', timezone: 'Europe/Rome' };
 const MAJOR = 'version-update:semver-major';
 const MINOR = 'version-update:semver-minor';
+/** I pacchetti npm che restano fuori anche dalle versioni minori, con il motivo (nota del piano di OPS-T09). */
+const MINOR_EXCLUDED: Record<string, string> = {
+  stripe: 'ogni minore cambia la versione dell’API fissata (05 §Stripe)',
+  'better-auth': 'Better Auth 1.7.x (costituzione)',
+  '@better-auth/core': 'Better Auth 1.7.x, aggiornato insieme a better-auth (costituzione)',
+  '@better-auth/passkey': 'Better Auth 1.7.x (costituzione)',
+  auth: 'il CLI di Better Auth, stessa versione',
+  'drizzle-orm': 'versione 0.x: una minore può rompere il codice',
+  'drizzle-kit': 'versione 0.x: una minore può rompere le migrazioni',
+  next: 'minori di Next.js controllate (costituzione)',
+  'eslint-config-next': 'va insieme a next',
+};
+/** Le famiglie di pacchetti di cui ogni membro in package.json deve stare in MINOR_EXCLUDED. */
+const MINOR_EXCLUDED_FAMILIES =
+  /^(better-auth|@better-auth\/.+|drizzle-orm|drizzle-kit|next|eslint-config-next|@next\/.+)$/;
 /** Le chiavi ammesse in ogni voce di updates: nient'altro (registri, vendor, codice esterno, rami diversi da main). */
 const ALLOWED_UPDATE_KEYS = [
   'package-ecosystem',
@@ -112,15 +129,38 @@ describe('.github/dependabot.yml: aggiornamenti automatici (OPS-042)', () => {
     },
   );
 
-  it('OPS-042: npm lascia fuori stripe anche dalle versioni minori (la versione dell’API fissata), e nessun’altra dipendenza per nome', () => {
+  it('OPS-042: npm lascia fuori anche le versioni minori di stripe, Better Auth, Drizzle e Next.js, con i nomi per intero, e nessun’altra dipendenza per nome', () => {
     const ignore = toPlain(field(updateFor('npm'), 'ignore')) as Plain[];
-    expect(ignore).toHaveLength(2);
-    expect(ignore).toEqual(
-      expect.arrayContaining([
-        { 'dependency-name': '*', 'update-types': [MAJOR] },
-        { 'dependency-name': 'stripe', 'update-types': [MINOR, MAJOR] },
-      ]),
+    const named = ignore.filter((rule) => (rule as Record<string, Plain>)['dependency-name'] !== '*') as Record<
+      string,
+      Plain
+    >[];
+    expect(ignore.length, 'la regola delle maggiori più una per pacchetto').toBe(
+      1 + Object.keys(MINOR_EXCLUDED).length,
     );
+    expect(named.map((rule) => rule['dependency-name']).sort()).toEqual(Object.keys(MINOR_EXCLUDED).sort());
+    for (const rule of named) {
+      const name = String(rule['dependency-name']);
+      expect(Object.keys(rule).sort(), `${name}: solo il nome e i tipi di aggiornamento`).toEqual([
+        'dependency-name',
+        'update-types',
+      ]);
+      expect(name, `${name}: il nome per intero, senza *`).not.toContain('*');
+      expect(rule['update-types'], `${name}: ${MINOR_EXCLUDED[name]}`).toEqual(expect.arrayContaining([MINOR]));
+    }
+  });
+
+  it('OPS-042: i pacchetti esclusi dalle minori esistono in package.json, e nessun pacchetto delle loro famiglie resta fuori dall’elenco', () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const declared = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+    for (const name of Object.keys(MINOR_EXCLUDED)) {
+      expect(declared, `${name} in package.json`).toContain(name);
+    }
+    const family = declared.filter((name) => MINOR_EXCLUDED_FAMILIES.test(name));
+    expect(family.filter((name) => !(name in MINOR_EXCLUDED))).toEqual([]);
   });
 
   it('OPS-042: github-actions non ignora nessuna azione per nome (solo le versioni maggiori di tutte)', () => {
