@@ -31,6 +31,7 @@ BIL-T09|joo|
 BIL-T11|joo|
 ADM-T03|joo|
 OPS-T08|joo|OPS-T04
+ACC-T08|joo|
 
 # --- yoo: server, DNS, HTTPS, backup, rilasci, monitoraggio, sicurezza, documenti, collaudo ---
 FON-T07a|yoo|
@@ -46,5 +47,5 @@ MOD-T03|yoo|MOD-T02
 OPS-T01b|yoo|BIL-T02
 OPS-T04|yoo|BIL-T11
 OPS-T09|yoo|
-OPS-T11|yoo|OPS-T08
-COL-T01|yoo|OPS-T08
+OPS-T11|yoo|OPS-T08,ACC-T08
+COL-T01|yoo|OPS-T08,ACC-T08
