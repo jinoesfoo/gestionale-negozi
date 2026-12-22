@@ -29,9 +29,10 @@ import type { Storage } from './s3';
 
 /**
  * Il passo in cui l'operazione sull'archivio si è fermata: per la cancellazione prefix, list, delete e verify; per la
- * scrittura e la lettura di un file (objects.ts, piano rivisto di BIL-T11, R4) key, put e get.
+ * scrittura e la lettura di un file (objects.ts, piano rivisto di BIL-T11, R4) key, put e get; per il link firmato di
+ * download-url.ts (OPS-T08) sign.
  */
-export type StorageStep = 'prefix' | 'list' | 'delete' | 'verify' | 'key' | 'put' | 'get';
+export type StorageStep = 'prefix' | 'list' | 'delete' | 'verify' | 'key' | 'put' | 'get' | 'sign';
 
 /**
  * Un errore dell'archivio con il solo passo e il codice: InvalidPrefix, PaginationStuck, UnexpectedKey,

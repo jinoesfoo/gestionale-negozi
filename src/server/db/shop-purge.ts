@@ -23,7 +23,10 @@ export interface ShopToPurge {
   purgeOn: string;
   /** Vero per un avviso appena prenotato da questa chiamata; falso per un negozio da cancellare. */
   notify: boolean;
-  /** Sempre falso in BIL-T09: le esportazioni arrivano con OPS-T08. */
+  /**
+   * Vero con un'esportazione queued o running del negozio creata nell'ultimo giorno: la cancellazione slitta alla notte
+   * dopo (OPS-T08, decisioni 2 e 9).
+   */
   hasActiveExport: boolean;
 }
 

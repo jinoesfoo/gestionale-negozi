@@ -17,9 +17,24 @@ export interface OwnerConnection {
   close: () => Promise<void>;
 }
 
+export interface OwnerConnectionOptions {
+  /**
+   * Limite di attesa dei blocchi, in millisecondi (`lock_timeout` come parametro di avvio della connessione). Lo usano
+   * le migrazioni (src/migrate.ts, MIGRATION_LOCK_TIMEOUT_MS; 08, piano rivisto di OPS-T08, R1): una migrazione che
+   * aspetta un blocco tenuto da una transazione lunga si annulla (55P03) invece di far aspettare dietro di sé le query
+   * dell'app. Senza, la connessione resta senza limite (comandi del CLI, isolation-check).
+   */
+  lockTimeoutMs?: number;
+}
+
 /** Una connessione come app_owner, con una sola connessione al database (migrazioni e comandi sono sequenziali). */
-export function createOwnerConnection(url: string): OwnerConnection {
-  const pool = new Pool({ connectionString: url, max: 1 });
+export function createOwnerConnection(url: string, options: OwnerConnectionOptions = {}): OwnerConnection {
+  const { lockTimeoutMs } = options;
+  const pool = new Pool({
+    connectionString: url,
+    max: 1,
+    ...(lockTimeoutMs === undefined ? {} : { options: `-c lock_timeout=${lockTimeoutMs}` }),
+  });
   // Come in client.ts: fra una query e l'altra la connessione torna libera nel pool, e se cade lì (database riavviato)
   // il pool emette 'error'; senza ascoltatore il processo terminerebbe con un errore non gestito. La query successiva
   // apre una connessione nuova, o fallisce con il suo errore. Si scrive solo il codice dell'errore, non il messaggio.

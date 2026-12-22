@@ -142,7 +142,7 @@ describe('avvio del worker (src/worker.ts)', () => {
     expect(createWorkerBoss).not.toHaveBeenCalled();
   });
 
-  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016: con un ambiente valido si collega come app_jobs, crea le code, registra email.send, auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials, invoicing.sdi e invoicing.pollStatus, pianifica la pulizia alle 4:30, i promemoria delle prove alle 9:00 di Roma, il controllo degli eventi Stripe ogni 5 minuti, il controllo orario dei pagamenti al minuto 0 di ogni ora, la cancellazione dei negozi alle 3:00, la chiusura dei negozi in prova inattivi alle 8:00 e il controllo degli stati delle fatture elettroniche al minuto 20 di ogni ora, e non termina', async () => {
+  it('FON-003 ACC-004 MOD-008 BIL-006 BIL-011 BIL-013 ADM-013 BIL-016 OPS-030 OPS-031 OPS-023: con un ambiente valido si collega come app_jobs, crea le code, registra email.send, auth.cleanupLoginFailures, modules.trialReminders, billing.sync, billing.events.retry, billing.sweep, shops.purge, shops.closeInactiveTrials, invoicing.sdi e invoicing.pollStatus, pianifica la pulizia alle 4:30, i promemoria delle prove alle 9:00 di Roma, il controllo degli eventi Stripe ogni 5 minuti, il controllo orario dei pagamenti al minuto 0 di ogni ora, la cancellazione dei negozi alle 3:00, la chiusura dei negozi in prova inattivi alle 8:00 e il controllo degli stati delle fatture elettroniche al minuto 20 di ogni ora, e non termina', async () => {
     const env = validWorkerEnv();
     const { worker, exit } = await start(env);
     expect(exit).toBeUndefined();
@@ -168,6 +168,9 @@ describe('avvio del worker (src/worker.ts)', () => {
       'shops.closeInactiveTrials',
       'invoicing.sdi',
       'invoicing.pollStatus',
+      'exports.build',
+      'exports.cleanup',
+      'audit.redactIps',
     ]);
     expect(boss.createQueue.mock.invocationCallOrder.at(-1)!).toBeLessThan(boss.work.mock.invocationCallOrder[0]!);
     expect(boss.schedule.mock.calls).toEqual([
@@ -188,6 +191,10 @@ describe('avvio del worker (src/worker.ts)', () => {
       // BIL-T11: il controllo degli stati delle fatture elettroniche e la ripresa delle righe queued (05 BIL-016), senza
       // nuovi tentativi: il giro dell'ora dopo riprova.
       ['invoicing.pollStatus', '20 * * * *', null, { tz: 'Europe/Rome', retryLimit: 0 }],
+      // OPS-T08: la pulizia delle esportazioni scadute o bloccate (08 OPS-031) alle 4:10 e l'azzeramento degli IP del
+      // registro più vecchi di 90 giorni (08 OPS-023) alle 4:20, con i tentativi della coda: ripetere è innocuo.
+      ['exports.cleanup', '10 4 * * *', null, { tz: 'Europe/Rome' }],
+      ['audit.redactIps', '20 4 * * *', null, { tz: 'Europe/Rome' }],
     ]);
     expect(boss.createQueue.mock.invocationCallOrder.at(-1)!).toBeLessThan(boss.schedule.mock.invocationCallOrder[0]!);
 

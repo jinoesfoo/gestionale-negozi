@@ -105,6 +105,12 @@ export const TABLE_PRIVILEGES: Readonly<Record<string, TableAllowlist>> = {
     },
   },
   issued_invoices_archive: {},
+  // Migrazione 0043 (08 §Esportazione, OPS-T08): app_user legge e inserisce le sole shop_id e requested_by (la riga
+  // nasce queued); app_worker legge e aggiorna stato, chiave, dimensione e scadenza; nessun DELETE.
+  exports: {
+    app_user: { table: ['SELECT'], columns: { INSERT: ['shop_id', 'requested_by'] } },
+    app_worker: { table: ['SELECT'], columns: { UPDATE: ['status', 'object_key', 'size_bytes', 'expires_at'] } },
+  },
   sdi_document_counters: {},
   // Migrazione 0023 (08 §Tabelle operative, ADM-T07): scrivono solo i comandi della CLI con le credenziali del
   // proprietario; app_user legge per la pagina Sistema.

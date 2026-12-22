@@ -3,7 +3,8 @@
 // lavoro, senza dati, in una coda pianificata (per esempio nel collaudo, senza aspettare l'orario), con le opzioni
 // d'invio della sua pianificazione (manualSendOptions di src/server/jobs/schedules.ts: retryLimit 0 dove c'è). Sono
 // ammesse solo le code di JOB_SCHEDULES tranne shops.purge, la cui cancellazione non si lancia a mano: le code non
-// pianificate vogliono dati (billing.sync, email.send, invoicing.sdi, exports.build) o non hanno ancora un gestore.
+// pianificate vogliono dati (billing.sync, email.send, invoicing.sdi, exports.build). Da OPS-T08 anche exports.cleanup
+// e audit.redactIps, pianificate insieme ai loro gestori.
 // L'istanza è quella dell'app (createAppBoss: niente manutenzione né pianificazione) sulla connessione
 // DATABASE_JOBS_URL (app_jobs), facoltativa nello schema del CLI: start(), send() e stop(), anche dopo un errore.
 // Codici d'uscita: 0 accodato (coda e id del lavoro sullo standard output); 2 uso sbagliato (un solo argomento) o coda

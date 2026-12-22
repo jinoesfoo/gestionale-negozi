@@ -339,4 +339,25 @@ export const AUDIT_EXEMPT: readonly AuditExemption[] = [
       'l’avviso e la chiusura si registrano con shop_inactivity_warned e shop_closed_inactive, la riapertura con ' +
       'shop_reopened, e l’accesso è la data tecnica di shop_touch_activity.',
   },
+  // OPS-T08 (08 OPS-020, OPS-023, OPS-030, OPS-031; note del piano, requisiti coperti).
+  {
+    write:
+      'exports, cambi di stato tecnici: running, ready con chiave, dimensione e scadenza, failed (lavoro ' +
+      'exports.build) ed expired o failed (lavoro exports.cleanup)',
+    reason:
+      'Stati di lavorazione dell’esportazione: la richiesta e il download si registrano con export_requested ed ' +
+      'export_downloaded.',
+  },
+  {
+    write: 'audit_log.ip, azzerato da audit_redact_old_ips dopo 90 giorni (lavoro audit.redactIps)',
+    reason: 'Oscuramento tecnico degli indirizzi IP vecchi (OPS-023): nessuna azione di una persona.',
+  },
+  {
+    write:
+      'oggetti dell’archivio dei file: lo ZIP caricato da exports.build e le versioni cancellate da exports.build ' +
+      '(negozio cancellato durante la costruzione), exports.cleanup e shops.purge (seconda cancellazione)',
+    reason:
+      'Scritture nell’archivio, non nel database: seguono gli stati di exports e la cancellazione del negozio, ' +
+      'registrata con shop_purged.',
+  },
 ];

@@ -418,17 +418,19 @@ test.describe('negozi chiusi', () => {
     await expect(title(page, openShop.name)).toBeVisible();
   });
 
-  test('BIL-013: sul negozio chiuso il titolare, con la sessione forte, e il contabile che aprono /n/<slug>, /n/<slug>/abbonamento, /n/<slug>/impostazioni e /n/<slug>/membri arrivano sempre su /n/<slug>/chiuso (307), con «Negozio chiuso», il collegamento mailto all’assistenza promesso dall’avviso della cancellazione e nessuna riga access_denied', async ({
+  test('BIL-013: sul negozio chiuso il titolare, con la sessione forte, e il contabile che aprono /n/<slug>, /n/<slug>/abbonamento, /n/<slug>/impostazioni e /n/<slug>/membri arrivano sempre su /n/<slug>/chiuso (307), con «Negozio chiuso», il collegamento mailto all’assistenza promesso dall’avviso della cancellazione, il collegamento «Esporta i dati» verso /n/<slug>/esporta e nessuna riga access_denied', async ({
     browser,
   }) => {
     // Due login e otto navigazioni possono superare i 60 s di playwright.config.ts con un next dev appena avviato.
     test.slow();
     // Prova di regressione di BIL-013 (05 riga 40: in BIL-T09 si prova solo che sul negozio closed le pagine diverse
-    // dall'esportazione sono rifiutate; il percorso con l'esportazione lo scrive OPS-T08). Il comportamento c'è da
-    // ACC-T05: decideShopAccess controlla lo stato closed dopo ACC-003 e prima della matrice di ACC-010, e solo la
-    // pagina di chiusura passa allowClosed; per questo la prova passa già in fase test. Il contabile non ha
-    // members.view, settings.view né billing.view: su un negozio aperto riceverebbe 403 con la riga access_denied, qui
-    // il rifiuto è quello del negozio chiuso.
+    // dall'esportazione sono rifiutate; il percorso con l'esportazione è in exports.spec.ts, di OPS-T08). Il
+    // comportamento c'è da ACC-T05: decideShopAccess controlla lo stato closed dopo ACC-003 e prima della matrice di
+    // ACC-010, e solo la pagina di chiusura passa allowClosed. Da OPS-T08 la pagina di chiusura ha anche il collegamento
+    // «Esporta i dati» per chi ha data.export, titolare e contabile (nota del piano di OPS-T08, decisione 10): in fase
+    // test di OPS-T08 la prova fallisce su quel collegamento. Il contabile non ha members.view, settings.view né
+    // billing.view: su un negozio aperto riceverebbe 403 con la riga access_denied, qui il rifiuto è quello del
+    // negozio chiuso.
     const owner = await newUser('bil013-t');
     const accountant = await newUser('bil013-c');
     const shop = await newShop('e2e-bil013', { status: 'closed' });
@@ -464,6 +466,11 @@ test.describe('negozi chiusi', () => {
         const contact = page.getByRole('link', { name: SUPPORT_EMAIL, exact: true });
         await expect(contact, where).toBeVisible();
         await expect(contact, where).toHaveAttribute('href', /^mailto:assistenza@foondaco\.com(\?|$)/);
+        // OPS-T08: l'unica parte del negozio chiuso ancora aperta a titolare e contabile, l'esportazione (BIL-013).
+        await expect(page.getByRole('link', { name: 'Esporta i dati', exact: true }), where).toHaveAttribute(
+          'href',
+          `/n/${shop.subdomain}/esporta`,
+        );
       }
     }
     expect(await shopAudit(ownerPool(), shop.id, ['access_denied'])).toEqual([]);

@@ -4,9 +4,13 @@
 // jobs:send (src/cli/commands/jobs-send.ts) accoda a mano solo le code di questo elenco, con le opzioni d'invio di
 // manualSendOptions. Tutti gli orari sono nel fuso di Roma. retryLimit 0 dove un secondo tentativo immediato non
 // servirebbe o nasconderebbe il fallimento (vedi i commenti del registro); senza, valgono i tentativi della coda.
+// OPS-T08 aggiunge in fondo exports.cleanup (4:10) e audit.redactIps (4:20), con i tentativi della coda (08 OPS-031 e
+// OPS-023; note del piano, decisioni 7 e 8): da allora jobs:send le accoda a mano.
+import { AUDIT_REDACT_IPS_CRON, AUDIT_REDACT_IPS_QUEUE } from './audit-redact-ips';
 import { BILLING_EVENTS_RETRY_CRON, BILLING_EVENTS_RETRY_QUEUE } from './billing-events-retry';
 import { BILLING_SWEEP_CRON, BILLING_SWEEP_QUEUE } from './billing-sweep';
 import { CLEANUP_LOGIN_FAILURES_CRON, CLEANUP_LOGIN_FAILURES_QUEUE } from './cleanup-login-failures';
+import { EXPORTS_CLEANUP_CRON, EXPORTS_CLEANUP_QUEUE } from './exports-cleanup';
 import { INVOICING_POLL_STATUS_CRON, INVOICING_POLL_STATUS_QUEUE } from './invoicing-poll-status';
 import { SHOPS_CLOSE_INACTIVE_CRON, SHOPS_CLOSE_INACTIVE_QUEUE } from './shops-close-inactive';
 import { SHOPS_PURGE_CRON, SHOPS_PURGE_QUEUE } from './shops-purge';
@@ -53,6 +57,11 @@ export const JOB_SCHEDULES: readonly JobSchedule[] = Object.freeze([
   entry(SHOPS_CLOSE_INACTIVE_QUEUE, SHOPS_CLOSE_INACTIVE_CRON, { tz: JOBS_TIME_ZONE, retryLimit: 0 }),
   // Il controllo degli stati delle fatture elettroniche (05 BIL-016), ogni ora al minuto 20, senza nuovi tentativi.
   entry(INVOICING_POLL_STATUS_QUEUE, INVOICING_POLL_STATUS_CRON, { tz: JOBS_TIME_ZONE, retryLimit: 0 }),
+  // La pulizia delle esportazioni scadute o bloccate (08 OPS-031), ogni giorno alle 4:10: ripeterla è innocuo.
+  entry(EXPORTS_CLEANUP_QUEUE, EXPORTS_CLEANUP_CRON, { tz: JOBS_TIME_ZONE }),
+  // L'azzeramento degli IP del registro più vecchi di 90 giorni (08 OPS-023), ogni giorno alle 4:20: ripeterlo è
+  // innocuo.
+  entry(AUDIT_REDACT_IPS_QUEUE, AUDIT_REDACT_IPS_CRON, { tz: JOBS_TIME_ZONE }),
 ]);
 
 /**
@@ -69,7 +78,7 @@ export function jobSchedule(queue: string): JobSchedule | undefined {
 /**
  * Le opzioni d'invio di un lavoro accodato a mano nella coda (jobs:send): il solo retryLimit della sua pianificazione,
  * se c'è, altrimenti un oggetto vuoto (il fuso non serve a send()). null se la coda non è pianificata (le code che
- * vogliono dati, quelle ancora senza gestore e i nomi che non sono code) o se è shops.purge.
+ * vogliono dati, come exports.build, e i nomi che non sono code) o se è shops.purge.
  */
 export function manualSendOptions(queue: string): ManualSendOptions | null {
   if (NOT_MANUAL.has(queue)) return null;

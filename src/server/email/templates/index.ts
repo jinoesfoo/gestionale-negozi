@@ -9,7 +9,8 @@
 // quattro email ai titolari sullo stato dei pagamenti (05 BIL-010, BIL-011, BIL-014). BIL-T09 aggiunge l'avviso della
 // cancellazione del negozio ai titolari e gli avvisi della cancellazione dei negozi ad ADMIN_ALERT_EMAIL (05 BIL-013).
 // ADM-T03 aggiunge le quattro email ai titolari sulla chiusura e la riapertura del negozio dal pannello e sulla chiusura
-// dei negozi in prova inattivi (07 ADM-012 e ADM-013).
+// dei negozi in prova inattivi (07 ADM-012 e ADM-013). OPS-T08 aggiunge le due email del lavoro exports.build a chi ha
+// chiesto l'esportazione dei dati del negozio, pronta o non riuscita (08 OPS-030).
 import { billingAlert, type BillingAlertInput } from './billing-alert';
 import {
   paymentFailed,
@@ -20,6 +21,8 @@ import {
   shopSuspended,
 } from './billing-owner';
 import { emailSuppressed, type EmailSuppressedInput } from './email-suppressed';
+import { exportFailed, type ExportFailedInput } from './export-failed';
+import { exportReady, type ExportReadyInput } from './export-ready';
 import {
   backupCodesRegenerated,
   type BackupCodesRegeneratedInput,
@@ -55,6 +58,8 @@ export interface TemplateInputs {
   'backup-codes-regenerated': BackupCodesRegeneratedInput;
   'billing-alert': BillingAlertInput;
   'email-suppressed': EmailSuppressedInput;
+  'export-failed': ExportFailedInput;
+  'export-ready': ExportReadyInput;
   'factor-added': FactorChangeInput;
   'factor-enroll-confirm': FactorEnrollConfirmInput;
   'factor-removed': FactorChangeInput;
@@ -85,6 +90,8 @@ const TEMPLATES: { [K in TemplateName]: (input: TemplateInputs[K]) => RenderedEm
   'backup-codes-regenerated': backupCodesRegenerated,
   'billing-alert': billingAlert,
   'email-suppressed': emailSuppressed,
+  'export-failed': exportFailed,
+  'export-ready': exportReady,
   'factor-added': factorAdded,
   'factor-enroll-confirm': factorEnrollConfirm,
   'factor-removed': factorRemoved,

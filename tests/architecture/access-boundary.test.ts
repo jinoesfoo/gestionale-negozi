@@ -14,8 +14,11 @@ import { MODULES } from '@/modules/registry';
 // di controllo e il suo modulo, la forma delle chiamate (`shop` per requireShopAccess, `admin` per requireAdmin), i
 // wrapper ammessi (vuoti; MOD-T03 moduleRoute e moduleAction nel confine del gestionale) e i file esenti dalle regole
 // (b) e (c) (nel pannello la pagina di login e quella di registrazione della passkey); poi le opzioni di
-// requireShopAccess con i file e le cartelle in cui possono comparire (allowClosed; OPS-T11 allowTermsPending). Le
-// regole (a), (e), (f) e (g) restano del gestionale. Ogni violazione porta la lettera della regola:
+// requireShopAccess con i file e le cartelle in cui possono comparire (allowClosed; OPS-T11 allowTermsPending), e le
+// opzioni con un valore di testo scelto da un elenco chiuso (OPS-T08: loginNext, '/esporta' o '/registro', che
+// aggiunge la pagina al next del login; 03, nota (2) di ACC-T05, e note del piano di OPS-T08, decisione 11), ammesse
+// solo come letterale di stringa di quell'elenco, ovunque. Le regole (a), (e), (f) e (g) restano del gestionale. Ogni
+// violazione porta la lettera della regola:
 // (a) nessun file in src/app/x-gestione/ fuori da [slug]/ (qualunque file: anche un'immagine può diventare un indirizzo);
 // (b) i punti d'ingresso (export predefinito di page.*, metodi HTTP di route.*, ogni export di valore di un modulo con
 //     'use server' nel prologo, ogni funzione o metodo con 'use server' nel prologo del corpo) sono funzioni scritte nel
@@ -110,6 +113,8 @@ interface BoundaryConfig {
   readonly boundaries: readonly Boundary[];
   /** Opzioni di requireShopAccess (sempre il letterale true) e file o cartelle (prefissi interi) in cui possono comparire. */
   readonly options: Readonly<Record<string, readonly string[]>>;
+  /** Opzioni di requireShopAccess con un valore di testo: i soli letterali di stringa ammessi (OPS-T08, loginNext). */
+  readonly literalOptions: Readonly<Record<string, readonly string[]>>;
 }
 
 /** La chiamata di controllo del gestionale, anche per la regola (e). */
@@ -148,6 +153,9 @@ const CONFIG: BoundaryConfig = {
   boundaries: [SHOP_BOUNDARY, ADMIN_BOUNDARY],
   options: {
     allowClosed: [ACCESS_FILE, `${SHOP_FOLDER}esporta/`, `${SHOP_FOLDER}api/exports/`, `${SHOP_FOLDER}chiuso/`],
+  },
+  literalOptions: {
+    loginNext: ['/esporta', '/registro'],
   },
 };
 
@@ -540,6 +548,11 @@ function optionsProblems(node: ts.Expression, config: BoundaryConfig): string[] 
       if (!ts.isStringLiteral(property.initializer)) problems.push('action non è un letterale di stringa');
     } else if (Object.hasOwn(config.options, key)) {
       if (property.initializer.kind !== ts.SyntaxKind.TrueKeyword) problems.push(`${key} non è il letterale true`);
+    } else if (Object.hasOwn(config.literalOptions, key)) {
+      const allowed = config.literalOptions[key] ?? [];
+      if (!ts.isStringLiteral(property.initializer) || !allowed.includes(property.initializer.text)) {
+        problems.push(`${key} non è uno dei letterali ammessi (${allowed.join(', ')})`);
+      }
     } else {
       problems.push(`opzione sconosciuta: ${key}`);
     }
@@ -1167,6 +1180,35 @@ describe('rilevatore: forme ammesse', () => {
     expect(scanFile(settings, pages[3]![1]).violations).toEqual([
       expect.stringContaining(`${settings}: (c) default: il primo argomento`),
     ]);
+  });
+
+  it('NEG-007 OPS-030 OPS-022: ammette loginNext con uno dei letterali ammessi, nelle pagine /esporta (con allowClosed) e /registro', () => {
+    expectAccepted([
+      [
+        `${SHOP_FOLDER}esporta/page.tsx`,
+        page(
+          "const { slug } = await params;\nconst ctx = await requireShopAccess(slug, { action: 'data.export', allowClosed: true, loginNext: '/esporta' });\nreturn ctx.role;",
+        ),
+      ],
+      [
+        `${SHOP_FOLDER}registro/page.tsx`,
+        page(
+          "const { slug } = await params;\nconst ctx = await requireShopAccess(slug, { action: 'audit.view', loginNext: '/registro' });\nreturn ctx.role;",
+        ),
+      ],
+    ]);
+  });
+
+  it('NEG-007 OPS-030: (c) rifiuta loginNext che non è uno dei letterali ammessi: un altro percorso, un template, una variabile, true, il percorso intero', () => {
+    const moduleLevel = "const NEXT = '/esporta';\n";
+    const values = ["'/altro'", '`/esporta`', 'NEXT', 'true', "'/n/negozio-a/esporta'", "'/Esporta'", "''"];
+    expectRejected(
+      values.map((value): Rejected => [
+        `${SHOP_FOLDER}esporta/page.tsx`,
+        `${moduleLevel}${page(`const { slug } = await params;\nawait requireShopAccess(slug, { action: 'data.export', loginNext: ${value} });\nreturn null;`)}`,
+        'c',
+      ]),
+    );
   });
 
   it('NEG-007: ammette una route con (request, { params }), la const seguita subito dal controllo instanceof Response, anche con le graffe e con export { f as POST }', () => {
