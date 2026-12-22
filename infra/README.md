@@ -2611,7 +2611,7 @@ grep -oE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo | sort | uniq -c   # 23 
 grep -cvE '^[A-Z][A-Z0-9_]*=' /srv/app/env/app.env.nuovo                   # 0: nessuna riga senza nome
 grep -qxE 'STRIPE_WEBHOOK_SECRET=whsec_[A-Za-z0-9]+' /srv/app/env/app.env.nuovo || echo 'forma del segreto sbagliata'
 grep -qxE 'SENTRY_DSN=https://[A-Za-z0-9]+@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+' /srv/app/env/app.env.nuovo || echo 'forma del DSN sbagliata'
-grep -qxE 'SDI_API_KEY=[A-Za-z0-9._~-]{16,}' /srv/app/env/app.env.nuovo || echo 'forma del token sbagliata'   # solo in produzione
+grep -qxE 'SDI_API_KEY=[A-Za-z0-9._~-]{16,}' /srv/app/env/app.env.nuovo || echo 'forma del token sbagliata'   # su tutti e due i server: il segnaposto del server di test ha la stessa forma
 test "$(grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo)" = 23 && grep -qxE 'STRIPE_WEBHOOK_SECRET=whsec_[A-Za-z0-9]+' /srv/app/env/app.env.nuovo && grep -qxE 'SENTRY_DSN=https://[A-Za-z0-9]+@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+' /srv/app/env/app.env.nuovo && grep -qxE 'SDI_API_KEY=[A-Za-z0-9._~-]{16,}' /srv/app/env/app.env.nuovo && mv /srv/app/env/app.env.nuovo /srv/app/env/app.env && echo 'app.env: fatto'     # il mv solo con il conteggio e le forme giuste (il segnaposto SDI del server di test passa la stessa forma)
 ```
 

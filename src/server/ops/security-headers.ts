@@ -13,11 +13,10 @@
 //   posizione spenti. Le passkey restano permesse: publickey-credentials-* non compaiono.
 
 import { isIP } from 'node:net';
-
-/** Il segnaposto dell'avvio iniziale, con la regola di isPlaceholder di src/config/env.ts (inizia con `placeholder`). */
-function isPlaceholder(value: string): boolean {
-  return value.startsWith('placeholder');
-}
+// La stessa regola del segnaposto che usa il meta del DSN nel layout (src/lib/sentry-config.ts): così Sentry parte nel
+// browser solo quando la CSP ammette i suoi invii (nota della revisione di OPS-T09). env.ts non legge l'ambiente quando
+// si carica: contiene solo gli schemi.
+import { isPlaceholder } from '@/config/env';
 
 /** Le variabili d'ambiente che servono alle intestazioni. */
 export type SecurityHeadersEnv = Readonly<Record<string, string | undefined>>;
