@@ -4,6 +4,7 @@ export * from './admin-enrollment-tokens';
 export * from './audit-log';
 export * from './auth';
 export * from './email-suppressions';
+export * from './exports';
 export * from './invitations';
 export * from './known-logins';
 export * from './login-failures';

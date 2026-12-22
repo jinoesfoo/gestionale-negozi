@@ -43,7 +43,9 @@ const CLEANUP_QUEUE = 'auth.cleanupLoginFailures';
 const TRIAL_REMINDERS_QUEUE = 'modules.trialReminders';
 /**
  * Le code che questo file non registra davvero (vedi sopra): i lavori di Stripe, da BIL-T09 shops.purge e da BIL-T11 i
- * lavori della fattura elettronica, da ADM-T03 la chiusura dei negozi in prova inattivi.
+ * lavori della fattura elettronica, da ADM-T03 la chiusura dei negozi in prova inattivi, da OPS-T08 i lavori delle
+ * esportazioni e l'azzeramento degli IP del registro (un gestore vero prenderebbe i lavori accodati dagli altri file sul
+ * database condiviso, e la pulizia chiuderebbe le loro esportazioni).
  */
 const UNREGISTERED_QUEUES: ReadonlySet<string> = new Set([
   'billing.sync',
@@ -53,6 +55,9 @@ const UNREGISTERED_QUEUES: ReadonlySet<string> = new Set([
   'shops.closeInactiveTrials',
   'invoicing.sdi',
   'invoicing.pollStatus',
+  'exports.build',
+  'exports.cleanup',
+  'audit.redactIps',
 ]);
 const address = (tag: string) => `${tag}-${randomUUID()}@${DOMAIN}`;
 

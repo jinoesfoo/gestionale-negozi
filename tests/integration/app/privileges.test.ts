@@ -177,6 +177,24 @@ describe('permessi dei ruoli di runtime', () => {
     }
   });
 
+  // OPS-T08 (08 §Esportazione; 00 §6): app_user legge e inserisce con le sole colonne shop_id e requested_by; stato,
+  // chiave, dimensione e scadenza li scrive app_worker, che legge e aggiorna solo quelle quattro colonne; nessun DELETE.
+  it('NEG-012 OPS-030 OPS-031: la lettura del catalogo vede la tabella exports di OPS-T08, con la sua voce: app_user SELECT e INSERT (shop_id, requested_by), app_worker SELECT e UPDATE (status, object_key, size_bytes, expires_at), nessun DELETE né altro permesso (controllo positivo)', async () => {
+    expect(await tablesOf(owner(), 'public')).toContain('exports');
+    expect(TABLE_PRIVILEGES).toHaveProperty('exports');
+    const grants = (await effectiveTableGrants(owner(), 'public')).map(grantKey);
+    expect(grants.filter((grant) => grant.startsWith('exports ')).sort()).toEqual([
+      'exports app_user INSERT (requested_by)',
+      'exports app_user INSERT (shop_id)',
+      'exports app_user SELECT',
+      'exports app_worker SELECT',
+      'exports app_worker UPDATE (expires_at)',
+      'exports app_worker UPDATE (object_key)',
+      'exports app_worker UPDATE (size_bytes)',
+      'exports app_worker UPDATE (status)',
+    ]);
+  });
+
   it('NEG-012: il controllo segnala un permesso in più, un permesso mancante, una tabella senza voce, un permesso in più e uno mancante sullo schema e i permessi concedibili', async () => {
     const client = await owner().connect();
     try {

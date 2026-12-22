@@ -671,6 +671,30 @@ describe('throwDenial', () => {
     expect(redirectOf(error)).toBeNull();
   });
 
+  // OPS-T08 (03, nota (2) di ACC-T05, corretta; 08, note del piano di OPS-T08, decisione 11): le pagine /esporta e
+  // /registro passano a requireShopAccess l'opzione loginNext ('/esporta' o '/registro'), che throwDenial riceve come
+  // terzo argomento e aggiunge al next del login e dell'attivazione, così il collegamento dell'email «esportazione
+  // pronta» riporta alla pagina dopo l'accesso. Gli altri rifiuti non cambiano.
+  it.each(['/esporta', '/registro'] as const)(
+    'OPS-030 OPS-022: con loginNext %s il next del login e dell’attivazione è /n/<slug> seguito da loginNext, codificato',
+    (loginNext) => {
+      expect(redirectOf(caught(() => throwDenial('unauthenticated', 'bottega-rossi', loginNext)))).toEqual({
+        url: `/accedi?next=${encodeURIComponent(`/n/bottega-rossi${loginNext}`)}`,
+        status: 307,
+      });
+      expect(redirectOf(caught(() => throwDenial('strong_auth_required', 'bottega-rossi', loginNext)))).toEqual({
+        url: `/attiva-accesso?next=${encodeURIComponent(`/n/bottega-rossi${loginNext}`)}`,
+        status: 307,
+      });
+      expect(redirectOf(caught(() => throwDenial('shop_closed', 'bottega-rossi', loginNext)))).toEqual({
+        url: '/n/bottega-rossi/chiuso',
+        status: 307,
+      });
+      expect(accessFallbackStatus(caught(() => throwDenial('access_denied', 'bottega-rossi', loginNext)))).toBe(403);
+      expect(accessFallbackStatus(caught(() => throwDenial('not_found', 'bottega-rossi', loginNext)))).toBe(404);
+    },
+  );
+
   it('03§requireShopAccess: il next porta lo slug ricevuto, codificato con encodeURIComponent', () => {
     for (const slug of ['abc', 'a1-b2-c3', 'a'.repeat(40)]) {
       expect(redirectOf(caught(() => throwDenial('unauthenticated', slug))), slug).toEqual({

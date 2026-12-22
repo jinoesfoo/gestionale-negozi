@@ -10,8 +10,9 @@ import { validCliEnv } from '../../fixtures/env';
 // (DATABASE_OWNER_URL del proprietario e DATABASE_JOBS_URL di app_jobs): crea un'istanza pg-boss come quella dell'app
 // (createAppBoss, supervise e schedule spenti), la avvia, accoda un lavoro senza dati con le opzioni della
 // pianificazione della coda (billing.sweep ha retryLimit 0) e la ferma, stampando la coda e l'id del lavoro; esce con
-// 0. Una coda sconosciuta, una coda che esiste ma non è pianificata (billing.sync, che ha bisogno di dati, ed
-// exports.cleanup, che non ha ancora un gestore) e shops.purge sono rifiutate con l'uscita 2 senza scrivere nulla. Le
+// 0. Una coda sconosciuta, una coda che esiste ma non è pianificata (billing.sync ed exports.build, che hanno bisogno
+// di dati) e shops.purge sono rifiutate con l'uscita 2 senza scrivere nulla (exports.cleanup è pianificata da OPS-T08:
+// si accoda a mano, prova unitaria). Le
 // prove senza connessioni (uso, codici, opzioni) stanno nei test unitari. Le righe create si cancellano alla fine; gli
 // altri file accodano in parallelo lavori con dati sulle stesse code, quindi un invio rifiutato si riconosce da una riga
 // senza dati creata dopo l'inizio della prova. In fase test il comando è ancora il segnaposto di FON-T06 (uscita 64): le
@@ -89,7 +90,7 @@ describe('jobs:send (ADM-013, BIL-013)', () => {
     ['una coda sconosciuta', 'nome-sconosciuto'],
     ['shops.purge (nota di BIL-T09)', 'shops.purge'],
     ['una coda non pianificata che vuole dati', 'billing.sync'],
-    ['una coda pianificata senza gestore', 'exports.cleanup'],
+    ['una coda non pianificata che vuole dati (exports.build)', 'exports.build'],
   ] as const)('ADM-013 BIL-013: jobs:send con %s esce con 2 senza scrivere nulla', async (_label, queue) => {
     const since = await databaseNow();
     const result = await run([queue]);

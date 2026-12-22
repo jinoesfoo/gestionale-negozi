@@ -8,10 +8,11 @@ import { recognizableValues, validCliEnv, without } from '../../fixtures/env';
 // in una coda pianificata (per esempio per il collaudo, senza aspettare l'orario), senza dati e con le opzioni della
 // sua pianificazione (manualSendOptions di src/server/jobs/schedules.ts: retryLimit 0 dove c'è). Ammesse solo le code
 // pianificate tranne shops.purge: auth.cleanupLoginFailures, modules.trialReminders, billing.events.retry,
-// billing.sweep, shops.closeInactiveTrials e invoicing.pollStatus. Codici di uscita:
+// billing.sweep, shops.closeInactiveTrials, invoicing.pollStatus e, da OPS-T08 (note del piano, decisioni 7 e 8, e
+// riga di ADM-T03), exports.cleanup e audit.redactIps. Codici di uscita:
 // - 2: uso sbagliato (nessun argomento o più di uno) con la riga «Uso: jobs:send <coda>» su stderr, oppure coda
-//   sconosciuta, non pianificata (billing.sync, email.send, invoicing.sdi, exports.build, exports.cleanup,
-//   audit.redactIps) o shops.purge: prima di aprire connessioni, quindi senza creare l'istanza pg-boss;
+//   sconosciuta, non pianificata (billing.sync, email.send, invoicing.sdi, exports.build) o shops.purge: prima di
+//   aprire connessioni, quindi senza creare l'istanza pg-boss;
 // - 1: DATABASE_JOBS_URL mancante (senza creare l'istanza), oppure avvio o accodamento non riuscito, o send() che
 //   restituisce null; in ogni caso nessun indirizzo né altro valore dell'ambiente nell'uscita, nemmeno quando il
 //   messaggio dell'errore lo contiene (il comando non stampa i messaggi degli errori di pg-boss);
@@ -91,8 +92,6 @@ describe('jobs:send', () => {
     ['email.send', 'non pianificata'],
     ['invoicing.sdi', 'non pianificata'],
     ['exports.build', 'non pianificata'],
-    ['exports.cleanup', 'senza pianificazione fino a OPS-T08'],
-    ['audit.redactIps', 'senza pianificazione fino a OPS-T08'],
     ['nome-sconosciuto', 'non è una coda'],
     ['--help', 'un’opzione non è una coda'],
   ])('ADM-013: la coda %s è rifiutata (%s): esce con 2, con un messaggio, senza creare l’istanza', async (queue) => {
@@ -137,8 +136,10 @@ describe('jobs:send', () => {
     ['billing.sweep', { retryLimit: 0 }],
     ['shops.closeInactiveTrials', { retryLimit: 0 }],
     ['invoicing.pollStatus', { retryLimit: 0 }],
+    ['exports.cleanup', {}],
+    ['audit.redactIps', {}],
   ])(
-    'ADM-013: la coda pianificata %s si accoda senza dati, con le opzioni della sua pianificazione (%j), ed esce con 0',
+    'ADM-013 OPS-031 OPS-023: la coda pianificata %s si accoda senza dati, con le opzioni della sua pianificazione (%j), ed esce con 0',
     async (queue, options) => {
       const { code, out } = await jobsSend([queue]);
       expect(code).toBe(0);

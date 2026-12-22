@@ -87,4 +87,55 @@ describe('migrazioni', () => {
 
     expect(after).toEqual(before);
   });
+
+  // Piano rivisto di OPS-T08 dopo la prima revisione (08, 22/12/2026, R1): le migrazioni girano con lock_timeout. Il
+  // rivale, una transazione del proprietario mai confermata, tiene in ACCESS EXCLUSIVE il registro delle migrazioni
+  // (come la fotografia di un'esportazione tiene shops e le altre tabelle lette): il migratore, che lo legge per
+  // sapere quali migrazioni mancano, si ferma sul blocco e con il limite breve si annulla con 55P03 invece di aspettare.
+  // Tolto il blocco, le migrazioni riescono di nuovo. Il blocco dura meno di un secondo: un'altra prova che migra nello
+  // stesso momento aspetta soltanto. Per sicurezza il rivale annulla da sé dopo 5 secondi: senza il limite il migratore
+  // aspetterebbe il rivale per sempre (e con lui le altre prove che migrano); così riesce, e la prova fallisce subito.
+  it('FON-004 OPS-030: con il registro delle migrazioni bloccato da un’altra transazione, runMigrations con un limite breve si ferma con 55P03 (lock_timeout) invece di aspettare; tolto il blocco riesce', async () => {
+    const rival = await rolePool('owner').connect();
+    let rivalOpen = false;
+    const closeRival = async () => {
+      if (!rivalOpen) return;
+      rivalOpen = false;
+      await rival.query('ROLLBACK').catch(() => undefined);
+    };
+    let failure: unknown = null;
+    let elapsedMs = 0;
+    let safety: NodeJS.Timeout | undefined;
+    try {
+      await rival.query('BEGIN');
+      rivalOpen = true;
+      await rival.query('LOCK TABLE drizzle.__drizzle_migrations IN ACCESS EXCLUSIVE MODE');
+      safety = setTimeout(() => void closeRival(), 5_000);
+      const started = Date.now();
+      failure = await runMigrations(testDatabaseUrl('owner'), { lockTimeoutMs: 300 }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      elapsedMs = Date.now() - started;
+    } finally {
+      clearTimeout(safety);
+      await closeRival();
+      rival.release();
+    }
+    expect(failure, 'runMigrations con il registro bloccato deve fallire').not.toBeNull();
+    expect(sqlStateIn(failure)).toBe('55P03');
+    expect(elapsedMs, 'si ferma subito dopo il limite, senza aspettare il rivale').toBeLessThan(10_000);
+
+    await expect(runMigrations(testDatabaseUrl('owner'))).resolves.toBeUndefined();
+  });
 });
+
+/** Il codice SQLSTATE dell'errore, anche quando drizzle lo avvolge nel suo (la causa, `cause`). */
+function sqlStateIn(error: unknown): string | null {
+  for (let current: unknown = error; current !== null && typeof current === 'object';) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
+}

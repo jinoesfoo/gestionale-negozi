@@ -12,12 +12,14 @@ import { SHOPS_PURGE_CRON } from '@/server/jobs/shops-purge';
 // e test dei segreti cifrati); gli altri li aggiungono le aree che li usano.
 
 describe('modelli delle email', () => {
-  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014 BIL-013 BIL-016 ADM-012 ADM-013: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05, le quattro email ai titolari di BIL-T07, i due avvisi della cancellazione dei negozi di BIL-T09, l’avviso della fattura elettronica di BIL-T11 e le quattro email ai titolari di ADM-T03', () => {
+  it('FON-011 ACC-008 ACC-004 ACC-005 ACC-013 ACC-006 ACC-020 MOD-008 BIL-018 BIL-006 BIL-010 BIL-011 BIL-014 BIL-013 BIL-016 ADM-012 ADM-013 OPS-030: esistono i modelli email-suppressed e prova, quelli dei secondi fattori di ACC-T03, quelli di ACC-T04, quello del numero di recupero di ACC-T04b, quello dell’invito di ACC-T06, il promemoria della prova di MOD-T02, l’avviso di fatturazione di BIL-T05, le quattro email ai titolari di BIL-T07, i due avvisi della cancellazione dei negozi di BIL-T09, l’avviso della fattura elettronica di BIL-T11 e le quattro email ai titolari di ADM-T03', () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual(
       [
         'backup-codes-regenerated',
         'billing-alert',
         'email-suppressed',
+        'export-failed',
+        'export-ready',
         'factor-added',
         'factor-enroll-confirm',
         'factor-removed',
@@ -806,10 +808,8 @@ describe('modelli delle email', () => {
     expect(email.text).toMatch(/\bfile\b/);
     expect(email.text).toMatch(/cancellat/);
     expect(email.text).toMatch(/recuper/);
-    // Oggi la pagina del negozio chiuso dice che il gestionale non è più disponibile e di scrivere all'assistenza:
-    // l'avviso non promette un'esportazione che non c'è. La frase sull'esportazione e il suo test li aggiunge OPS-T08,
-    // insieme alla pagina di esportazione.
-    expect(email.text).not.toMatch(/esportazione/i);
+    // Da OPS-T08 la pagina del negozio chiuso ha il collegamento all'esportazione, e l'avviso la nomina (caso qui sotto).
+    expect(email.text).toMatch(/esportazione/i);
   });
 
   // Aggiunti in fase test il 14/12/2026, dopo una rilettura dei test che cercava comportamenti senza un test: il caso
@@ -856,13 +856,21 @@ describe('modelli delle email', () => {
     expect(email.html).toContain(`<p>${sentence}</p>`);
   });
 
-  it('BIL-013: l’avviso ai titolari non nomina né promette l’esportazione dei dati in nessuna parte (oggetto, testo e HTML) e in nessuna forma (esportare, scaricare, download)', () => {
+  // OPS-T08 (05 BIL-013; 08 §Esportazione e nota di BIL-T09; note del piano di OPS-T08, decisione 9): l'avviso ai
+  // titolari dice, in un paragrafo suo prima di quello con il link, fino a quando si può scaricare l'esportazione, con
+  // l'ora del giro di shops.purge e il giorno della cancellazione. Il collegamento resta /n/<sottodominio>, che per un
+  // negozio chiuso porta alla pagina di chiusura, con «Esporta i dati».
+  it('BIL-013 OPS-030: l’avviso ai titolari ha il paragrafo «Fino a prima delle <ora> del gg/mm/aaaa puoi scaricare l’esportazione completa dei dati dalla pagina del negozio.», prima di quello con il link, nel testo e nell’HTML', () => {
+    const hour = cronHour(SHOPS_PURGE_CRON);
     const email = renderEmail('shop-purge-notice', { data: PURGE_NOTICE });
-    // «esporta» prende esportazione, esportare ed esportali; «scaric» prende scarica, scaricare e scaricabile. La frase
-    // sull'esportazione la aggiunge OPS-T08, che cambia questo caso insieme all'ultima riga di quello del contenuto.
-    for (const [part, value] of Object.entries(email)) {
-      expect(value, part).not.toMatch(/esporta|scaric|download/i);
-    }
+    const sentence = `Fino a prima delle ${hour} del 05/01/2027 puoi scaricare l'esportazione completa dei dati dalla pagina del negozio.`;
+    const paragraphs = email.text.split('\n\n');
+    expect(paragraphs).toContain(sentence);
+    const withLink = paragraphs.findIndex((part) => part.includes(PURGE_NOTICE.shopUrl));
+    expect(paragraphs.indexOf(sentence)).toBeLessThan(withLink);
+    expect(email.html).toContain(`<p>${sentence.replace("'", '&#39;')}</p>`);
+    // L'oggetto resta quello di BIL-T09.
+    expect(email.subject).not.toMatch(/esporta/i);
   });
 
   it.each([
@@ -1415,6 +1423,112 @@ describe('modelli delle email', () => {
       }
       expect(email.text, `${template}: testo semplice`).not.toMatch(/<[a-z/][^>]*>/i);
       expect(email.html, `${template}: HTML`).toMatch(/<[a-z][^>]*>/i);
+    }
+  });
+
+  // OPS-T08 (08 OPS-030, §Esportazione; note del piano, decisione 6 (i)): le due email del lavoro exports.build, solo a
+  // chi ha chiesto l'esportazione (se è ancora un membro attivo con data.export), senza segreti: il link porta alla
+  // pagina /n/<sottodominio>/esporta, che richiede il login, e il file si scarica da lì con un link firmato di 15
+  // minuti, mai nell'email.
+  // - export-ready con { shopName, exportsUrl, expiresAt }: l'esportazione dei dati del negozio è pronta, si scarica
+  //   dalla pagina (il link) fino a expiresAt (data ISO, scritta con when(): «il gg/mm/aaaa alle HH:MM» di Roma), poi
+  //   si cancella;
+  // - export-failed con { shopName, exportsUrl }: l'esportazione non è riuscita e si può chiedere di nuovo dalla pagina
+  //   (il link).
+  const EXPORTS_URL = 'https://app.esempio.it/n/ferramenta-rossi/esporta';
+  const READY = { shopName: 'Ferramenta Rossi', exportsUrl: EXPORTS_URL, expiresAt: '2026-12-28T03:10:00.000Z' };
+  const FAILED = { shopName: 'Ferramenta Rossi', exportsUrl: EXPORTS_URL };
+
+  it('OPS-030: l’email export-ready nomina il negozio (anche nell’oggetto), dice che l’esportazione è pronta, ha il link alla pagina di esportazione e dice fino a quando si scarica, il gg/mm/aaaa alle HH:MM di Roma', () => {
+    const email = renderEmail('export-ready', { data: READY });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    expect(email.subject).toMatch(/esportazione/i);
+    expect(email.subject).toMatch(/pronta/i);
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain(EXPORTS_URL);
+      // Le 03:10 UTC del 28/12 sono le 04:10 di Roma (ora solare).
+      expect(value, part).toContain('il 28/12/2026 alle 04:10');
+    }
+    expect(email.text).toMatch(/pronta/);
+    expect(email.text).toMatch(/scaric/);
+    const htmlAnchor = `<a href="${EXPORTS_URL}">${EXPORTS_URL}</a>`;
+    expect(email.html).toContain(htmlAnchor);
+  });
+
+  // Piano rivisto di OPS-T08 dopo la prima revisione (08, 22/12/2026, R2): per un negozio chiuso il lavoro passa anche
+  // purgeAt (data ISO delle 3:00 di Roma del giorno più vicino in cui il negozio può essere cancellato). Se purgeAt
+  // viene prima di expiresAt, l'email non promette la scadenza: dice che il negozio è chiuso e che il file si scarica
+  // fino a prima delle 3:00 di quel giorno, quando i dati del negozio e il file saranno cancellati. Altrimenti il testo è
+  // quello di sempre.
+  it('OPS-031 BIL-013: export-ready con purgeAt prima di expiresAt dice che il negozio è chiuso e che il file si scarica fino a prima delle 3:00 del gg/mm/aaaa di Roma, quando dati e file saranno cancellati; la scadenza non compare', () => {
+    // Le 02:00 UTC del 24/12 sono le 3:00 di Roma (ora solare).
+    const email = renderEmail('export-ready', { data: { ...READY, purgeAt: '2026-12-24T02:00:00.000Z' } });
+    for (const [part, value] of [
+      ['testo', email.text],
+      ['HTML', email.html],
+    ] as const) {
+      expect(value, part).toContain('Ferramenta Rossi');
+      expect(value, part).toContain(EXPORTS_URL);
+      expect(value, part).toContain('prima delle 3:00 del 24/12/2026');
+      expect(value, part).not.toContain('il 28/12/2026 alle 04:10');
+    }
+    expect(email.text).toMatch(/chius/);
+    expect(email.text).toMatch(/cancellat/);
+    expect(email.subject).toBe(renderEmail('export-ready', { data: READY }).subject);
+
+    // Ora legale: le 01:00 UTC del 24/07 sono le 3:00 di Roma.
+    const summer = renderEmail('export-ready', {
+      data: { ...READY, expiresAt: '2026-07-28T10:00:00.000Z', purgeAt: '2026-07-24T01:00:00.000Z' },
+    });
+    expect(summer.text).toContain('prima delle 3:00 del 24/07/2026');
+  });
+
+  it('OPS-031: export-ready con purgeAt dopo expiresAt, o uguale, è identica a quella senza purgeAt', () => {
+    const plain = renderEmail('export-ready', { data: READY });
+    for (const purgeAt of ['2027-01-05T02:00:00.000Z', READY.expiresAt]) {
+      expect(renderEmail('export-ready', { data: { ...READY, purgeAt } }), purgeAt).toEqual(plain);
+    }
+  });
+
+  it('OPS-031: export-ready con purgeAt che non è una data ISO è un errore, come per expiresAt', () => {
+    expect(() => renderEmail('export-ready', { data: { ...READY, purgeAt: 'domani' } })).toThrow(RangeError);
+  });
+
+  it('OPS-030: l’email export-failed nomina il negozio (anche nell’oggetto), dice che l’esportazione non è riuscita e che si può chiedere di nuovo dalla pagina, con il link', () => {
+    const email = renderEmail('export-failed', { data: FAILED });
+    expect(email.subject).toContain('Ferramenta Rossi');
+    expect(email.subject).toMatch(/esportazione/i);
+    expect(email.text).toContain('Ferramenta Rossi');
+    expect(email.text).toMatch(/non è riuscita/);
+    expect(email.text).toMatch(/di nuovo/);
+    expect(email.text).toContain(EXPORTS_URL);
+    expect(email.html).toContain(`<a href="${EXPORTS_URL}">${EXPORTS_URL}</a>`);
+    expect(email.subject).not.toBe(renderEmail('export-ready', { data: READY }).subject);
+  });
+
+  it('OPS-030: nelle due email dell’esportazione il nome del negozio e il link hanno nell’HTML i caratteri speciali sostituiti; nessuna scrive undefined, null né NaN, e il testo semplice non ha marcatori HTML', () => {
+    const shopName = 'Bottega <b>"Rossi"</b> & figli';
+    const exportsUrl = 'https://app.esempio.it/n/bottega/esporta?x=1&y="2"<3>';
+    const emails = {
+      'export-ready': renderEmail('export-ready', { data: { ...READY, shopName, exportsUrl } }),
+      'export-failed': renderEmail('export-failed', { data: { shopName, exportsUrl } }),
+    };
+    for (const [template, email] of Object.entries(emails)) {
+      expect(email.text, template).toContain(shopName);
+      expect(email.html, template).not.toContain('<b>');
+      expect(email.html, template).toContain('Bottega &lt;b&gt;&quot;Rossi&quot;&lt;/b&gt; &amp; figli');
+      expect(email.html, template).toContain(
+        'https://app.esempio.it/n/bottega/esporta?x=1&amp;y=&quot;2&quot;&lt;3&gt;',
+      );
+      for (const [part, value] of Object.entries(email)) {
+        expect(value, `${template}, ${part}`).not.toMatch(/\b(undefined|null|NaN)\b/);
+      }
+      // Il nome del negozio contiene apposta <b>: i marcatori si cercano nel resto del testo.
+      expect(email.text.replaceAll(shopName, ''), template).not.toMatch(/<[a-z/][^>]*>/i);
     }
   });
 

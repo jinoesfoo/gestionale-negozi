@@ -33,8 +33,15 @@ import {
 // altrimenti unknown. Il log del lavoro (00 §4.2, decisione 12) ha una riga con solo passo e codice per ogni negozio
 // non riuscito, e una con il solo codice se l'avviso purge_failed non si accoda o se le righe non si leggono; l'id di
 // un negozio compare solo nella riga di un avviso non accodato e non liberato (R2-2), con il codice della liberazione
-// e l'invito ad azzerare purge_notice_sent_at; mai messaggi, nomi, sottodomini o indirizzi. `has_active_export` non
-// conta in BIL-T09 (il rinvio arriva con OPS-T08). Qui ogni dipendenza è finta; le predefinite (shopsToPurge,
+// e l'invito ad azzerare purge_notice_sent_at; mai messaggi, nomi, sottodomini o indirizzi. OPS-T08 (05 BIL-013;
+// 08 §Esportazione; note del piano di OPS-T08, decisione 9) aggiunge due regole: un negozio da cancellare con
+// `hasActiveExport` vero (un'esportazione queued o running dell'ultimo giorno) quel giorno non si tocca (né
+// abbonamento, né file, né database, nessuna email), non conta né fra i cancellati né fra i non riusciti e si riprova
+// la notte dopo, mentre una riga da avvisare si avvisa comunque; e dopo purge_shop la cancellazione dei file sotto
+// shops/<id>/ si ripete una volta (deleteFiles una seconda volta), per un'esportazione caricata durante la
+// cancellazione. Se la seconda cancellazione non riesce, il negozio è già cancellato dal database (conta fra i
+// cancellati) e finisce anche nell'avviso purge_failed con il passo files e il codice dell'archivio. Qui ogni
+// dipendenza è finta; le predefinite (shopsToPurge,
 // shopOwnerContacts, releasePurgeNotice, shopSubscriptionForPurge, purgeShop, deleteAllVersions con l'archivio delle
 // variabili S3_*, ADMIN_ALERT_EMAIL, PUBLIC_BASE_DOMAIN) si provano con i moduli sostituiti da vi.mock. Il percorso
 // vero, sul database e sull'emulatore S3, lo prova tests/integration/worker/shops-purge-job.test.ts.
@@ -127,7 +134,7 @@ function dbError(code: string): Error {
   return Object.assign(new Error(`database: ${code}`), { name: 'DbError', code });
 }
 
-type Step = 'contacts' | 'release' | 'subscription' | 'deleteFiles' | 'purge';
+type Step = 'contacts' | 'release' | 'subscription' | 'deleteFiles' | 'purge' | 'deleteFilesAfterPurge';
 
 interface SetupOptions {
   /** Gli errori delle dipendenze, per passo e per negozio. */
@@ -148,7 +155,9 @@ function setup(rows: readonly ShopToPurge[], options: SetupOptions = {}) {
   const log: string[] = [];
   const sent: Sent[] = [];
   const step = (name: Step, shopId: string): void => {
-    log.push(`${name} ${shopId}`);
+    // La seconda cancellazione dei file (dopo purge_shop) compare nel registro come la prima, deleteFiles, ma ha i
+    // suoi guasti (deleteFilesAfterPurge).
+    log.push(`${name === 'deleteFilesAfterPurge' ? 'deleteFiles' : name} ${shopId}`);
     const error = options.faults?.[name]?.[shopId];
     if (error !== undefined) throw error;
   };
@@ -177,7 +186,9 @@ function setup(rows: readonly ShopToPurge[], options: SetupOptions = {}) {
       step('subscription', shopId);
       return options.subscriptions?.[shopId] ?? null;
     }),
-    deleteFiles: vi.fn(async (shopId: string) => step('deleteFiles', shopId)),
+    deleteFiles: vi.fn(async (shopId: string) =>
+      step(log.includes(`purge ${shopId}`) ? 'deleteFilesAfterPurge' : 'deleteFiles', shopId),
+    ),
     purge: vi.fn(async (shopId: string) => step('purge', shopId)),
   };
   const deps: ShopsPurgeDeps = {
@@ -528,10 +539,15 @@ describe('lavoro shops.purge: avvisi', () => {
 });
 
 describe('lavoro shops.purge: cancellazioni', () => {
-  it('BIL-013: per un negozio da cancellare controlla prima l’abbonamento, poi cancella tutte le versioni dei file, poi chiama purge_shop; nessuna email', async () => {
+  it('BIL-013 OPS-030: per un negozio da cancellare controlla prima l’abbonamento, poi cancella tutte le versioni dei file, poi chiama purge_shop, poi cancella i file una seconda volta; nessuna email', async () => {
     const { deps, fakes, log, sent } = setup([dueRow(SHOP_C)]);
     expect(await runShopsPurge(deps)).toEqual({ notified: 0, purged: 1, failed: 0 });
-    expect(log).toEqual([`subscription ${SHOP_C}`, `deleteFiles ${SHOP_C}`, `purge ${SHOP_C}`]);
+    expect(log).toEqual([
+      `subscription ${SHOP_C}`,
+      `deleteFiles ${SHOP_C}`,
+      `purge ${SHOP_C}`,
+      `deleteFiles ${SHOP_C}`,
+    ]);
     expect(sent).toEqual([]);
     expect(fakes.contacts).not.toHaveBeenCalled();
     expect(fakes.release).not.toHaveBeenCalled();
@@ -549,7 +565,7 @@ describe('lavoro shops.purge: cancellazioni', () => {
   it.each(PURGEABLE)('BIL-013: un negozio %s si cancella', async (_label, subscription) => {
     const { deps, fakes, sent } = setup([dueRow(SHOP_C)], { subscriptions: { [SHOP_C]: subscription } });
     expect(await runShopsPurge(deps)).toEqual({ notified: 0, purged: 1, failed: 0 });
-    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_C]]);
+    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_C], [SHOP_C]]);
     expect(fakes.purge.mock.calls).toEqual([[SHOP_C]]);
     expect(sent).toEqual([]);
   });
@@ -611,12 +627,13 @@ describe('lavoro shops.purge: cancellazioni', () => {
       faults: { subscription: { [SHOP_C]: Object.assign(new Error('tempo scaduto'), { code: '57014' }) } },
     });
     const error = await rejection(runShopsPurge(deps));
-    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_D]]);
+    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_D], [SHOP_D]]);
     expect(fakes.purge.mock.calls).toEqual([[SHOP_D]]);
     expect(log.filter((line) => line.endsWith(SHOP_D))).toEqual([
       `subscription ${SHOP_D}`,
       `deleteFiles ${SHOP_D}`,
       `purge ${SHOP_D}`,
+      `deleteFiles ${SHOP_D}`,
     ]);
     expect(failedAlerts(sent)).toEqual([failedAlert([{ shopId: SHOP_C, step: 'subscription', code: '57014' }])]);
     expectSummary(error, 1);
@@ -633,25 +650,55 @@ describe('lavoro shops.purge: cancellazioni', () => {
       `subscription ${SHOP_D}`,
       `deleteFiles ${SHOP_D}`,
       `purge ${SHOP_D}`,
+      `deleteFiles ${SHOP_D}`,
     ]);
     expect(failedAlerts(sent)).toEqual([failedAlert([{ shopId: SHOP_C, step: 'files', code: 'AccessDenied' }])]);
     expectSummary(error, 1);
   });
 
-  it('BIL-013: se purge_shop fallisce il negozio finisce nell’avviso purge_failed con il passo database e il codice SQLSTATE; gli altri negozi si cancellano', async () => {
+  it('BIL-013: se purge_shop fallisce il negozio finisce nell’avviso purge_failed con il passo database e il codice SQLSTATE, senza la seconda cancellazione dei file; gli altri negozi si cancellano', async () => {
     const { deps, fakes, sent } = setup([dueRow(SHOP_C), dueRow(SHOP_D)], {
       faults: { purge: { [SHOP_C]: dbError('55000') } },
     });
     const error = await rejection(runShopsPurge(deps));
     expect(fakes.purge.mock.calls).toEqual([[SHOP_C], [SHOP_D]]);
+    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_C], [SHOP_D], [SHOP_D]]);
     expect(failedAlerts(sent)).toEqual([failedAlert([{ shopId: SHOP_C, step: 'database', code: '55000' }])]);
     expectSummary(error, 1);
   });
 
-  it('BIL-013: una riga con hasActiveExport vero si tratta come le altre (il rinvio per un’esportazione in corso arriva con OPS-T08)', async () => {
-    const { deps, log } = setup([dueRow(SHOP_C, true)]);
+  it('BIL-013 OPS-030: un negozio da cancellare con hasActiveExport vero quel giorno non si tocca (né abbonamento, né file, né database, nessuna email) e non conta né fra i cancellati né fra i non riusciti; gli altri si cancellano', async () => {
+    const { deps, fakes, log, sent } = setup([dueRow(SHOP_C, true), dueRow(SHOP_D)]);
     expect(await runShopsPurge(deps)).toEqual({ notified: 0, purged: 1, failed: 0 });
-    expect(log).toEqual([`subscription ${SHOP_C}`, `deleteFiles ${SHOP_C}`, `purge ${SHOP_C}`]);
+    expect(log.filter((line) => line.endsWith(SHOP_C))).toEqual([]);
+    expect(log).toEqual([
+      `subscription ${SHOP_D}`,
+      `deleteFiles ${SHOP_D}`,
+      `purge ${SHOP_D}`,
+      `deleteFiles ${SHOP_D}`,
+    ]);
+    expect(fakes.release).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  it('BIL-013 OPS-030: una riga da avvisare con hasActiveExport vero si avvisa come le altre (il rinvio vale solo per la cancellazione)', async () => {
+    const { deps, sent } = setup([{ ...notifyRow(SHOP_B), hasActiveExport: true }]);
+    expect(await runShopsPurge(deps)).toEqual({ notified: 1, purged: 0, failed: 0 });
+    expect(sent.map(({ data }) => [data.template, data.to])).toEqual([
+      ['shop-purge-notice', 'carla@b.it'],
+      ['shop-purge-alert', ADMIN],
+    ]);
+  });
+
+  it('BIL-013 OPS-030: se la seconda cancellazione dei file (dopo purge_shop) non riesce, il negozio conta fra i cancellati e finisce anche nell’avviso purge_failed con il passo files e il codice dell’archivio; gli altri si cancellano', async () => {
+    const { deps, fakes, sent } = setup([dueRow(SHOP_C), dueRow(SHOP_D)], {
+      faults: { deleteFilesAfterPurge: { [SHOP_C]: storageError('SlowDown') } },
+    });
+    const error = await rejection(runShopsPurge(deps));
+    expect(fakes.purge.mock.calls).toEqual([[SHOP_C], [SHOP_D]]);
+    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_C], [SHOP_C], [SHOP_D], [SHOP_D]]);
+    expect(failedAlerts(sent)).toEqual([failedAlert([{ shopId: SHOP_C, step: 'files', code: 'SlowDown' }])]);
+    expectSummary(error, 1);
   });
 
   const ERROR_CODES: [label: string, thrown: Error, code: string][] = [
@@ -736,7 +783,7 @@ describe('lavoro shops.purge: esito', () => {
     ];
     expect(failedAlerts(sent)).toEqual([failedAlert(failures)]);
     expect(sent.at(-1)).toEqual(failedAlert(failures));
-    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_D], [SHOP_E], [SHOP_F]]);
+    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_D], [SHOP_E], [SHOP_F], [SHOP_F]]);
     expect(fakes.purge.mock.calls).toEqual([[SHOP_E], [SHOP_F]]);
     expectSummary(error, 4);
   });
@@ -918,13 +965,21 @@ describe('lavoro shops.purge: dipendenze predefinite', () => {
       accessKeyId: 'chiave-di-prova',
       secretAccessKey: 'VALORE-PROVA-BILT09-S3',
     });
-    expect(deleteAllVersions.mock.calls.map(([, prefix]) => prefix)).toEqual([`shops/${SHOP_C}/`, `shops/${SHOP_D}/`]);
+    expect(deleteAllVersions.mock.calls.map(([, prefix]) => prefix)).toEqual([
+      `shops/${SHOP_C}/`,
+      `shops/${SHOP_C}/`,
+      `shops/${SHOP_D}/`,
+      `shops/${SHOP_D}/`,
+    ]);
     for (const [used] of deleteAllVersions.mock.calls) expect(used).toBe(storage);
     expect(db.purgeShop.mock.calls).toEqual([[SHOP_C], [SHOP_D]]);
-    // Per ogni negozio i file prima del database.
+    // Per ogni negozio i file prima del database, e la seconda cancellazione dopo (OPS-T08).
     for (const index of [0, 1]) {
-      expect(deleteAllVersions.mock.invocationCallOrder[index]!).toBeLessThan(
+      expect(deleteAllVersions.mock.invocationCallOrder[2 * index]!).toBeLessThan(
         db.purgeShop.mock.invocationCallOrder[index]!,
+      );
+      expect(db.purgeShop.mock.invocationCallOrder[index]!).toBeLessThan(
+        deleteAllVersions.mock.invocationCallOrder[2 * index + 1]!,
       );
     }
     expect(db.releasePurgeNotice).not.toHaveBeenCalled();
@@ -951,7 +1006,7 @@ describe('lavoro shops.purge: dipendenze predefinite', () => {
     expect(shopOwnerContacts).toHaveBeenCalledExactlyOnceWith(SHOP_B);
     expect(db.releasePurgeNotice).toHaveBeenCalledExactlyOnceWith(SHOP_B);
     expect(db.shopSubscriptionForPurge).toHaveBeenCalledExactlyOnceWith(SHOP_C);
-    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_C]]);
+    expect(fakes.deleteFiles.mock.calls).toEqual([[SHOP_C], [SHOP_C]]);
     expect(db.purgeShop).toHaveBeenCalledExactlyOnceWith(SHOP_C);
     expect(failedAlerts(sent)).toEqual([failedAlert([{ shopId: SHOP_B, step: 'notice', code: 'Error' }])]);
     expectSummary(error, 1);

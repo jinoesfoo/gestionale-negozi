@@ -54,8 +54,10 @@ import { addShopMember, createTestShop, deleteTestShops, type TestShop } from '.
 //   fra G + 31 e oggi + p_notice_days; restituisce da cancellare (notify false) solo i negozi avvisati da almeno
 //   p_notice_days giorni di calendario, con purge_on il più tardo fra G + 31 e il giorno dell'avviso + p_notice_days
 //   (il lavoro usa 3; alcune prove anche 1 e 5); mai i negozi is_test né quelli non closed; p_notice_days nullo o
-//   minore di 1 → 22023, con un messaggio che nomina p_notice_days senza il valore ricevuto; has_active_export sempre
-//   false (exports arriva in OPS-T08). Restituisce prima le righe prenotate dalla chiamata e poi quelle da cancellare,
+//   minore di 1 → 22023, con un messaggio che nomina p_notice_days senza il valore ricevuto; has_active_export falso
+//   per i negozi di questo file, che non hanno esportazioni (da OPS-T08 la colonna legge exports: le sue prove stanno in
+//   tests/integration/app/exports-functions.test.ts, e gli altri negozi del database condiviso possono averla vera).
+//   Restituisce prima le righe prenotate dalla chiamata e poi quelle da cancellare,
 //   ciascun gruppo in ordine di id (nota della fase codice). I giorni sono quelli di Roma qualunque sia il fuso della
 //   sessione (Pacific/Kiritimati ed Etc/GMT+12, impostati solo nella transazione della prova), e non quelli UTC: un
 //   negozio chiuso alle 00:30 di Roma del giorno oggi − 27, in UTC ancora oggi − 28, non è prenotato con 3 giorni di
@@ -444,7 +446,7 @@ interface PurgeRow {
 
 /**
  * shops_to_purge(p_notice_days) sulla connessione di app_worker del test, nella sua transazione che si annulla sempre;
- * purge_on come testo AAAA-MM-GG. In BIL-T09 has_active_export è false in ogni riga, anche degli altri negozi.
+ * purge_on come testo AAAA-MM-GG. has_active_export si controlla nelle righe dei negozi di ciascuna prova.
  */
 async function shopsToPurge(client: PoolClient, days: number | null): Promise<PurgeRow[]> {
   const result = await client.query<PurgeRow>(
@@ -452,10 +454,6 @@ async function shopsToPurge(client: PoolClient, days: number | null): Promise<Pu
        FROM public.shops_to_purge($1::int)`,
     [days],
   );
-  expect(
-    result.rows.filter((row) => row.has_active_export !== false),
-    'has_active_export, sempre false in BIL-T09',
-  ).toEqual([]);
   return result.rows;
 }
 

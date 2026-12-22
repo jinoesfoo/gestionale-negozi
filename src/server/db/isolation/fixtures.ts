@@ -89,6 +89,14 @@ export const SHOP_DATA_FIXTURES: Readonly<Record<string, ShopDataFixture>> = {
       [shop.id, shop.userId],
     );
   },
+  // OPS-T08, decisione 1 del piano: un'esportazione già expired, senza chiave: inerte, perché non è in corso (né
+  // shops_to_purge né l'indice exports_one_active la contano) ed exports_to_expire non restituisce le expired.
+  exports: async (owner, shop) => {
+    await owner.query(`INSERT INTO public.exports (shop_id, requested_by, status) VALUES ($1::uuid, $2, 'expired')`, [
+      shop.id,
+      shop.userId,
+    ]);
+  },
   // MOD-T02, nota (3) del piano: un omaggio di `cassa` già finito (dall'altro ieri a ieri), inerte: non attiva il modulo
   // e trials_ending non lo prenota (prende solo le prove). Il codice esiste in `modules`, che src/migrate.ts allinea
   // al registro prima di isolation-check.

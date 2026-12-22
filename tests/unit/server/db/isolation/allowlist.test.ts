@@ -29,6 +29,10 @@ const BETTER_AUTH_TABLES = ['user', 'session', 'account', 'verification', 'rateL
 const USER_WORKER_COLUMNS = ['email', 'id', 'name'];
 /** Le tabelle operative di 08 §Tabelle operative, create in ADM-T07. */
 const OPS_TABLES = ['ops_backup_runs', 'ops_host_metrics'];
+/** Le sole colonne di exports che app_user inserisce (08 §Esportazione, OPS-T08), in ordine. */
+const EXPORTS_INSERT_COLUMNS = ['requested_by', 'shop_id'];
+/** Le sole colonne di exports che app_worker aggiorna (08 §Esportazione, OPS-T08), in ordine. */
+const EXPORTS_UPDATE_COLUMNS = ['expires_at', 'object_key', 'size_bytes', 'status'];
 
 type ColumnGrants = Readonly<Partial<Record<string, readonly string[]>>>;
 
@@ -169,6 +173,12 @@ function allowlistViolations(allowlist: Allowlist): string[] {
     exactly(table, 'app_user', ['SELECT']);
     exactly(table, 'app_worker', []);
   }
+  // OPS-T08 (08 §Esportazione; 00 §6): app_user legge e inserisce con le sole colonne shop_id e requested_by; app_worker
+  // legge e aggiorna le sole colonne di stato; nessun DELETE a nessuno dei due.
+  if (has('exports')) {
+    exactly('exports', 'app_user', ['SELECT'], { INSERT: EXPORTS_INSERT_COLUMNS });
+    exactly('exports', 'app_worker', ['SELECT'], { UPDATE: EXPORTS_UPDATE_COLUMNS });
+  }
   return violations;
 }
 
@@ -288,6 +298,17 @@ describe('elenco consentito', () => {
     expect(TABLE_PRIVILEGES.stripe_events).toEqual({});
   });
 
+  it('NEG-012 OPS-030 OPS-031: exports dà ad app_user SELECT e INSERT delle sole shop_id e requested_by, ad app_worker SELECT e UPDATE delle sole status, object_key, size_bytes ed expires_at, nessun DELETE, e nient’altro (OPS-T08)', () => {
+    expect(TABLE_PRIVILEGES).toHaveProperty('exports');
+    const exact = (role: (typeof ROLES)[number]) => {
+      const { onTable, onColumns } = grantsOf(TABLE_PRIVILEGES, 'exports', role);
+      return { onTable, onColumns };
+    };
+    expect(exact('app_user')).toEqual({ onTable: ['SELECT'], onColumns: { INSERT: EXPORTS_INSERT_COLUMNS } });
+    expect(exact('app_worker')).toEqual({ onTable: ['SELECT'], onColumns: { UPDATE: EXPORTS_UPDATE_COLUMNS } });
+    expect(exact('app_jobs')).toEqual({ onTable: [], onColumns: {} });
+  });
+
   it('NEG-012 BIL-002: le colonne di stato di shops aggiunte da BIL-T02 (suspended_at, failure_reminder_sent_at) non entrano nell’UPDATE per colonna di app_user', () => {
     const { onColumns } = grantsOf(TABLE_PRIVILEGES, 'shops', 'app_user');
     expect(onColumns.UPDATE ?? []).not.toContain('suspended_at');
@@ -348,6 +369,11 @@ describe('elenco consentito', () => {
         app_worker: { table: ['SELECT', 'UPDATE'] },
       },
       stripe_events: { app_user: { table: ['INSERT'] }, app_worker: { columns: { SELECT: ['id'] } } },
+      // OPS-T08: l'inserimento di ogni colonna per app_user (anche lo stato) e la cancellazione per app_worker.
+      exports: {
+        app_user: { table: ['SELECT', 'INSERT'] },
+        app_worker: { table: ['SELECT', 'DELETE'], columns: { UPDATE: EXPORTS_UPDATE_COLUMNS } },
+      },
     };
     expect(allowlistViolations(tampered)).toEqual(
       expect.arrayContaining([
@@ -375,6 +401,9 @@ describe('elenco consentito', () => {
         'subscriptions app_worker: permessi sulla tabella SELECT, UPDATE',
         'stripe_events app_user: permessi sulla tabella INSERT',
         'stripe_events app_worker: permessi per colonna {"SELECT":["id"]}',
+        'exports app_user: permessi sulla tabella INSERT, SELECT',
+        'exports app_user: permessi per colonna {}',
+        'exports app_worker: permessi sulla tabella DELETE, SELECT',
       ]),
     );
   });

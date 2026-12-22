@@ -31,6 +31,11 @@ export interface ShopCtx {
   actor: 'user' | 'admin' | 'system';
   /** Transazione in sola lettura (`begin read only`). */
   readOnly?: boolean;
+  /**
+   * Livello di isolamento: `repeatable read` dà una fotografia unica di tutte le letture della transazione
+   * (l'esportazione, 02 §withShop; nota del piano di OPS-T08, decisione 6(c)). Senza, quello predefinito.
+   */
+  isolation?: 'repeatable read';
 }
 
 /** I dati del negozio da creare, nell'ordine della firma di admin_create_shop (02 §Funzioni di piattaforma). */
@@ -101,9 +106,24 @@ function commandOf(result: unknown): unknown {
   return typeof result === 'object' && result !== null ? (result as { command?: unknown }).command : undefined;
 }
 
+/** La configurazione di drizzle per l'apertura della transazione (`begin [isolation level …] [read only]`). */
+function transactionConfig(options: {
+  readOnly: boolean;
+  isolation?: 'repeatable read';
+}): { isolationLevel?: 'repeatable read'; accessMode?: 'read only' } | undefined {
+  if (!options.readOnly && options.isolation === undefined) return undefined;
+  return {
+    ...(options.isolation === undefined ? {} : { isolationLevel: options.isolation }),
+    ...(options.readOnly ? { accessMode: 'read only' as const } : {}),
+  };
+}
+
 /** withShop, withUser e withNewShop sul pool ricevuto. */
 export function createDbContext(pool: Pool): DbContext {
-  async function transaction<T>(readOnly: boolean, body: (tx: Tx) => Promise<T>): Promise<T> {
+  async function transaction<T>(
+    options: { readOnly: boolean; isolation?: 'repeatable read' },
+    body: (tx: Tx) => Promise<T>,
+  ): Promise<T> {
     // Nota (10)(b): una chiamata dentro fn di un'altra aprirebbe una transazione indipendente su una seconda
     // connessione (scritture non viste, stallo senza limite, pool esaurito): si rifiuta prima di prendere la connessione.
     if (openTransaction.getStore()?.open === true) {
@@ -151,7 +171,7 @@ export function createDbContext(pool: Pool): DbContext {
     let unusable = false;
     try {
       const result = await openTransaction.run(marker, () =>
-        drizzle({ client: proxy, schema }).transaction(body, readOnly ? { accessMode: 'read only' } : undefined),
+        drizzle({ client: proxy, schema }).transaction(body, transactionConfig(options)),
       );
       if (rolledBack) {
         throw new Error(
@@ -179,7 +199,7 @@ export function createDbContext(pool: Pool): DbContext {
       if (ctx.userId !== null) requireText(ctx.userId, 'withShop: userId deve essere null o una stringa non vuota.');
       const { shopId } = ctx;
       const userId = ctx.userId ?? '';
-      return transaction(ctx.readOnly === true, async (tx) => {
+      return transaction({ readOnly: ctx.readOnly === true, isolation: ctx.isolation }, async (tx) => {
         await tx.execute(
           sql`SELECT set_config('app.shop_id', ${shopId}, true), set_config('app.user_id', ${userId}, true)`,
         );
@@ -189,7 +209,7 @@ export function createDbContext(pool: Pool): DbContext {
 
     async withUser(userId, fn) {
       requireText(userId, 'withUser: manca userId.');
-      return transaction(false, async (tx) => {
+      return transaction({ readOnly: false }, async (tx) => {
         // Il negozio si svuota (non si imposta): difesa in più se la connessione portasse un contesto rimasto.
         await tx.execute(
           sql`SELECT set_config('app.shop_id', ${''}, true), set_config('app.user_id', ${userId}, true)`,
@@ -201,7 +221,7 @@ export function createDbContext(pool: Pool): DbContext {
     async withNewShop(input, adminId, fn) {
       requireText(adminId, 'withNewShop: manca adminId.');
       const address = input.address === undefined || input.address === null ? null : JSON.stringify(input.address);
-      return transaction(false, async (tx) => {
+      return transaction({ readOnly: false }, async (tx) => {
         await tx.execute(
           sql`SELECT set_config('app.shop_id', ${''}, true), set_config('app.user_id', ${adminId}, true)`,
         );
