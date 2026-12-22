@@ -422,6 +422,17 @@ function button(scope: Locator, name: string | RegExp): Locator {
   return scope.getByRole('button', { name, exact: true });
 }
 
+/**
+ * Aspetta l'idratazione della pagina «Sicurezza»: «Esci» della sessione corrente, che c'è sempre, si attiva solo
+ * quando la pagina ha il suo JavaScript (03 ACC-015). Prima, tutti i pulsanti del pannello sono disattivati, e un
+ * controllo «disattivato perché l'azione non è permessa» passerebbe anche per il motivo sbagliato (ACC-T08, seconda
+ * revisione, punto 2).
+ */
+async function afterHydration(page: Page): Promise<void> {
+  const current = itemWith(section(page, SECTION.sessions), /questa sessione/i);
+  await expect(button(current, 'Esci'), 'la pagina «Sicurezza» idratata').toBeEnabled();
+}
+
 /** La data gg/mm/aaaa nel fuso di Roma (00 §7). */
 function romeDate(date: Date): string {
   return new Intl.DateTimeFormat('it-IT', {
@@ -529,6 +540,7 @@ test.describe('metodi di accesso', () => {
     await expect(own, 'con la data di creazione, gg/mm/aaaa nel fuso di Roma').toContainText(
       romeDate(registered!.createdAt!),
     );
+    await afterHydration(page);
     await expect(button(own, 'Rimuovi'), '«Rimuovi» dell’ultimo fattore').toBeDisabled();
     await expect(
       methods.getByText(LAST_FACTOR_HINT).first(),
@@ -671,6 +683,7 @@ test.describe('sessioni attive', () => {
       page.getByRole('main').locator('a[href*="/attiva-accesso"]').first(),
       'senza fattori la pagina propone /attiva-accesso',
     ).toBeVisible();
+    await afterHydration(page);
     await expect(
       button(section(page, SECTION.methods), 'Aggiungi una passkey'),
       'aggiunta non permessa: serve la conferma del link',

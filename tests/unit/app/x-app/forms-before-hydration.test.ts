@@ -7,6 +7,7 @@ import { ActivationPanel, RequestLinkButton, SignOutButton } from '@/app/x-app/a
 import { InvitationActions } from '@/app/x-app/invito/[token]/invitation-actions';
 import { ResetPasswordForm } from '@/app/x-app/recupera-password/[token]/reset-password-form';
 import { RequestResetForm } from '@/app/x-app/recupera-password/request-reset-form';
+import { ConfirmButton } from '@/app/x-app/sicurezza/conferma/[token]/confirm-button';
 import { SecurityPanel } from '@/app/x-app/sicurezza/security-panel';
 import { InviteForm } from '@/app/x-gestione/[slug]/membri/invite-form';
 import { useHydrated } from '@/lib/use-hydrated';
@@ -241,6 +242,11 @@ const OUTSIDE_FORM_CASES: ReadonlyArray<readonly [string, () => string, readonly
     'RequestLinkButton («Invia il link» della conferma via email)',
     () => renderToStaticMarkup(createElement(RequestLinkButton)),
     ['Invia il link'],
+  ],
+  [
+    'ConfirmButton («Conferma» del link di conferma; seconda revisione, punto 1)',
+    () => renderToStaticMarkup(createElement(ConfirmButton, { token: TOKEN })),
+    ['Conferma'],
   ],
 ];
 
