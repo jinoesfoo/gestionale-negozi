@@ -4,7 +4,7 @@ import { MODULES } from '@/modules/registry';
 import type { ModuleManifest } from '@/modules/types';
 import { syncModules } from '@/server/db/modules';
 import { createOwnerConnection, type OwnerConnection } from '@/server/db/owner-client';
-import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
+import { closeRolePools, dropDatabase, rolePool, testDatabaseUrl } from '../../fixtures/db';
 
 // Il catalogo dei moduli nel database (04 MOD-001; MOD-T01, note (3) e (4) del piano). La tabella `modules` (code,
 // name, description, sellable, retired, created_at, updated_at) la scrive solo src/migrate.ts, dopo le migrazioni e con
@@ -59,7 +59,7 @@ function expectedRows(manifests: readonly ModuleManifest[]): ModuleRow[] {
 
 beforeAll(async () => {
   // DROP anche prima, per i resti di un'esecuzione interrotta.
-  await owner().query(`DROP DATABASE IF EXISTS ${FRESH_DB} WITH (FORCE)`);
+  await dropDatabase(owner(), FRESH_DB);
   await owner().query(`CREATE DATABASE ${FRESH_DB}`);
   freshUrl = testDatabaseUrl('owner', FRESH_DB);
   await runMigrations(freshUrl);
@@ -69,7 +69,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await connection?.close();
   await closeRolePools();
-  await owner().query(`DROP DATABASE IF EXISTS ${FRESH_DB} WITH (FORCE)`);
+  await dropDatabase(owner(), FRESH_DB);
   await closeRolePools();
 });
 

@@ -6,6 +6,7 @@
 // test).
 import { type FormEvent, useState } from 'react';
 import { authClient, errorMessage } from '@/lib/auth-client';
+import { useHydrated } from '@/lib/use-hydrated';
 
 type Step = 'credentials' | 'totp' | 'backup';
 
@@ -14,6 +15,8 @@ export function LoginForm({ next }: { next: string }) {
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Prima dell'idratazione i pulsanti delle azioni restano disattivati (ACC-015).
+  const hydrated = useHydrated();
 
   const done = () => window.location.assign(next);
 
@@ -69,12 +72,12 @@ export function LoginForm({ next }: { next: string }) {
 
   if (step !== 'credentials') {
     return (
-      <form onSubmit={onCode}>
+      <form method="post" onSubmit={onCode}>
         <label>
           {step === 'totp' ? "Codice dell'app di autenticazione" : 'Codice di recupero'}
           <input name="code" autoComplete="one-time-code" inputMode={step === 'totp' ? 'numeric' : 'text'} required />
         </label>
-        <button type="submit" disabled={busy}>
+        <button type="submit" disabled={busy || !hydrated}>
           Verifica
         </button>
         {step === 'totp' ? (
@@ -88,7 +91,7 @@ export function LoginForm({ next }: { next: string }) {
   }
 
   return (
-    <form onSubmit={onPassword}>
+    <form method="post" onSubmit={onPassword}>
       <label>
         Email
         <input name="email" type="email" autoComplete="username webauthn" required />
@@ -104,10 +107,10 @@ export function LoginForm({ next }: { next: string }) {
         <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} />
         Ricordami
       </label>
-      <button type="submit" disabled={busy}>
+      <button type="submit" disabled={busy || !hydrated}>
         Entra
       </button>
-      <button type="button" onClick={onPasskey} disabled={busy}>
+      <button type="button" onClick={onPasskey} disabled={busy || !hydrated}>
         Entra con la passkey
       </button>
       {alert}

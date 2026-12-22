@@ -8,6 +8,7 @@
 // automatico, per chiederne un altro; dopo il cambio, che chiude tutte le sessioni dell'utente, il link ad /accedi.
 import { type FormEvent, useState } from 'react';
 import { authClient, errorMessage } from '@/lib/auth-client';
+import { useHydrated } from '@/lib/use-hydrated';
 
 type Step = 'form' | 'done' | 'invalid';
 
@@ -15,6 +16,8 @@ export function ResetPasswordForm({ token }: { token: string }) {
   const [step, setStep] = useState<Step>('form');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Prima dell'idratazione i pulsanti delle azioni restano disattivati (ACC-015).
+  const hydrated = useHydrated();
 
   async function reset(newPassword: string) {
     setBusy(true);
@@ -58,12 +61,12 @@ export function ResetPasswordForm({ token }: { token: string }) {
   }
 
   return (
-    <form onSubmit={onSubmit}>
+    <form method="post" onSubmit={onSubmit}>
       <label>
         Nuova password
         <input name="newPassword" type="password" autoComplete="new-password" required />
       </label>
-      <button type="submit" disabled={busy}>
+      <button type="submit" disabled={busy || !hydrated}>
         Imposta la password
       </button>
       {error === null ? null : <p role="alert">{error}</p>}

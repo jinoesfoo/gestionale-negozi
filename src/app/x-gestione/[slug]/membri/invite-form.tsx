@@ -6,6 +6,7 @@
 // servizio.
 import { type FormEvent, useId, useState } from 'react';
 import { authClient, errorMessage } from '@/lib/auth-client';
+import { useHydrated } from '@/lib/use-hydrated';
 
 interface InviteFormProps {
   slug: string;
@@ -17,6 +18,8 @@ type Outcome = { ok: true; email: string } | { ok: false; message: string } | nu
 export function InviteForm({ slug, roles }: InviteFormProps) {
   const [outcome, setOutcome] = useState<Outcome>(null);
   const [busy, setBusy] = useState(false);
+  // Prima dell'idratazione i pulsanti delle azioni restano disattivati (ACC-015).
+  const hydrated = useHydrated();
   const emailId = useId();
   const roleId = useId();
 
@@ -42,7 +45,7 @@ export function InviteForm({ slug, roles }: InviteFormProps) {
   }
 
   return (
-    <form onSubmit={onSubmit}>
+    <form method="post" onSubmit={onSubmit}>
       <label htmlFor={emailId}>Email</label>
       <input id={emailId} name="email" type="email" autoComplete="off" required />
       {/* L'etichetta non avvolge la scelta: il nome accessibile comprenderebbe l'opzione scelta. */}
@@ -54,7 +57,7 @@ export function InviteForm({ slug, roles }: InviteFormProps) {
           </option>
         ))}
       </select>
-      <button type="submit" disabled={busy}>
+      <button type="submit" disabled={busy || !hydrated}>
         Invia l&apos;invito
       </button>
       {outcome === null ? null : outcome.ok ? (

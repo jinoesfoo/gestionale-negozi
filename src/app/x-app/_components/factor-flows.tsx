@@ -12,6 +12,7 @@
 //   restano nella memoria della pagina, il progetto non li salva né li manda altrove.
 import { type FormEvent, useState } from 'react';
 import { authClient } from '@/lib/auth-client';
+import { useHydrated } from '@/lib/use-hydrated';
 
 /** L'errore di una chiamata, nella forma che legge errorMessage; null o undefined se non c'è. */
 export type FlowFailure = { code?: string; message?: string; status?: number } | null | undefined;
@@ -103,14 +104,17 @@ function groupedSecret(totpURI: string): string {
  * Niente con il flusso chiuso.
  */
 export function TotpSetupSteps({ setup, busy }: { setup: TotpSetup; busy: boolean }) {
+  // Prima dell'idratazione i pulsanti restano disattivati (ACC-015).
+  const hydrated = useHydrated();
+  const blocked = busy || !hydrated;
   if (setup.step === 'password') {
     return (
-      <form onSubmit={setup.onPassword}>
+      <form method="post" onSubmit={setup.onPassword}>
         <label>
           Password
           <input name="password" type="password" autoComplete="current-password" required />
         </label>
-        <button type="submit" disabled={busy}>
+        <button type="submit" disabled={blocked}>
           Mostra la chiave
         </button>
       </form>
@@ -118,7 +122,7 @@ export function TotpSetupSteps({ setup, busy }: { setup: TotpSetup; busy: boolea
   }
   if (setup.step === 'code' && setup.totpURI !== null) {
     return (
-      <form onSubmit={setup.onCode}>
+      <form method="post" onSubmit={setup.onCode}>
         <p>
           Aggiungi questa chiave all&apos;app di autenticazione:{' '}
           <code aria-label="Chiave segreta">{groupedSecret(setup.totpURI)}</code>
@@ -130,7 +134,7 @@ export function TotpSetupSteps({ setup, busy }: { setup: TotpSetup; busy: boolea
           Codice
           <input name="code" autoComplete="one-time-code" inputMode="numeric" required />
         </label>
-        <button type="submit" disabled={busy}>
+        <button type="submit" disabled={blocked}>
           Verifica
         </button>
       </form>

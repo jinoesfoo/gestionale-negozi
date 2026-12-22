@@ -7,6 +7,7 @@
 // non manda nulla.
 import { type FormEvent, useState } from 'react';
 import { authClient, errorMessage } from '@/lib/auth-client';
+import { useHydrated } from '@/lib/use-hydrated';
 
 /** «1 minuto», «2 minuti». */
 const minutes = (count: number) => `${count} ${count === 1 ? 'minuto' : 'minuti'}`;
@@ -15,6 +16,8 @@ export function RequestResetForm({ linkMinutes, intervalMinutes }: { linkMinutes
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Prima dell'idratazione i pulsanti delle azioni restano disattivati (ACC-015).
+  const hydrated = useHydrated();
 
   async function request(email: string) {
     setBusy(true);
@@ -39,12 +42,12 @@ export function RequestResetForm({ linkMinutes, intervalMinutes }: { linkMinutes
   }
 
   return (
-    <form onSubmit={onSubmit}>
+    <form method="post" onSubmit={onSubmit}>
       <label>
         Email
         <input name="email" type="email" autoComplete="username" required />
       </label>
-      <button type="submit" disabled={busy}>
+      <button type="submit" disabled={busy || !hydrated}>
         Invia il link
       </button>
       {sent ? (

@@ -13,6 +13,7 @@
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { TERMS } from '@/config/terms';
 import { authClient, errorMessage } from '@/lib/auth-client';
+import { useHydrated } from '@/lib/use-hydrated';
 
 type SessionKind = { kind: 'same' } | { kind: 'other'; email: string } | { kind: 'none' };
 
@@ -25,6 +26,8 @@ interface InvitationActionsProps {
 
 export function InvitationActions({ token, needsTerms, session, accountExists }: InvitationActionsProps) {
   const signOut = useSignOutOther(session.kind === 'other');
+  // Prima dell'idratazione i pulsanti delle azioni restano disattivati (ACC-015).
+  const hydrated = useHydrated();
   if (session.kind === 'same') return <AcceptForm token={token} needsTerms={needsTerms} newAccount={false} />;
   if (session.kind === 'other') {
     if (signOut.state === 'pending') return <p>Chiusura della sessione in corso…</p>;
@@ -32,7 +35,7 @@ export function InvitationActions({ token, needsTerms, session, accountExists }:
       return (
         <>
           <p role="alert">{signOut.error}</p>
-          <button type="button" onClick={signOut.retry}>
+          <button type="button" onClick={signOut.retry} disabled={!hydrated}>
             Riprova
           </button>
         </>
@@ -100,6 +103,8 @@ type AcceptResponse = { status: boolean; redirect: string };
 function AcceptForm({ token, needsTerms, newAccount }: AcceptFormProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Prima dell'idratazione i pulsanti delle azioni restano disattivati (ACC-015).
+  const hydrated = useHydrated();
   const nameId = useId();
   const passwordId = useId();
 
@@ -134,7 +139,7 @@ function AcceptForm({ token, needsTerms, newAccount }: AcceptFormProps) {
   }
 
   return (
-    <form onSubmit={onSubmit}>
+    <form method="post" onSubmit={onSubmit}>
       {newAccount ? (
         <>
           <label htmlFor={nameId}>Nome</label>
@@ -154,7 +159,7 @@ function AcceptForm({ token, needsTerms, newAccount }: AcceptFormProps) {
           ))}
         </fieldset>
       ) : null}
-      <button type="submit" disabled={busy}>
+      <button type="submit" disabled={busy || !hydrated}>
         {newAccount ? "Crea l'account e accetta" : "Accetta l'invito"}
       </button>
       {error === null ? null : <p role="alert">{error}</p>}

@@ -3,16 +3,20 @@
 // /sicurezza (_components/factor-flows.tsx; ACC-T04b, nota (6) del piano): la passkey, registrata senza nome (il nome
 // lo dà il server, dal dispositivo), e il TOTP, con la password dell'account, la chiave, il codice dell'app e i codici
 // di recupero fino a «Li ho salvati». La verifica promuove sul posto la sessione: alla fine si prosegue verso `next`,
-// senza nuovo login.
+// senza nuovo login. Tutti i pulsanti restano disattivati finché la pagina non è idratata, così un clic prima del
+// JavaScript non va perso (03 ACC-015; ACC-T08, revisione e piano rivisto, punto 2).
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { authClient, errorMessage } from '@/lib/auth-client';
+import { useHydrated } from '@/lib/use-hydrated';
 import { type FlowFailure, registerPasskey, TotpSetupSteps, useTotpSetup } from '../_components/factor-flows';
 
 export function ActivationPanel({ next }: { next: string }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const hydrated = useHydrated();
+  const blocked = busy || !hydrated;
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -59,11 +63,11 @@ export function ActivationPanel({ next }: { next: string }) {
   return (
     <section>
       <p>Entra con l&apos;impronta o il volto: la passkey resta sul tuo dispositivo e sostituisce i codici.</p>
-      <button type="button" onClick={onPasskey} disabled={busy}>
+      <button type="button" onClick={onPasskey} disabled={blocked}>
         Attiva la passkey
       </button>
       {totp.step === 'closed' ? (
-        <button type="button" onClick={totp.start} disabled={busy}>
+        <button type="button" onClick={totp.start} disabled={blocked}>
           Usa un&apos;app di autenticazione
         </button>
       ) : null}
@@ -76,10 +80,11 @@ export function ActivationPanel({ next }: { next: string }) {
 export function SignOutButton() {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const hydrated = useHydrated();
   return (
     <button
       type="button"
-      disabled={busy}
+      disabled={busy || !hydrated}
       onClick={() => {
         setBusy(true);
         void authClient.signOut().finally(() => router.push('/accedi'));
@@ -98,6 +103,7 @@ export function SignOutButton() {
 export function RequestLinkButton() {
   const [state, setState] = useState<'idle' | 'busy' | 'sent' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
+  const hydrated = useHydrated();
   async function request() {
     setState('busy');
     setError(null);
@@ -110,7 +116,7 @@ export function RequestLinkButton() {
   }
   return (
     <>
-      <button type="button" disabled={state === 'busy'} onClick={() => void request()}>
+      <button type="button" disabled={state === 'busy' || !hydrated} onClick={() => void request()}>
         Invia il link
       </button>
       {state === 'sent' ? (
