@@ -79,6 +79,15 @@ async function newShop(label: string, options: { name?: string; status?: 'trial'
   return shop;
 }
 
+/**
+ * OPS-T11 (08 OPS-048): un titolare di sfondo, un altro utente senza sessione, che ha accettato le condizioni correnti
+ * (addShopOwner). Senza, un negozio non closed con il solo responsabile o contabile porta a /n/<slug>/condizioni
+ * (tests/e2e/terms.spec.ts).
+ */
+async function acceptingOwner(shop: TestShop): Promise<void> {
+  await addShopOwner(ownerPool(), shop.id, (await newUser('sfondo')).id);
+}
+
 test.afterEach(async () => {
   for (const context of openContexts.splice(0)) await context.close();
 });
@@ -189,6 +198,7 @@ test.describe('selettore dei negozi', () => {
   }) => {
     const user = await newUser('uno');
     const shop = await newShop('e2e-uno');
+    await acceptingOwner(shop);
     await addShopMember(ownerPool(), shop.id, user.id, 'manager');
     // Il login porta su /n, e il selettore all'unico negozio.
     const page = await signedInPage(browser, user, '/n', shopUrl(shop));
@@ -207,6 +217,7 @@ test.describe('selettore dei negozi', () => {
     // Creati e collegati in ordine inverso: l'ordine della pagina è quello dei nomi.
     const beta = await newShop('e2e-beta', { name: 'Bottega Beta' });
     const alfa = await newShop('e2e-alfa', { name: 'Bottega Alfa' });
+    await acceptingOwner(alfa);
     await addShopMember(ownerPool(), beta.id, user.id, 'accountant');
     await addShopMember(ownerPool(), alfa.id, user.id, 'manager');
     const page = await signedInPage(browser, user, '/n', `${APP}/n`);
@@ -268,6 +279,7 @@ test.describe('pagina dei membri', () => {
   }) => {
     const accountant = await newUser('m-c');
     const shop = await newShop('e2e-m-c');
+    await acceptingOwner(shop);
     await addShopMember(ownerPool(), shop.id, accountant.id, 'accountant');
     const page = await signedInPage(browser, accountant, `/n/${shop.subdomain}`, shopUrl(shop));
 
@@ -403,6 +415,7 @@ test.describe('negozi chiusi', () => {
     const manager = await newUser('chiuso');
     const closed = await newShop('e2e-chiuso', { status: 'closed' });
     const openShop = await newShop('e2e-aperto');
+    await acceptingOwner(openShop);
     await addShopMember(ownerPool(), closed.id, manager.id, 'manager');
     await addShopMember(ownerPool(), openShop.id, manager.id, 'manager');
     const page = await signedInPage(browser, manager, `/n/${openShop.subdomain}`, shopUrl(openShop));
@@ -485,6 +498,7 @@ test.describe('separazione dei negozi', () => {
     await fixtureShopId('negozio-b');
     const manager = await newUser('neg007');
     const shop = await newShop('e2e-neg007');
+    await acceptingOwner(shop);
     await addShopMember(ownerPool(), shop.id, manager.id, 'manager');
     const page = await signedInPage(browser, manager, `/n/${shop.subdomain}`, shopUrl(shop));
 

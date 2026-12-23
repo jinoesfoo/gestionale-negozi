@@ -241,6 +241,8 @@ Le immagini del progetto (`caddy`, `postgres`, `app`) sono pacchetti privati di 
 
 Il token sta in `/srv/app/env/ghcr-token` (600, `deploy`), nella cartella `/srv/app/env` (700, `deploy`), e lo scrive solo l'utente. `deploy.sh` (FON-T08) ripete il login a ogni rilascio leggendo quel file.
 
+**Token in uso** (nota di OPS-T01b, 11/12/2026): `ghcr-server-20261211`, classic, solo `read:packages`, sui due server dall'11/12/2026. GitHub mostra «Expires on Sat, Dec 11 2027», ma la scadenza vera è il 10/12/2027 alle 23:00 UTC: **va ruotato entro il 10/12/2027**, altrimenti i rilasci di tutti e due i server si fermano. La data della copia fuori linea è quella di «Rotazione dei segreti», «Ultimo aggiornamento della copia fuori linea».
+
 ### Procedura (utente, su ciascun server)
 
 1. Su GitHub, con l'account `jinoesfoo`: Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic), nome `ghcr-server`, solo `read:packages`. Il token (inizia con `ghp_`) va nel gestore di password.
@@ -265,7 +267,32 @@ L'avviso «credentials are stored unencrypted in /home/deploy/.docker/config.jso
 
 ### Rotazione del token
 
-Si crea un nuovo token come al punto 1, si ripete il punto 2 su entrambi i server (sovrascrive il file), si controlla con `ssh test docker pull <un'immagine del progetto>`, poi si revoca il token vecchio su GitHub e si aggiorna la copia fuori linea.
+Si segue «Rotazione dei segreti» (OPS-T11): il token nuovo si prova prima di sostituire `/srv/app/env/ghcr-token`, perché un valore sbagliato nel file fermerebbe i rilasci di quel server finché non lo si corregge.
+
+1. Su GitHub, come al punto 1, un token nuovo con la data nel nome (per esempio `ghcr-server-20271115`), solo `read:packages`, con una scadenza di un anno. Va subito nel gestore di password, con la scadenza; la voce del token vecchio resta fino al punto 5.
+2. Su ciascun server, prima il test: `ssh -t test-admin sudo -iu deploy`, poi `hostname` e `whoami`, e un comando alla volta:
+   ```bash
+   umask 077
+   set +o history
+   install -m 600 /dev/null /srv/app/env/ghcr-token.nuovo
+   read -rsp 'Token nuovo (non si vede): ' T && >/srv/app/env/ghcr-token.nuovo printf '%s\n' "$T"; unset T; echo
+   grep -cE '^ghp_[A-Za-z0-9]{30,60}$' /srv/app/env/ghcr-token.nuovo                    # 1
+   install -d -m 700 /srv/app/env/ghcr-prova
+   docker --config /srv/app/env/ghcr-prova login ghcr.io -u jinoesfoo --password-stdin < /srv/app/env/ghcr-token.nuovo     # Login Succeeded
+   docker --config /srv/app/env/ghcr-prova pull ghcr.io/jinoesfoo/gestionale-negozi-postgres:<POSTGRES_TAG di infra/versions.env>
+   rm -r /srv/app/env/ghcr-prova
+   ```
+   Il `docker login` e il `pull` usano una cartella di configurazione a parte, `ghcr-prova`: il login in uso non cambia. Il `pull` deve finire senza `denied` né `unauthorized`. Se un controllo non torna, si cancella `ghcr-token.nuovo` e il file in uso resta com'era.
+3. Solo dopo la prova, sullo stesso server:
+   ```bash
+   mv /srv/app/env/ghcr-token.nuovo /srv/app/env/ghcr-token
+   docker login ghcr.io -u jinoesfoo --password-stdin < /srv/app/env/ghcr-token     # Login Succeeded
+   stat -c '%U %a %y %n' /srv/app/env/ghcr-token                                   # deploy 600, l'ora di adesso
+   exit
+   ```
+   Poi lo stesso in produzione, con `prod-admin`.
+4. Controllo: sul server di test l'avvio a mano del rilascio di `main` («Avvio a mano e approvazione dei rami»), oppure `ssh test docker pull ghcr.io/jinoesfoo/gestionale-negozi-postgres:<POSTGRES_TAG>`; in produzione il prossimo rilascio.
+5. Solo dopo, il token vecchio si revoca su GitHub (Settings → Developer settings → Personal access tokens → Tokens (classic) → il token → Delete), si aggiorna qui sopra «Token in uso» con il nome e la scadenza nuovi, e si aggiorna la copia fuori linea (gestore di password e copia sigillata, «Rotazione dei segreti», passo 8).
 
 ### Prova con un'immagine di prova
 
@@ -1888,8 +1915,8 @@ Atteso (specifica 08, OPS-005, «Testimone del ciclo di vita», «Atteso»): una
 - Bucket di Falkenstein creati il 19/11/2026 (C3, C5); `foondaco-file-test`, creato prima per sbaglio a Norimberga, è stato cancellato e rifatto a Falkenstein lo stesso giorno (C1, C3). Specchio creato il 20/11/2026 alle 20:23, cancellato per sbaglio il 21/11/2026 e rifatto lo stesso giorno verso le 14:07 (ora non annotata: alle 14:13 l'elenco diceva «6 minutes ago»), con Object Lock (C4).
 - Forma della policy di `foondaco-backup` in uso: per progetto (`arn:aws:iam:::user/p16852089`), dal 21/11/2026: F1 riuscita e F2 rifiutata con `AccessDenied`; la forma per chiave non è servita. La confermano I2 (21/11/2026: `specchio-lettura` legge `foondaco-backup` e nient'altro) e J2 (22/11/2026: una chiave nuova di `lettura-backup-prod` legge `foondaco-backup` senza cambiare la policy, e non vi scrive).
 - Tempo della revoca di una chiave cancellata: entro circa un minuto e mezzo (J4, 22/11/2026: `prova-ripristino-20261122` cancellata alle 11:47, rifiutata con `InvalidAccessKeyId` già alla prima prova, alle 11:48:31, e alla seconda, alle 11:53:33).
-- Copia fuori linea delle sei chiavi (OPS-009): ultimo aggiornamento il 21/11/2026, dopo la rotazione di `specchio-scrittura` (K1; il 22/11/2026 la sua Access key nella copia sigillata è uguale a quella del gestore di password).
-- Rotazioni delle chiavi: `specchio-scrittura`, 21/11/2026, per precauzione: alle sue domande nel blocco di E del primo terminale non si è caricata, e non si sa se una sua parte è comparsa sullo schermo (passo 12). La copia sigillata non c'era ancora (passo 13).
+- Copia fuori linea delle sei chiavi (OPS-009): ultimo aggiornamento il 14/12/2026, dopo la rotazione di `specchio-lettura`; quel giorno le due parti della chiave nuova sulla copia sigillata sono uguali a quelle del gestore di password. L'aggiornamento di prima era del 21/11/2026, dopo la rotazione di `specchio-scrittura` (K1).
+- Rotazioni delle chiavi: `specchio-scrittura`, 21/11/2026, per precauzione: alle sue domande nel blocco di E del primo terminale non si è caricata, e non si sa se una sua parte è comparsa sullo schermo (passo 12). La copia sigillata non c'era ancora (passo 13). `specchio-lettura`, 13/12/2026, perché la sua Access key è comparsa in una schermata in chat (OPS-T01b, M16); file del server di test e copia fuori linea il 14/12/2026.
 - Testimone del ciclo di vita (passo 14), scritto il 23/11/2026 dal blocco «Scrittura», lanciato una volta (G8):
   - testo dell'ultima scrittura: «testimone del ciclo di vita (OPS-005), scritto il 2026-11-23T08:46:41Z»;
   - testimone, l'ultima scrittura: `VersionId` `-2PdjCGlXBvP7hXb46wsC7P9-SOyX0L`, `LastModified` 2026-11-23T08:46:42.997000+00:00 (UTC);
@@ -2117,7 +2144,7 @@ ssh test systemctl --user status backup-mirror.service --no-pager
 - Le righe di `ssh` (per esempio l'errore della chiave dell'host, `Host key verification failed.`) di solito **non** compaiono con `-u backup-mirror.service`: `ssh` termina subito, e journald non fa in tempo ad attribuire le sue righe all'unità (le salva senza `_SYSTEMD_USER_UNIT`). Hanno però l'identificatore del servizio (`SyslogIdentifier=backup-mirror`), quindi si leggono con `-t`: `ssh test journalctl --user -t backup-mirror -n 80 --no-pager` (verificato in D9 di OPS-T01b, 10/12/2026). Con `-t` mancano invece le righe di systemd (avvio, fine, esito), che restano in `-u` e in `status`.
 - Nel journal non deve comparire nessuna chiave: `ssh test 'journalctl --user -t backup-mirror -n 400 --no-pager -o cat | grep -ciE "secret|access_key"'` risponde `0` (con `-t`, per contare anche le righe di `ssh`).
 
-**Controllo dello specchio (D6, D8, M11, Claude).** `ssh test bash /srv/app/infra/scripts/check-mirror-sync.sh` stampa `riuscito` se ogni file del bucket dei backup più vecchio di 26 ore c'è nello specchio, con la stessa dimensione e lo stesso hash (`rclone check --one-way --min-age 26h`), altrimenti `fallito`. Le righe dello standard error, se ci sono, nominano una variabile di `backup-mirror.env`, la versione di `rclone` o il codice di `rclone check`, mai un valore.
+**Controllo dello specchio (D6, D8, M11, Claude).** `ssh -o ServerAliveInterval=30 test bash /srv/app/infra/scripts/check-mirror-sync.sh` (circa 5 minuti senza stampare niente: l'opzione tiene viva la connessione, nota di OPS-T01b del 14/12/2026) stampa `riuscito` se ogni file del bucket dei backup più vecchio di 26 ore c'è nello specchio, con la stessa dimensione e lo stesso hash (`rclone check --one-way --min-age 26h`), altrimenti `fallito`. Le righe dello standard error, se ci sono, nominano una variabile di `backup-mirror.env`, la versione di `rclone` o il codice di `rclone check`, mai un valore.
 
 - Perché 26 ore: la produzione archivia un WAL circa ogni minuto, e lo specchio si allinea solo alle 5:30 di Roma. I file arrivati dopo l'ultima copia mancano sempre, e senza il filtro il controllo risponderebbe `fallito` a qualunque ora (D8 di OPS-T01b, 10/12/2026). Fra due copie del timer passano al più 25 ore (notte del ritorno all'ora solare); l'ora in più è margine. I file più recenti li controlla la verifica del mese dopo.
 - Il filtro legge la data di ogni oggetto con una richiesta HEAD, nell'origine e nello specchio: il controllo dura qualche minuto (4 minuti l'11/12/2026, con circa 24.000 oggetti per parte). La copia porta nello specchio la data dell'originale, quindi un oggetto e la sua copia sono dentro o fuori insieme.
@@ -2238,7 +2265,7 @@ Atteso: un delete marker con `"IsLatest": true` e la versione di F5, non più co
 
 I comandi dei passi di `docs/verifiche/ripristino-mensile.md` (M1–M18). La lista dice chi fa che cosa e l'esito atteso; qui ci sono i comandi, che si possono correggere. L'esito di ogni prova va in `docs/verifiche/ripristino-mensile-AAAA-MM.md` (la prima: `docs/verifiche/ops-t01b-esito.md`, F8). `IMG` sta per `ghcr.io/jinoesfoo/gestionale-negozi-postgres:<tag di M2>`, scritto per intero nei comandi.
 
-La VPS usa e getta tratta per poco tempo i dati reali: si crea il giorno della prova, serve solo a questo, e si distrugge alla fine (M16), anche se la prova si interrompe.
+La VPS usa e getta tratta i dati reali dei negozi per alcune ore: si crea il giorno della prova, serve solo a questo, e si distrugge subito dopo M10, perché da M11 in poi nessun passo la usa (M15 si fa dal terminale delle chiavi); M16 controlla che non ci sia più. Se la prova si interrompe, la VPS si distrugge comunque lo stesso giorno (`infra/INCIDENTI.md`, «Casi già noti»).
 
 1. **M1 (utente).** La chiave temporanea `prova-ripristino-AAAAMMGG`, come J1 di «Archivi S3 (OPS-T03)», passo 11. La policy di `foondaco-backup` è nella forma per progetto («Valori letti»): la chiave nuova legge il bucket senza cambiare la policy.
 2. **M2 (Claude).** In produzione, con la conferma dell'utente:
@@ -2313,7 +2340,8 @@ La VPS usa e getta tratta per poco tempo i dati reali: si crea il giorno della p
     ```bash
     docker exec -u postgres prova-postgres psql -d app -c 'select (select count(*) from public.shops) as shops, (select count(*) from public."user") as "user", (select count(*) from public.memberships) as memberships, (select count(*) from public.subscriptions) as subscriptions, (select count(*) from public.audit_log) as audit_log, (select max(created_at) from public.audit_log) as ultima_riga_audit_log'
     ```
-11. **M11 (Claude).** `ssh test bash /srv/app/infra/scripts/check-mirror-sync.sh`.
+    Subito dopo M10, finiti i conteggi, l'utente distrugge la VPS con il suo disco nella console del fornitore.
+11. **M11 (Claude).** `ssh -o ServerAliveInterval=30 test bash /srv/app/infra/scripts/check-mirror-sync.sh`. Lo script lavora circa 5 minuti senza stampare niente: l'opzione tiene viva la connessione (nota di OPS-T01b, 14/12/2026).
 12. **M12 (Claude).** In produzione, con la data e l'esito di M11 nel messaggio, per esempio:
     ```bash
     ssh prod "/srv/app/dc run --rm -T migrate node dist/cli.js ops:record-backup --kind mirror_check --ok --message 'check-mirror-sync.sh del 15/12/2026: riuscito'"
@@ -2321,8 +2349,8 @@ La VPS usa e getta tratta per poco tempo i dati reali: si crea il giorno della p
     Con `fallito` in M11: `--failed` al posto di `--ok`, e `fallito` nel messaggio.
 13. **M13 (utente).** La data dell'ultimo aggiornamento della copia fuori linea (gestore di password e copia sigillata) è successiva all'ultimo cambio di un segreto annotato in questo README. Se no, la si aggiorna prima di M16.
 14. **M14 (utente), dal 31/12/2026.** Il blocco «Verifica» del passo 14 di «Archivi S3 (OPS-T03)», in un terminale delle chiavi. Prima di quella data il passo si salta.
-15. **M15 (utente).** Il secondo blocco di J2 di «Archivi S3 (OPS-T03)», passo 11, con la chiave di M1: la lista riesce, la scrittura è rifiutata con `AccessDenied`.
-16. **M16 (utente).** Nella console del fornitore la VPS si distrugge, con il suo disco. Poi J3 e J5 di «Archivi S3 (OPS-T03)», passo 11: la chiave `prova-ripristino-AAAAMMGG` si cancella dalla console e dal gestore di password. Il token GHCR resta valido, perché è quello dei server: la sua copia sulla VPS se ne va con la VPS.
+15. **M15 (utente).** Dal terminale delle chiavi, perché la VPS non c'è più: il secondo blocco di J2 di «Archivi S3 (OPS-T03)», passo 11, con la chiave di M1: la lista riesce, la scrittura è rifiutata con `AccessDenied`.
+16. **M16 (utente).** Nella console del fornitore si controlla che la VPS e il suo disco, distrutti dopo M10, non ci siano più (se ci sono ancora, si distruggono adesso e lo si annota nell'esito). Poi J3 e J5 di «Archivi S3 (OPS-T03)», passo 11: la chiave `prova-ripristino-AAAAMMGG` si cancella dalla console e dal gestore di password. Il token GHCR resta valido, perché è quello dei server: la sua copia sulla VPS se ne va con la VPS.
 17. **M17 (Claude).** In produzione, per esempio:
     ```bash
     ssh prod "/srv/app/dc run --rm -T migrate node dist/cli.js ops:record-restore-test --ok --note 'Prova del 15/12/2026: backup 20261213-033001F; conteggi uguali (shops 3, user 5, memberships 6, subscriptions 3, audit_log 120); da M3 a M16 45 minuti; utente e Claude'"
@@ -3752,7 +3780,9 @@ I rilasci in produzione li decide e li crea l'utente. Un tag `v*` lo può creare
 6. Claude controlla l'esito: l'annotazione «ssh terminato con codice 0»; il passo «Salute della produzione» riuscito; `ssh test 'curl -s -w "\n%{http_code}\n" https://foondaco.com/api/health'`, con `200`, `version` uguale allo SHA e `db` uguale a `ok`; le righe di passo del registro della produzione («Registro», sopra), fino a `deploy.sh: fine, codice 0`.
 7. Quando il rilascio è confermato, l'utente cancella lo snapshot dal pannello di Hostinger.
 
-Con un errore valgono i «Codici d'uscita»: il server resta com'era, e lo stesso rilascio si rilancia dalla pagina dell'esecuzione, «Re-run jobs» → «Re-run failed jobs», con una nuova approvazione. Il `v*` si crea sempre sulla punta di `main`: un ritorno voluto a una versione vecchia rifarebbe `migrate` con il codice vecchio (`platform_config`, catalogo dei moduli), e FON-T08 non lo prevede (01, note del piano di FON-T08: lo deciderà un compito di OPS).
+Con un errore valgono i «Codici d'uscita»: il server resta com'era, e lo stesso rilascio si rilancia dalla pagina dell'esecuzione, «Re-run jobs» → «Re-run failed jobs», con una nuova approvazione.
+
+**Un rilascio tornato indietro per `lock_timeout`** (nota di OPS-T08, 08 R1). Le migrazioni aspettano un blocco al massimo 15 secondi. Se un'esportazione lunga di un negozio tiene occupata una tabella che una migrazione deve cambiare, la transazione delle migrazioni si annulla con il codice PostgreSQL 55P03, `migrate` esce con 1 e `deploy.sh` torna alla versione di prima con il codice 1, con i container di prima ancora accesi: nel registro, prima della riga del ripristino, c'è l'errore di `migrate` con `55P03` o `lock_timeout`. Non è un incidente (`infra/INCIDENTI.md`, «Casi già noti») e non si cambia niente: si aspetta che le esportazioni in corso finiscano (di solito pochi minuti) e si rilancia lo stesso rilascio, come sopra. Se torna indietro di nuovo per lo stesso motivo, lo si rilancia in un'ora di poco traffico. Il `v*` si crea sempre sulla punta di `main`: un ritorno voluto a una versione vecchia rifarebbe `migrate` con il codice vecchio (`platform_config`, catalogo dei moduli), e FON-T08 non lo prevede (01, note del piano di FON-T08: lo deciderà un compito di OPS).
 
 ### Dopo un errore: che cosa resta sul server
 
@@ -3800,7 +3830,57 @@ Il secondo comando ricava la chiave pubblica da quella privata e ne stampa l'imp
 
 ### OPS-T11
 
-_Da scrivere in OPS-T11:_ procedura generale di rotazione di ogni segreto, con ultimo passo «aggiorna la copia fuori linea» e la data dell'ultimo aggiornamento (OPS-009).
+Procedura generale di rotazione dei segreti (08 OPS-009). Si ruota un segreto quando è esposto (in chat, in una schermata, in un registro, su un computer perso), quando scade (il token GHCR entro il 10/12/2027, «Accesso a GHCR dai server») o quando lo decide l'utente. Un segreto esposto è anche un possibile incidente: prima si legge «Come valutare» di `infra/INCIDENTI.md`. La rotazione la esegue l'utente, perché i file di ambiente sono suoi; Claude legge solo gli esiti, che non contengono valori. Si lavora su un server alla volta, come `deploy` (`ssh -t <nome>-admin sudo -iu deploy`, poi `hostname` e `whoami`), e si passa al passo successivo solo se il controllo del passo dà l'esito atteso.
+
+**Dove sta e come si ruota ciascun segreto** (l'elenco di OPS-009):
+
+| Segreto | Dove sta | Procedura |
+|---|---|---|
+| Le righe dei file di `/srv/app/env/` (`caddy.env`, `postgres.env`, `app.env`, `worker.env`, `migrate.env`, `backup-mirror.env`, `ghcr-token`) | il file del servizio, su ciascun server | i passi qui sotto; la sezione del file in «File di ambiente dei server» dice forma e controlli di ogni riga |
+| `PGBACKREST_REPO1_CIPHER_PASS` | `postgres.env` | **non si cambia sul posto**: i backup già scritti restano cifrati con quella password, e senza di lei non si leggono più. Se è esposta, le chiavi S3 della stanza la proteggono ancora: si ruotano subito quelle (riga S3) e si apre un compito per una stanza nuova con una password nuova; la vecchia resta nella copia fuori linea finché esistono backup cifrati con lei: circa 38 giorni nell'archivio, e nello specchio altri 46 giorni dopo la scadenza, in tutto circa 84 giorni dall'ultimo backup scritto con lei |
+| Token Cloudflare | `CF_API_TOKEN` di `caddy.env` | «DNS ed email (DOM-T01)», sezione 2, «Rotazione di un token» |
+| Chiavi Stripe | `STRIPE_SECRET_KEY` (`app.env`, `worker.env`, `migrate.env`) e `STRIPE_WEBHOOK_SECRET` (`app.env`) | nella dashboard di Stripe la chiave si rinnova con «Roll key», scegliendo per la vecchia una scadenza che lasci il tempo dei passi 4–6 (per esempio un'ora), e il segreto dei webhook con «Roll secret» della destinazione; poi i passi qui sotto |
+| Chiavi S3 di tutte le unità | `postgres.env`, `backup-mirror.env` | «Archivi S3 (OPS-T03)», passo 12, «Chiave esposta o persa», con l'ordine di questa procedura: la chiave nuova si prova (F1–F2) e va nel file del server prima di cancellare la vecchia; dopo la cancellazione si rifanno i controlli del server. Le due chiavi hanno la stessa Description: alla nuova si dà un nome con la data |
+| `JOB_PAYLOAD_KEY` | `app.env` e `worker.env`, lo stesso valore | i passi qui sotto, con i due file insieme. Cifra i token dei lavori `email.send` in coda: un lavoro scritto con la chiave vecchia non si legge più con la nuova. Prima del passo 4 la coda deve essere vuota: `/srv/app/dc exec -u postgres postgres psql -d app -tAc "SELECT count(*) FROM pgboss.job WHERE name = 'email.send' AND state IN ('created', 'retry', 'active')"` risponde `0` (il comando stampa solo un numero); altrimenti si aspetta qualche minuto e si riprova. Lo stesso controllo si ripete subito prima del passo 6, perché un invito o un recupero della password chiesto nel frattempo mette in coda un lavoro cifrato con la chiave vecchia. Dopo il passo 6, `… WHERE name = 'email.send' AND state = 'failed' AND completed_on > now() - interval '1 hour'` risponde `0`; se no, quelle email sono perse e chi le aspettava le chiede di nuovo (un invito si rifà dalla pagina dei membri) |
+| `SHOP_SECRETS_KEY` | `app.env` e `worker.env`, lo stesso valore | «NEG-T09», qui sotto |
+| Chiavi SSH di rilascio | la privata nei segreti degli ambienti di GitHub, la pubblica in `authorized_keys` di `deploy` | una coppia nuova; la pubblica si aggiunge in `authorized_keys` accanto alla vecchia, con la stessa forma `restrict,command=…` («La chiave di rilascio in `authorized_keys`»); la privata va nel segreto dell'ambiente («Segreti di GitHub») e si prova con un rilascio (sul server di test l'avvio a mano di `main`); solo dopo si toglie la riga della vecchia, prima di revocare la vecchia anche dal gestore di password |
+| Token GHCR | `/srv/app/env/ghcr-token` | «Accesso a GHCR dai server», «Rotazione del token» |
+| `STRIPE_PORTAL_CONFIGURATION_ID` | `app.env` | non è un segreto e non si ruota, ma serve alla ricostruzione: cambia solo con `stripe:seed --live` al passaggio alle chiavi reali (09 §Pulizia), e quel giorno il valore nuovo va nella copia fuori linea |
+
+Gli altri valori dei file (le password del database, `BETTER_AUTH_SECRET`, `HEALTH_TOKEN`, `EMAIL_WEBHOOK_TOKEN`, la chiave di Brevo, il token di Openapi) seguono i passi qui sotto, con gli effetti propri di ciascuno: per esempio `BETTER_AUTH_SECRET` chiude tutte le sessioni, `HEALTH_TOKEN` va cambiato anche nel controllo approfondito di UptimeRobot (OPS-T04), e una password del database cambia anche il ruolo in PostgreSQL. Se uno di questi effetti non è scritto in questo README, prima si apre un compito.
+
+**Regole per scrivere un segreto** (proposte di OPS-T01b, 14/12/2026):
+- nella finestra del server e in quella del proprio computer, prima di tutto `umask 077` (controllo: `umask` risponde `0077`) e `set +o history`;
+- il file nuovo si crea vuoto con `install -m 600 /dev/null`, e le righe che non cambiano si copiano con `grep -v`, senza mostrarle: dagli appunti passa solo il valore nuovo, mai le altre chiavi. Vale anche per `backup-mirror.env`, al posto del «si rifà il file intero» della sottosezione OPS-T01b;
+- il valore si chiede con `read -rsp` e una domanda, e la redirezione sta in testa al comando che lo scrive (`>>file printf …`): una riga copiata a metà non stampa il segreto;
+- subito dopo aver incollato un valore si copia negli appunti una parola qualsiasi, prima del comando seguente;
+- i controlli di forma hanno anche una lunghezza massima, contro un valore incollato due volte;
+- nessun valore in chat, nelle schermate, in git o nei file del progetto. Se un errore mostra un valore, quel valore è esposto e si ricomincia dal passo 1.
+
+1. **Che cosa e perché.** Si sceglie il segreto e il server, e si scrive il motivo nella riga «Rotazioni» della sua sezione (per esempio «Rotazioni delle chiavi» di «Archivi S3», «Rotazioni» dei token Cloudflare), con la data. Per un segreto esposto, anche la nota di `infra/INCIDENTI.md`.
+2. **Il valore nuovo.** Nel pannello del fornitore, oppure nel proprio terminale con il comando della sezione del file (per esempio `openssl rand -base64 32` per le chiavi di 32 byte). Va subito nel gestore di password, nella voce del server, con la data; si salva la voce e la si riapre, per vedere che il valore ci sia intero. La voce vecchia resta finché il passo 7 non è finito.
+3. **La prova del valore nuovo**, prima di metterlo nel file, dove il fornitore lo permette: `tokens/verify` per Cloudflare, F1–F2 per le chiavi S3, `docker login` da una copia per GHCR; per gli altri, la prova della sezione del file, se c'è. Se la prova non riesce, il file non si tocca.
+4. **Il file nuovo**, sul server, con le regole sopra. Per esempio, per la riga `NOME` di `app.env`, un comando alla volta:
+   ```bash
+   install -m 600 /dev/null /srv/app/env/app.env.nuovo
+   >>/srv/app/env/app.env.nuovo grep -v '^NOME=' /srv/app/env/app.env
+   read -rsp 'NOME nuovo (non si vede): ' V && >>/srv/app/env/app.env.nuovo printf 'NOME=%s\n' "$V"; unset V; echo
+   ```
+   Dopo il `read` si incolla il valore copiato dal gestore di password e si preme Invio. Se il servizio ha due file con lo stesso valore (`JOB_PAYLOAD_KEY`, `SHOP_SECRETS_KEY`, `STRIPE_SECRET_KEY`), si fanno tutti e due prima del passo 5.
+5. **I controlli, poi il `mv`.** Sulla copia, con comandi che non stampano valori:
+   - `grep -c '^[^#]*NOME' /srv/app/env/app.env.nuovo` risponde `1`;
+   - `grep -cE '^NOME=<forma>$' /srv/app/env/app.env.nuovo` risponde `1`, con la forma della sezione del file e la lunghezza massima;
+   - `cmp -s <(grep '^NOME=' /srv/app/env/app.env) <(grep '^NOME=' /srv/app/env/app.env.nuovo) && echo UGUALE || echo cambiata` risponde `cambiata`;
+   - `cmp -s <(grep -v '^NOME=' /srv/app/env/app.env) <(grep -v '^NOME=' /srv/app/env/app.env.nuovo) && echo resto-uguale || echo RESTO-CAMBIATO` risponde `resto-uguale`.
+
+   Poi `mv /srv/app/env/app.env.nuovo /srv/app/env/app.env` e `stat -c '%U %a %y %n' /srv/app/env/app.env`, che risponde `deploy 600`, l'ora di adesso e il nome del file.
+6. **I servizi che leggono il file, ricreati**: `/srv/app/dc up -d --force-recreate <servizi>` (per `app.env` e `worker.env`: `app worker`; per `caddy.env`: `caddy`; per `postgres.env`: `postgres`). Un `restart` non basta: Compose rilegge `env_file` solo quando ricrea il container. Controlli: `/srv/app/dc ps` con i container appena creati e «Up», `https://app.<dominio>/api/health` con `db` `ok`, e `bash /srv/app/infra/scripts/check-health-deep.sh`.
+   - **`postgres.env`** lo legge il container `postgres` acceso: `archive_command` (`pgbackrest archive-push`) gira lì dentro, e `backup.sh` lancia `pgbackrest` con `dc exec` nello stesso container. Quindi `/srv/app/dc up -d --force-recreate postgres`: il database si riavvia per qualche secondo, e `app` e `worker` riaprono le connessioni da soli. Si fa fuori dall'ora dei backup notturni (il blocco di `dc` aspetterebbe il backup). Controllo in più, prima del passo 7: `/srv/app/dc exec -T -u postgres postgres pgbackrest --stanza=main --log-level-console=info check` esce con 0 e finisce con `check command end: completed successfully`, cioè l'archiviazione dei WAL funziona con la chiave nuova. `pgbackrest-init` legge lo stesso file al prossimo avvio.
+   - **`backup-mirror.env`** lo legge il timer della copia specchio a ogni giro: non c'è niente da ricreare, e il controllo è quello della sua sezione («Copia a mano e journal», OPS-T01b).
+7. **Il valore vecchio, revocato.** Solo dopo il passo 6: la chiave nuova si prova e va nel file prima di cancellare la vecchia, così i servizi non restano mai senza una chiave valida. Con il valore nuovo che funziona si cancella o si revoca il vecchio presso il fornitore (token, chiave S3, chiave Stripe, riga di `authorized_keys`). Poi si rifanno i controlli del passo 6: finché esistono tutte e due, una voce rimasta con il valore vecchio non si nota.
+8. **Aggiorna la copia fuori linea**: nel gestore di password il valore vecchio si toglie dalla voce; sulla copia sigillata il valore vecchio si barra con la data, il nuovo si scrive con la data, con i caratteri che si confondono (`0` e `O`, `1`, `l` e `I`) scritti in modo che si distinguano. Poi si aggiorna qui sotto la data, e nella sezione del segreto la riga delle rotazioni.
+
+Ultimo aggiornamento della copia fuori linea: 19/12/2026 (DSN di Sentry e righe SDI dei due server, OPS-T04).
 
 ### NEG-T09
 

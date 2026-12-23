@@ -97,6 +97,17 @@ async function newShop(label: string, status: 'trial' | 'closed' = 'trial'): Pro
   return shop;
 }
 
+/**
+ * OPS-T11 (08 OPS-048): un titolare di sfondo, un altro utente senza sessione, che ha accettato le condizioni correnti
+ * (addShopOwner). Senza, un negozio non closed con il solo responsabile o contabile è bloccato dal controllo delle
+ * condizioni, che si prova in terms-access.test.ts.
+ */
+async function acceptingOwner(shop: TestShop): Promise<void> {
+  const user = await createTestUser(owner(), 'sfondo-titolare');
+  createdUsers.push(user);
+  await addShopOwner(owner(), shop.id, user.id);
+}
+
 async function newMember(shop: TestShop, label: string, role: TestMembershipRole): Promise<Member> {
   const user = await createTestUser(owner(), label);
   createdUsers.push(user);
@@ -423,6 +434,7 @@ describe('pagina /n/<slug>/registro: accesso (OPS-022, ACC-010)', () => {
     'OPS-022 ACC-010: %s riceve 403 (forbidden) con la riga access_denied su audit.view',
     async (role) => {
       const shop = await newShop(`rx-${role.slice(0, 5)}`);
+      await acceptingOwner(shop);
       const member = await newMember(shop, `rx-${role.slice(0, 4)}`, role);
       expect(await openPage(shop, member.cookie)).toEqual({ kind: 'http', status: 403 });
       expect(await shopAudit(owner(), shop.id, ['access_denied'])).toEqual([

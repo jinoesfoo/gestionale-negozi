@@ -39,7 +39,9 @@ import { resourceMissing } from '../../fixtures/stripe-fake';
 // (OPS-048, regola delle condizioni di 03 passo 4: una membership oggi owner e attiva ha accettato la versione corrente),
 // 409 SUBSCRIPTION_EXISTS (BIL-002, controllato su Stripe), 503 PRICE_NOT_CONFIGURED, BILLING_NOT_CONFIGURED e
 // PORTAL_NOT_CONFIGURED, 409 NO_CUSTOMER; i rifiuti di requireShopAccess (403 ACCESS_DENIED con la riga access_denied,
-// 410 SHOP_CLOSED). L'ordine dei controlli del Checkout: accesso, corpo, dati fiscali, condizioni, poi Stripe. Il
+// 410 SHOP_CLOSED). L'ordine dei controlli del Checkout: accesso (da OPS-T11 con le condizioni, 403 TERMS_REQUIRED, 08
+// OPS-048), corpo, dati fiscali, di nuovo le condizioni nella withShop, poi Stripe; il portale salta le condizioni
+// (allowTermsPending, BIL-003). Il
 // Checkout aggiorna il cliente (email del titolare che avvia il pagamento, ragione sociale e indirizzo) a ogni avvio,
 // anche quando il cliente esiste già. I negozi sono propri, con sottodominio casuale, e si cancellano alla fine con le
 // righe di subscriptions e di audit_log; poi gli utenti. Le route nascono in fase codice: finché mancano, il file
@@ -358,14 +360,16 @@ describe('POST /n/<slug>/api/billing/checkout (BIL-002, BIL-017, OPS-048)', () =
     expect(fake.calls).toEqual([]);
   });
 
-  it('BIL-017: senza dati fiscali e senza condizioni prevale FISCAL_DATA_REQUIRED (controllo dei dati fiscali prima delle condizioni)', async () => {
+  it('BIL-017 OPS-048: senza dati fiscali e senza condizioni prevale TERMS_REQUIRED (da OPS-T11 il controllo delle condizioni è in requireShopAccess, prima dei dati fiscali; 05, nota di BIL-T06)', async () => {
     const shop = await newShop('co-ordine');
     const titolare = await newMember(shop, 'co-ord-tit', 'owner');
     await deleteTermsAcceptances(owner(), shop.id);
 
-    expect((await checkout(shop, titolare, { plan: 'bottega', modules: [] })).body).toEqual(
-      failure('FISCAL_DATA_REQUIRED'),
-    );
+    expect(await checkout(shop, titolare, { plan: 'bottega', modules: [] })).toEqual({
+      status: 403,
+      body: failure('TERMS_REQUIRED'),
+    });
+    expect(fake.calls).toEqual([]);
   });
 
   it.each([

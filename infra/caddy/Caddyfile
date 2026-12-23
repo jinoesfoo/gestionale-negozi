@@ -4,8 +4,12 @@
 # carica la configurazione, e nella configurazione resta il segnaposto env. (06 §Caddy).
 # Gli intervalli di @email_webhook_foreign sono quelli da cui Brevo invia i webhook, controllati il 24/11/2026
 # (infra/README.md, «Caddy e certificati», DOM-T02).
+# L'import delle opzioni globali legge i file di /etc/caddy/prova/: sui server la cartella non c'è e un glob vuoto non è
+# un errore; solo la prova di ripristino ci monta infra/ripristino/, con l'ambiente di prova di Let's Encrypt (08
+# OPS-046, infra/compose.prova-ripristino.yml, OPS-T11).
 {
 	email {$ACME_EMAIL}
+	import /etc/caddy/prova/*.caddy
 	servers {
 		protocols h1 h2
 	}
