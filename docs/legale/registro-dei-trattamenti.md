@@ -14,7 +14,7 @@ Ultimo aggiornamento: 23/12/2026 (OPS-T11).
 - **Dati**: nome, email, impronta della password, chiavi pubbliche delle passkey, segreto dell'app di autenticazione, numero di telefono di recupero (facoltativo), sessioni con IP e tipo di browser, tentativi di accesso non riusciti.
 - **Destinatari**: sub-responsabili di `sub-responsabili.md` (hosting, archivio dei backup, email, raccolta degli errori senza dati personali).
 - **Trasferimenti fuori dall'UE**: Sentry (Stati Uniti, Data Privacy Framework e clausole contrattuali tipo), solo per gli errori dell'applicazione, ripuliti dai dati personali prima dell'invio.
-- **Conservazione**: finché l'utente appartiene ad almeno un negozio; IP del registro cancellati dopo 90 giorni (08 OPS-023); dati cancellati nei backup cifrati fino a circa 38 giorni e nella copia specchio fino a circa 46 giorni.
+- **Conservazione**: finché l'utente appartiene ad almeno un negozio; IP del registro cancellati dopo 90 giorni (08 OPS-023); dati cancellati nei backup cifrati fino a circa 38 giorni e nella copia specchio fino a circa 46 giorni dopo la scadenza del backup, in tutto fino a circa 84 giorni.
 
 ### 1.2 Fatturazione ai negozi
 
@@ -39,7 +39,7 @@ Ultimo aggiornamento: 23/12/2026 (OPS-T11).
 - **Istruzioni**: le condizioni del servizio con l'allegato art. 28 (`condizioni-del-servizio.md`) e le scelte del negozio nel gestionale.
 - **Sub-responsabili**: quelli di `sub-responsabili.md`.
 - **Misure di sicurezza**: separazione dei dati di ogni negozio nel database (Row Level Security), connessioni cifrate, backup cifrati in un archivio separato con copia specchio, accesso degli amministratori con passkey, registro delle azioni, aggiornamenti di sicurezza (08 OPS-042).
-- **Conservazione**: per la durata del contratto; dopo la chiusura 30 giorni di esportazione, poi cancellazione; nei backup cifrati fino a circa 38 giorni e nella copia specchio fino a circa 46 giorni dalla cancellazione.
+- **Conservazione**: per la durata del contratto; dopo la chiusura 30 giorni di esportazione, poi cancellazione; nei backup cifrati fino a circa 38 giorni e nella copia specchio fino a circa 46 giorni dopo la scadenza del backup, in tutto fino a circa 84 giorni dalla cancellazione.
 
 ### 2.1 Prova di ripristino mensile
 

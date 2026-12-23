@@ -159,7 +159,7 @@ const SECTIONS: readonly TermsSection[] = [
     title: 'A.7 Fine del contratto: restituzione e cancellazione',
     paragraphs: [
       'Alla fine del contratto la restituzione dei dati avviene con l’esportazione, disponibile per 30 giorni dopo la chiusura del negozio. Poi il fornitore procede alla cancellazione dei dati del negozio dal database e dall’archivio dei file.',
-      'I dati cancellati restano nei backup cifrati fino alla loro scadenza, al massimo circa 38 giorni, e nella copia specchio dei backup al massimo circa 46 giorni dalla cancellazione, senza essere usati. Fanno eccezione le fatture che il fornitore ha emesso al cliente, che il fornitore conserva 10 anni per i propri obblighi fiscali.',
+      'I dati cancellati restano nei backup cifrati fino alla loro scadenza, al massimo circa 38 giorni, e nella copia specchio dei backup fino a circa 46 giorni dopo la scadenza del backup, in tutto fino a circa 84 giorni dalla cancellazione, senza essere usati. Fanno eccezione le fatture che il fornitore ha emesso al cliente, che il fornitore conserva 10 anni per i propri obblighi fiscali.',
     ],
   },
 ];

@@ -43,7 +43,9 @@ Nessuna nuova dipendenza di produzione senza motivarla nella specifica dell'area
 │  │                          (le cartelle x-* si raggiungono solo con la riscrittura di proxy.ts)
 │  ├─ modules/<codice>/       un modulo = una cartella (manifest, pagine, server)
 │  ├─ lib/
-│  │  └─ sentry-scrub.ts      scrubUrl, usata da app (server e browser) e worker (area 08)
+│  │  ├─ sentry-scrub.ts      scrubUrl, usata da app (server e browser) e worker (area 08)
+│  │  ├─ legal-links.ts       indirizzi delle tre pagine legali pubbliche (area 08, OPS-T11)
+│  │  └─ legal-documents.tsx  componenti comuni dei testi legali: fornitore, sezioni, collegamenti (area 08, OPS-T11)
 │  ├─ server/
 │  │  ├─ db/                  schema, client, withShop, withUser, funzioni di piattaforma, auth-counters.ts (query degli hook di accesso, importabile da src/server/auth/**), isolation/ (elenco consentito dei permessi e costruttori delle fixture inerti, condivisi dai test di integrazione e da isolation-check.ts, NEG-T05)
 │  │  ├─ auth/                Better Auth e plugin del progetto (invites, sessionPolicy, pwnedCheck, admin-enrollment)
@@ -56,12 +58,14 @@ Nessuna nuova dipendenza di produzione senza motivarla nella specifica dell'area
 │  │  ├─ audit/               registro delle azioni
 │  │  ├─ email/               interfaccia e fornitore email
 │  │  ├─ exports/             esportazione dei dati (redact.ts, costruzione dello ZIP; aree 02 e 08)
+│  │  ├─ terms/               accettazione delle condizioni dalla pagina /n/<slug>/condizioni (acceptance.ts; area 08, OPS-T11)
 │  │  └─ storage/             archivio file
 │  ├─ config/
 │  │  ├─ platform.ts          valori di configurazione e segnaposto
 │  │  ├─ env.ts               schemi zod delle variabili d'ambiente, uno per processo (area 01)
 │  │  ├─ plans.ts             piani, moduli acquistabili, dicitura dei prezzi (area 05)
-│  │  ├─ terms.ts             versione e clausole delle condizioni (aree 03 e 08)
+│  │  ├─ terms.ts             versione, sezioni e clausole delle condizioni (aree 03 e 08)
+│  │  ├─ privacy.ts           informativa privacy pubblicata su /privacy (area 08, OPS-T11)
 │  │  ├─ audit-exempt.ts      scritture di servizio esenti dal registro (area 08; creato in FON-T10 con il primo helper audit())
 │  │  └─ subprocessors.ts     elenco dei sub-responsabili (area 08)
 │  ├─ worker.ts               processo dei lavori in background
@@ -169,3 +173,4 @@ Cartelle vuote (nota della revisione di FON-T01, 18/11/2026). FON-T01 crea con u
 - 5/12/2026 — dalla seconda revisione di ADM-T01: §2 aggiunge `src/server/admin/` (logica del pannello dell'amministratore, per ora la creazione dei negozi), nata con `create-shop.ts` come chiede la nota (9) del piano di ADM-T01.
 - 15/12/2026 — dalla fase piano di BIL-T11: §1 riporta la scelta del fornitore SDI (Openapi, API «SDI»), fatta dall'utente fra i tre candidati.
 - 16/12/2026 — dal piano rivisto di BIL-T11: §1 passa all'API «Invoice» di Openapi, perché l'assistenza ha indicato l'API «SDI» come servizio in via di dismissione.
+- 23/12/2026 — dalla revisione di OPS-T11: §2 aggiunge `src/server/terms/` (accettazione delle condizioni), `src/config/privacy.ts` (informativa pubblicata), `src/lib/legal-links.ts` e `src/lib/legal-documents.tsx` (pagine legali pubbliche). I testi di `terms.ts`, `privacy.ts` e `subprocessors.ts` devono restare uguali ai modelli di `docs/legale/` (08 OPS-047), e i test lo controllano.

@@ -38,7 +38,7 @@ Il numero di telefono di recupero serve solo per la verifica dell’identità qu
 
 I dati dell’account restano finché l’utente appartiene ad almeno un negozio. Gli indirizzi IP nel registro si cancellano dopo 90 giorni.
 
-Quando un negozio viene chiuso, i suoi dati restano scaricabili per 30 giorni e poi si cancellano, insieme agli utenti che non appartengono ad altri negozi. I dati cancellati restano nei backup cifrati fino alla loro scadenza, al massimo circa 38 giorni, e nella copia specchio dei backup al massimo circa 46 giorni dalla cancellazione.
+Quando un negozio viene chiuso, i suoi dati restano scaricabili per 30 giorni e poi si cancellano, insieme agli utenti che non appartengono ad altri negozi. I dati cancellati restano nei backup cifrati fino alla loro scadenza, al massimo circa 38 giorni, e nella copia specchio dei backup fino a circa 46 giorni dopo la scadenza del backup, in tutto fino a circa 84 giorni dalla cancellazione.
 
 Le fatture che il fornitore ha emesso al negozio restano, come copia di riscontro, per 10 anni dopo la cancellazione del negozio, per gli obblighi fiscali del fornitore.
 
@@ -66,7 +66,7 @@ Se ritieni che il trattamento non rispetti la legge, puoi proporre reclamo al Ga
 
 - **Basi giuridiche** del punto 3: contratto, obblighi di legge, legittimo interesse per la sicurezza (registro delle azioni, blocco dei tentativi, controllo delle password divulgate con il metodo a k-anonimato, che non invia la password). Da confermare.
 - **Numero di telefono di recupero** (03 ACC-014): facoltativo, usato solo per la richiamata di verifica dell'identità quando l'utente chiede all'assistenza di recuperare l'accesso.
-- **Tempi di conservazione** (punto 4): IP del registro cancellati dopo 90 giorni (08 OPS-023); 30 giorni di esportazione dopo la chiusura; backup cifrati fino a circa 38 giorni e copia specchio fino a circa 46 giorni dalla cancellazione (05 BIL-013); copia di riscontro delle fatture emesse in `issued_invoices_archive` per 10 anni dopo la cancellazione del negozio.
+- **Tempi di conservazione** (punto 4): IP del registro cancellati dopo 90 giorni (08 OPS-023); 30 giorni di esportazione dopo la chiusura; backup cifrati fino a circa 38 giorni e copia specchio fino a circa 46 giorni dopo la scadenza del backup, in tutto fino a circa 84 giorni dalla cancellazione (05 BIL-013); copia di riscontro delle fatture emesse in `issued_invoices_archive` per 10 anni dopo la cancellazione del negozio.
 - **Trasferimenti negli Stati Uniti** (Stripe, Sentry, GitHub): Data Privacy Framework e clausole contrattuali tipo. Dettagli in `sub-responsabili.md`.
 - **Cookie** (punto 6): solo cookie tecnici di sessione e di sicurezza, senza banner. Da confermare.
 - **Recapito per i diritti**: l'indirizzo dell'assistenza del sito del prodotto (`platform.supportEmail`).

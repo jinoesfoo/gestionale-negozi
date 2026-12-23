@@ -49,7 +49,7 @@ export const PRIVACY: PrivacyNotice = {
       title: '4. Per quanto tempo',
       paragraphs: [
         'I dati dell’account restano finché l’utente appartiene ad almeno un negozio. Gli indirizzi IP nel registro si cancellano dopo 90 giorni.',
-        'Quando un negozio viene chiuso, i suoi dati restano scaricabili per 30 giorni e poi si cancellano, insieme agli utenti che non appartengono ad altri negozi. I dati cancellati restano nei backup cifrati fino alla loro scadenza, al massimo circa 38 giorni, e nella copia specchio dei backup al massimo circa 46 giorni dalla cancellazione.',
+        'Quando un negozio viene chiuso, i suoi dati restano scaricabili per 30 giorni e poi si cancellano, insieme agli utenti che non appartengono ad altri negozi. I dati cancellati restano nei backup cifrati fino alla loro scadenza, al massimo circa 38 giorni, e nella copia specchio dei backup fino a circa 46 giorni dopo la scadenza del backup, in tutto fino a circa 84 giorni dalla cancellazione.',
         'Le fatture che il fornitore ha emesso al negozio restano, come copia di riscontro, per 10 anni dopo la cancellazione del negozio, per gli obblighi fiscali del fornitore.',
       ],
     },
