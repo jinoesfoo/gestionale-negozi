@@ -153,6 +153,8 @@ const CONFIG: BoundaryConfig = {
   boundaries: [SHOP_BOUNDARY, ADMIN_BOUNDARY],
   options: {
     allowClosed: [ACCESS_FILE, `${SHOP_FOLDER}esporta/`, `${SHOP_FOLDER}api/exports/`, `${SHOP_FOLDER}chiuso/`],
+    // 08 OPS-048 (OPS-T11, piano rivisto): la pagina delle condizioni e la sua azione, e il portale di Stripe (05 BIL-003).
+    allowTermsPending: [ACCESS_FILE, `${SHOP_FOLDER}condizioni/`, `${SHOP_FOLDER}api/billing/portal/`],
   },
   literalOptions: {
     loginNext: ['/esporta', '/registro'],
@@ -1303,6 +1305,36 @@ describe('rilevatore: forme ammesse', () => {
       ['src/server/frasi.ts', "console.log('prima');\n'use server';\nexport const phrase = 'use server';\n"],
     ]);
   });
+
+  it('OPS-048 BIL-003: ammette allowTermsPending in access.ts, nella pagina e nell’azione delle condizioni (anche con terms.accept) e nella route del portale (con billing.manage)', () => {
+    expectAccepted([
+      [
+        ACCESS_FILE,
+        'export async function resolveShopAccess(headers: Headers, slug: string, options: { allowTermsPending?: boolean } = {}) {\n' +
+          '  return options.allowTermsPending === true ? slug : headers;\n}\n',
+      ],
+      [
+        `${SHOP_FOLDER}condizioni/page.tsx`,
+        page(
+          'const { slug } = await params;\nconst ctx = await requireShopAccess(slug, { allowTermsPending: true });\nreturn ctx.role;',
+        ),
+      ],
+      [
+        `${SHOP_FOLDER}condizioni/actions.ts`,
+        action(
+          "const ctx = await requireShopAccess(slug, { action: 'terms.accept', allowTermsPending: true });\nreturn { ok: ctx.role === 'owner' };",
+        ),
+      ],
+      [
+        `${SHOP_FOLDER}condizioni/terms-form.tsx`,
+        "'use client';\n// La pagina chiama requireShopAccess con allowTermsPending.\nexport function TermsForm() {\n  return null;\n}\n",
+      ],
+      [
+        `${SHOP_FOLDER}api/billing/portal/route.ts`,
+        route(ROUTE_BODY.replace("{ action: 'data.export' }", "{ action: 'billing.manage', allowTermsPending: true }")),
+      ],
+    ]);
+  });
 });
 
 describe('rilevatore: forme rifiutate', () => {
@@ -1460,7 +1492,8 @@ describe('rilevatore: forme rifiutate', () => {
       "await requireShopAccess(slug, { action: 'members.view' } as const);",
       'await requireShopAccess(slug, { allowClosed: false });',
       'await requireShopAccess(slug, { allowClosed: Boolean(slug) });',
-      'await requireShopAccess(slug, { allowTermsPending: true });',
+      'await requireShopAccess(slug, { allowTermsPending: false });',
+      'await requireShopAccess(slug, { allowUnpaid: true });',
       "await requireShopAccess(slug, { action: 'members.view', action: 'members.manage' });",
       'await requireShopAccess(slug, {}, request);',
       'await requireShopAccess();',
@@ -1629,6 +1662,27 @@ describe('rilevatore: forme rifiutate', () => {
         "import { requireShopAccess } from './altro';\nexport const guard = (slug: string) => requireShopAccess(slug);\n",
         'e',
       ],
+    ]);
+  });
+
+  it('OPS-048: (e) rifiuta allowTermsPending fuori da access.ts, dalla cartella delle condizioni e dalla route del portale (commenti compresi)', () => {
+    const pendingPage = page(
+      'const { slug } = await params;\nawait requireShopAccess(slug, { allowTermsPending: true });\nreturn null;',
+    );
+    const pendingRoute = route(
+      ROUTE_BODY.replace("{ action: 'data.export' }", "{ action: 'billing.manage', allowTermsPending: true }"),
+    );
+    expectRejected([
+      [`${SHOP_FOLDER}page.tsx`, pendingPage, 'e'],
+      [`${SHOP_FOLDER}abbonamento/page.tsx`, pendingPage, 'e'],
+      [`${SHOP_FOLDER}esporta/page.tsx`, pendingPage, 'e'],
+      [`${SHOP_FOLDER}chiuso/page.tsx`, pendingPage, 'e'],
+      [`${SHOP_FOLDER}condizioni-vecchie/page.tsx`, pendingPage, 'e'],
+      [`${SHOP_FOLDER}api/billing/checkout/route.ts`, pendingRoute, 'e'],
+      [`${SHOP_FOLDER}api/billing/portale/route.ts`, pendingRoute, 'e'],
+      [`${SHOP_FOLDER}api/billing/portal-vecchio/route.ts`, pendingRoute, 'e'],
+      [PAGE, `${page(PAGE_BODY)}// allowTermsPending: true\n`, 'e'],
+      ['src/server/billing/portal.ts', '/* allowTermsPending */\nexport {};\n', 'e'],
     ]);
   });
 
@@ -2038,5 +2092,23 @@ describe('sorgenti di src/', () => {
   it('ADM-009: fra i punti d’ingresso trovati e corretti c’è la pagina Sistema del pannello (controllo positivo, ADM-T07)', () => {
     const entries = srcFiles().flatMap((file) => scanFile(file, readFileSync(join(root, file), 'utf8')).entries);
     expect(entries).toContain(`${ADMIN_FOLDER}(pannello)/sistema/page.tsx#default`);
+  });
+
+  it('OPS-048 BIL-003: fra i punti d’ingresso trovati e corretti ci sono la pagina e l’azione delle condizioni e la route del portale, che passano allowTermsPending (controllo positivo, OPS-T11)', () => {
+    const entries = srcFiles().flatMap((file) => scanFile(file, readFileSync(join(root, file), 'utf8')).entries);
+    expect(entries).toEqual(
+      expect.arrayContaining([
+        `${SHOP_FOLDER}condizioni/page.tsx#default`,
+        `${SHOP_FOLDER}condizioni/actions.ts#acceptTerms`,
+        `${SHOP_FOLDER}api/billing/portal/route.ts#POST`,
+      ]),
+    );
+    for (const file of [
+      `${SHOP_FOLDER}condizioni/page.tsx`,
+      `${SHOP_FOLDER}condizioni/actions.ts`,
+      `${SHOP_FOLDER}api/billing/portal/route.ts`,
+    ]) {
+      expect(readFileSync(join(root, file), 'utf8'), file).toMatch(/allowTermsPending: true/);
+    }
   });
 });

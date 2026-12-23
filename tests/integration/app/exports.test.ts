@@ -150,6 +150,17 @@ async function newShop(label: string, status: 'trial' | 'closed' = 'trial'): Pro
   return shop;
 }
 
+/**
+ * OPS-T11 (08 OPS-048): un titolare di sfondo, un altro utente senza sessione, che ha accettato le condizioni correnti
+ * (addShopOwner). Senza, un negozio non closed con il solo responsabile o contabile è bloccato dal controllo delle
+ * condizioni, che si prova in terms-access.test.ts.
+ */
+async function acceptingOwner(shop: TestShop): Promise<void> {
+  const user = await createTestUser(owner(), 'sfondo-titolare');
+  createdUsers.push(user);
+  await addShopOwner(owner(), shop.id, user.id);
+}
+
 /** Un membro con una sessione forte e recente su app (password_totp, accesso adesso); i titolari con addShopOwner. */
 async function newMember(shop: TestShop, label: string, role: TestMembershipRole): Promise<Member> {
   const user = await createTestUser(owner(), label);
@@ -522,6 +533,7 @@ describe('POST /n/<slug>/api/exports (OPS-030, OPS-020, BIL-013)', () => {
     'OPS-030 OPS-020: per %s la richiesta risponde 303 verso /n/<slug>/esporta?esito=richiesta, scrive la riga queued con requested_by e, nella stessa transazione, la riga export_requested; dopo il commit accoda exports.build con { exportId, shopId }, retryLimit 2 ed expireInSeconds 7200',
     async (role) => {
       const shop = await newShop(`er-${role.slice(0, 5)}`);
+      await acceptingOwner(shop);
       const member = await newMember(shop, `er-${role.slice(0, 4)}`, role);
 
       const response = await requestExport(shop, member.cookie);
@@ -582,6 +594,7 @@ describe('POST /n/<slug>/api/exports (OPS-030, OPS-020, BIL-013)', () => {
 
   it('OPS-030: con un’esportazione running del negozio la richiesta risponde 303 verso ?esito=in-corso, senza riga, registro né lavoro', async () => {
     const shop = await newShop('er-running');
+    await acceptingOwner(shop);
     const contabile = await newMember(shop, 'er-run-con', 'accountant');
     const running = await insertExport(owner(), { shopId: shop.id, requestedBy: 'prova-altro', status: 'running' });
 
@@ -655,6 +668,7 @@ describe('POST /n/<slug>/api/exports (OPS-030, OPS-020, BIL-013)', () => {
 
   it('OPS-030 ACC-010: il responsabile riceve 403 ACCESS_DENIED con la riga access_denied su data.export; nessuna riga, nessun registro dell’esportazione, nessun lavoro', async () => {
     const shop = await newShop('er-resp');
+    await acceptingOwner(shop);
     const responsabile = await newMember(shop, 'er-res-m', 'manager');
     const response = await requestExport(shop, responsabile.cookie);
     expect(response.status).toBe(403);
@@ -730,6 +744,7 @@ describe('GET /n/<slug>/api/exports/<id>/download (OPS-031, NEG-008, OPS-020, BI
     'OPS-031 NEG-008 OPS-020: per %s una riga ready non scaduta → riga export_downloaded e 303 verso il link firmato di 15 minuti (S3_ENDPOINT, chiave shops/<shopId>/exports/<id>.zip, X-Amz-Expires=900, nome esportazione-<slug>-<giorno di Roma di created_at>.zip), con Cache-Control no-store',
     async (role) => {
       const shop = await newShop(`ed-${role.slice(0, 5)}`);
+      await acceptingOwner(shop);
       const member = await newMember(shop, `ed-${role.slice(0, 4)}`, role);
       const row = await insertExport(owner(), { shopId: shop.id, requestedBy: member.user.id, status: 'ready' });
       const { romeDay, utcDay } = await moveToLateUtcEvening(row.id);
@@ -798,6 +813,7 @@ describe('GET /n/<slug>/api/exports/<id>/download (OPS-031, NEG-008, OPS-020, BI
 
   it('OPS-031 ACC-010: il responsabile riceve 403 ACCESS_DENIED con la riga access_denied su data.export, senza export_downloaded', async () => {
     const shop = await newShop('ed-resp');
+    await acceptingOwner(shop);
     const responsabile = await newMember(shop, 'ed-res-m', 'manager');
     const row = await insertExport(owner(), { shopId: shop.id, requestedBy: 'prova-titolare', status: 'ready' });
     const response = await download(shop, responsabile.cookie, row.id);
@@ -845,6 +861,7 @@ describe('pagina /n/<slug>/esporta (OPS-030, OPS-031, BIL-013)', () => {
     'OPS-030 OPS-031: %s vede <h1>Esportazione dei dati</h1>, il modulo method="post" verso /n/<slug>/api/exports e le esportazioni del solo negozio, con «Scarica» solo per le ready non scadute',
     async (role) => {
       const shop = await newShop(`ep-${role.slice(0, 5)}`);
+      await acceptingOwner(shop);
       const other = await newShop(`ep-${role.slice(0, 5)}-b`);
       const member = await newMember(shop, `ep-${role.slice(0, 4)}`, role);
       const requestedBy = member.user.id;
@@ -973,6 +990,7 @@ describe('pagina /n/<slug>/esporta (OPS-030, OPS-031, BIL-013)', () => {
 
   it('OPS-030 ACC-010: il responsabile riceve 403 (forbidden) con la riga access_denied su data.export', async () => {
     const shop = await newShop('ep-resp');
+    await acceptingOwner(shop);
     const responsabile = await newMember(shop, 'ep-res-m', 'manager');
     expect(await openPage(exportsPage, shop, responsabile.cookie)).toEqual({ kind: 'http', status: 403 });
     expect(await shopAudit(owner(), shop.id, ['access_denied'])).toEqual([

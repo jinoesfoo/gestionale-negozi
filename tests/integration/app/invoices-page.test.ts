@@ -120,6 +120,17 @@ async function newShop(label: string): Promise<TestShop> {
   return shop;
 }
 
+/**
+ * OPS-T11 (08 OPS-048): un titolare di sfondo, un altro utente senza sessione, che ha accettato le condizioni correnti
+ * (addShopOwner). Senza, un negozio non closed con il solo responsabile o contabile è bloccato dal controllo delle
+ * condizioni, che si prova in terms-access.test.ts.
+ */
+async function acceptingOwner(shop: TestShop): Promise<void> {
+  const user = await createTestUser(owner(), 'sfondo-titolare');
+  createdUsers.push(user);
+  await addShopOwner(owner(), shop.id, user.id);
+}
+
 async function newMember(shop: TestShop, label: string, role: TestMembershipRole): Promise<Member> {
   const user = await createTestUser(owner(), label);
   createdUsers.push(user);
@@ -258,6 +269,7 @@ describe('pagina /n/<slug>/fatture (ACC-010, BIL-016)', () => {
 
   it('ACC-010: il contabile vede la pagina; senza righe dice «Nessuna fattura»', async () => {
     const shop = await newShop('fa-vuota');
+    await acceptingOwner(shop);
     const contabile = await newMember(shop, 'fa-vu-con', 'accountant');
     const html = await htmlOf(shop, contabile);
     expect(html).toContain('<h1>Fatture</h1>');
@@ -266,6 +278,7 @@ describe('pagina /n/<slug>/fatture (ACC-010, BIL-016)', () => {
 
   it('ACC-010: il responsabile riceve 403 (forbidden) e la riga access_denied su invoices.view', async () => {
     const shop = await newShop('fa-resp');
+    await acceptingOwner(shop);
     const responsabile = await newMember(shop, 'fa-re-res', 'manager');
     expect(await openPage(shop, responsabile)).toEqual({ status: 403 });
     expect(await shopAudit(owner(), shop.id, ['access_denied'])).toEqual([
@@ -297,6 +310,7 @@ describe('route GET /n/<slug>/api/invoices/<id>/download (ACC-010, BIL-016)', ()
     'BIL-016 ACC-010: per %s restituisce il documento del fornitore (PDF fittizio) con Content-Disposition attachment, senza righe di registro',
     async (role) => {
       const shop = await newShop(`fd-${role.slice(0, 5)}`);
+      await acceptingOwner(shop);
       const member = await newMember(shop, `fd-${role.slice(0, 4)}-m`, role);
       const row = await insertSdiInvoice(owner(), {
         shopId: shop.id,
@@ -320,6 +334,7 @@ describe('route GET /n/<slug>/api/invoices/<id>/download (ACC-010, BIL-016)', ()
 
   it('ACC-010: il responsabile riceve 403 ACCESS_DENIED con la riga access_denied su invoices.view', async () => {
     const shop = await newShop('fd-resp');
+    await acceptingOwner(shop);
     const responsabile = await newMember(shop, 'fd-re-res', 'manager');
     const row = await insertSdiInvoice(owner(), {
       shopId: shop.id,

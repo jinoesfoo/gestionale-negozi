@@ -197,10 +197,16 @@ async function newUser(label: string): Promise<TestUser> {
   return user;
 }
 
-/** Un negozio di prova (etichetta di 1-12 caratteri fra a-z, 0-9 e «-»), cancellato alla fine. */
+/**
+ * Un negozio di prova (etichetta di 1-12 caratteri fra a-z, 0-9 e «-»), cancellato alla fine. OPS-T11 (08 OPS-048):
+ * ogni negozio ha anche un titolare di sfondo, un altro utente senza sessione, che ha accettato le condizioni correnti
+ * (addShopOwner), così il controllo delle condizioni non blocca i casi con il solo responsabile o contabile; il blocco
+ * si prova in terms-access.test.ts.
+ */
 async function newShop(label: string, options: { status?: 'trial' | 'closed' } = {}): Promise<TestShop> {
   const shop = await createTestShop(owner(), label, options);
   createdShopIds.push(shop.id);
+  await addShopOwner(owner(), shop.id, (await newUser(`sfondo-${label}`)).id);
   return shop;
 }
 

@@ -245,10 +245,13 @@ function caddyPorts(): string[] {
 // --- Test ------------------------------------------------------------------------------------------------------------
 
 describe('Caddyfile dell’immagine Caddy (infra/caddy/Caddyfile)', () => {
-  it('06§Caddy: il blocco globale ha solo email {$ACME_EMAIL}, servers e log', () => {
+  it('06§Caddy OPS-046: il blocco globale ha solo email {$ACME_EMAIL}, servers, log e import /etc/caddy/prova/*.caddy (vuota in produzione; la prova di ripristino ci monta infra/ripristino/, OPS-T11)', () => {
     const options = globalOptions(caddyfile());
-    expect(options.map(nameOf).sort()).toEqual(['email', 'log', 'servers']);
+    expect(options.map(nameOf).sort()).toEqual(['email', 'import', 'log', 'servers']);
     expect(only(options, 'email').map(shape)).toEqual([{ tokens: ['email', '{$ACME_EMAIL}'], block: null }]);
+    expect(only(options, 'import').map(shape)).toEqual([
+      { tokens: ['import', '/etc/caddy/prova/*.caddy'], block: null },
+    ]);
   });
 
   it('DOM-008: Caddy serve solo HTTP/1.1 e HTTP/2 (servers { protocols h1 h2 }, senza h3) e il servizio caddy pubblica solo 80 e 443 in TCP', () => {
