@@ -7,19 +7,27 @@
 //   not_found; (2) una sessione valida di app (readAppSession), altrimenti unauthenticated; (3) in una sola withUser
 //   shops_for_user() e la ricerca del negozio fra le membership attive, senza operator (decideShopAccess), poi, trovato
 //   il negozio, shop_touch_activity; prima nessuna query con il contesto del negozio; (4) dopo il commit, nell'ordine,
-//   ACC-003, lo stato closed (senza allowClosed) e la matrice di ACC-010 (solo con action), con la riga access_denied
-//   scritta in una withShop a sé. OPS-T11 inserirà le condizioni dopo closed e prima della matrice.
+//   ACC-003, lo stato closed (senza allowClosed), le condizioni del servizio e la matrice di ACC-010 (solo con action),
+//   con la riga access_denied scritta in una withShop a sé.
+// - Le condizioni (08 OPS-048; OPS-T11, note del piano): decideShopAccess non le conosce. Se la sua decisione è riuscita
+//   oppure è access_denied della matrice (cioè ACC-003 e closed sono passati), il negozio non è closed e non c'è
+//   allowTermsPending, una withShop a sé legge ownerAcceptedTerms con la versione corrente di src/config/terms.ts:
+//   senza accettazione il rifiuto è terms_required, senza riga access_denied e senza guardare la matrice.
+//   allowTermsPending (solo la pagina delle condizioni con la sua azione e la route del portale di Stripe, test di
+//   architettura) salta solo questo controllo, e non si combina con allowClosed.
 // - requireShopAccess(slug, options) per pagine e azioni server: legge gli header di next/headers e traduce il rifiuto
 //   con throwDenial (con loginNext nel next del login, OPS-T08); requireShopAccess(slug, options, request) per i route
 //   handler: restituisce il contesto oppure la Response del rifiuto (`if (access instanceof Response) return access;`).
 // - Una sola tabella dei rifiuti (DENIALS) per denialResponse (route), denialApiError (endpoint di Better Auth,
 //   ACC-T06) e throwDenial (pagine e azioni): fuori da questo file nessuno switch sui rifiuti.
 // allowClosed lo passano solo le pagine e le route dell'esportazione e della pagina di chiusura (test di architettura).
+import { TERMS } from '@/config/terms';
 import { APIError, isAPIError } from 'better-auth/api';
 import { sql } from 'drizzle-orm';
 import { headers as requestHeaders } from 'next/headers';
 import { forbidden, notFound, redirect } from 'next/navigation';
 import { audit } from '@/server/audit';
+import { ownerAcceptedTerms } from '@/server/db/billing-checkout';
 import { type ShopCtx, withShop, withUser } from '@/server/db/context';
 import { validIp } from '@/server/db/platform-audit';
 import { getAuth } from './auth';
@@ -29,7 +37,8 @@ import { requestMeta } from './request-meta';
 import { checkSessionPolicy, enforceSessionPolicy } from './session-policy';
 
 /** I rifiuti di requireShopAccess. */
-export type ShopDenial = 'not_found' | 'unauthenticated' | 'strong_auth_required' | 'shop_closed' | 'access_denied';
+export type ShopDenial =
+  'not_found' | 'unauthenticated' | 'strong_auth_required' | 'shop_closed' | 'terms_required' | 'access_denied';
 
 /** Le opzioni di requireShopAccess: sempre scritte come oggetto letterale (test di architettura). */
 export interface ShopAccessOptions {
@@ -37,6 +46,11 @@ export interface ShopAccessOptions {
   action?: ShopAction;
   /** Ammette un negozio closed: solo la pagina di chiusura e l'esportazione (02 §Instradamento, punto 7). */
   allowClosed?: boolean;
+  /**
+   * Salta il controllo delle condizioni accettate (08 OPS-048): solo la pagina /n/<slug>/condizioni con la sua azione e
+   * la route del portale di Stripe (05 BIL-003). Non si combina con allowClosed.
+   */
+  allowTermsPending?: boolean;
   /**
    * La pagina del negozio a cui il login e l'attivazione riportano, aggiunta a /n/<slug> nel next (solo pagine; 03, nota
    * (2) di ACC-T05, corretta; 08, note del piano di OPS-T08, decisione 11): il collegamento dell'email «esportazione
@@ -157,6 +171,11 @@ const DENIALS: Readonly<Record<ShopDenial, DenialEntry>> = {
     code: 'SHOP_CLOSED',
     message: "Il negozio è chiuso: resta disponibile solo l'esportazione dei dati.",
   },
+  terms_required: {
+    status: 403,
+    code: 'TERMS_REQUIRED',
+    message: 'Prima di continuare un titolare del negozio deve accettare le condizioni del servizio in vigore.',
+  },
   access_denied: { status: 403, code: 'ACCESS_DENIED', message: 'Il tuo ruolo non permette questa operazione.' },
 };
 
@@ -181,7 +200,8 @@ export function denialApiError(denial: ShopDenial): APIError {
 /**
  * Il rifiuto per pagine e azioni server, con le funzioni di next/navigation: notFound() (404), il rimando al login o
  * all'attivazione con next = /n/<slug> (seguito da loginNext, se è una delle pagine ammesse), il rimando alla pagina
- * di chiusura, forbidden() (403).
+ * di chiusura, il rimando alla pagina delle condizioni (per ogni ruolo: la pagina dice a ciascuno cosa fare),
+ * forbidden() (403).
  */
 export function throwDenial(denial: ShopDenial, slug: string, loginNext?: ShopLoginNext): never {
   const page = loginNext !== undefined && LOGIN_NEXT_PAGES.includes(loginNext) ? loginNext : '';
@@ -190,6 +210,7 @@ export function throwDenial(denial: ShopDenial, slug: string, loginNext?: ShopLo
   if (denial === 'unauthenticated') redirect(`/accedi?next=${next}`);
   if (denial === 'strong_auth_required') redirect(`/attiva-accesso?next=${next}`);
   if (denial === 'shop_closed') redirect(`/n/${slug}/chiuso`);
+  if (denial === 'terms_required') redirect(`/n/${slug}/condizioni`);
   forbidden();
 }
 
@@ -379,12 +400,29 @@ function shopContext(
   };
 }
 
+/**
+ * Le condizioni del passo 4 (08 OPS-048): vero per un negozio closed (resta solo l'esportazione) e con
+ * allowTermsPending; altrimenti, in una withShop di sola lettura, se un titolare attivo ha accettato la versione corrente.
+ */
+async function termsSatisfied(
+  shop: MemberShop,
+  session: { userId: string; kind: string; authenticatedAt: Date },
+  options: ShopAccessOptions,
+): Promise<boolean> {
+  if (shop.status === 'closed' || options.allowTermsPending === true) return true;
+  const ctx = { ...shopContext(shop, session), readOnly: true };
+  return withShop(ctx, (tx) => ownerAcceptedTerms(tx, shop.shopId, TERMS.version));
+}
+
 /** I passi di §requireShopAccess sugli header dati (nota (3) del piano); non lancia mai le funzioni di Next. */
 export async function resolveShopAccess(
   headers: Headers,
   slug: string,
   options: ShopAccessOptions = {},
 ): Promise<ShopAccessResult> {
+  if (options.allowTermsPending === true && options.allowClosed === true) {
+    throw new Error('allowTermsPending e allowClosed non si usano insieme (03 §requireShopAccess).');
+  }
   if (!isShopSlug(slug) || !isAppHost(headers.get('host'))) return { ok: false, denial: 'not_found' };
   const current = await readAppSession(headers);
   if (!current.ok) return { ok: false, denial: 'unauthenticated' };
@@ -405,8 +443,15 @@ export async function resolveShopAccess(
     }
     return decided;
   });
+  if (!decision.ok && decision.denial === 'not_found') return { ok: false, denial: 'not_found' };
+  // Le condizioni dopo ACC-003 e closed, prima della matrice: anche un access_denied passa di qui.
+  if (
+    (decision.ok || decision.denial === 'access_denied') &&
+    !(await termsSatisfied(decision.shop, current, options))
+  ) {
+    return { ok: false, denial: 'terms_required' };
+  }
   if (decision.ok) return { ok: true, ctx: shopContext(decision.shop, current) };
-  if (decision.denial === 'not_found') return { ok: false, denial: 'not_found' };
   if (decision.denial === 'access_denied' && options.action !== undefined) {
     await recordAccessDenied(shopContext(decision.shop, current), headers, {
       objectType: 'permission',

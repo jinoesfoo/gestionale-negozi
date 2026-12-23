@@ -1,9 +1,12 @@
 // La pagina dell'invito su app, /invito/<token> (03 ACC-021, OPS-048; ACC-T06, punto (5)(a) del piano): solo il lookup,
 // senza effetti (invitationPageState). Un invito usato, scaduto o inesistente mostra «Invito non più valido»; uno valido
-// il negozio, il ruolo e l'email invitata, per il titolare anche le condizioni (titolo, testo e versione di TERMS), poi
-// le azioni secondo la sessione (invitation-actions.tsx).
+// il negozio, il ruolo e l'email invitata, per il titolare anche le condizioni (titolo, versione, fornitore, sezioni
+// di TERMS e i collegamenti alle tre pagine pubbliche del sito del prodotto: 08 OPS-047, OPS-T11), poi le azioni
+// secondo la sessione (invitation-actions.tsx).
 import { headers } from 'next/headers';
 import { TERMS } from '@/config/terms';
+import { DocumentSections, IssuerLine, LegalLinksNav } from '@/lib/legal-documents';
+import { currentLegalLinks } from '@/lib/legal-links';
 import { invitationPageState } from '@/server/auth/invitation-page';
 import { InvitationActions } from './invitation-actions';
 
@@ -30,10 +33,10 @@ export default async function InvitoPage({ params }: { params: Promise<{ token: 
       {state.needsTerms ? (
         <section aria-labelledby="condizioni">
           <h2 id="condizioni">{TERMS.title}</h2>
-          {TERMS.text.split(/\n\s*\n/).map((paragraph, index) => (
-            <p key={index}>{paragraph}</p>
-          ))}
           <p>Versione delle condizioni: {TERMS.version}</p>
+          <IssuerLine />
+          <LegalLinksNav links={currentLegalLinks()} />
+          <DocumentSections sections={TERMS.sections} level={3} />
         </section>
       ) : null}
       <InvitationActions

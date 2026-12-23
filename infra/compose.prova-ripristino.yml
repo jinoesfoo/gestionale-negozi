@@ -1,0 +1,23 @@
+# File aggiunto per la prova di ripristino sulla VPS usa e getta (08 OPS-046; OPS-T11; procedura in
+# infra/RIPRISTINO.md, sezione «Prova sulla VPS usa e getta»). Si aggiunge ai file di produzione, dopo di loro:
+#   docker compose -p app --project-directory /srv/app --env-file /srv/app/.env \
+#     -f infra/compose.yml -f infra/compose.prod.yml -f infra/compose.prova-ripristino.yml up -d
+# Cambia solo quello che nella prova non deve succedere:
+# - worker: nessun lavoro pianificato né email ai negozi (un servizio con profiles parte solo se il profilo è attivo, e
+#   nessun servizio dipende dal worker);
+# - pgbackrest-init: esce subito, senza toccare il bucket (la prova non deve scrivere nell'archivio dei backup veri);
+# - postgres: archiviazione dei WAL spenta, con lo stesso command di compose.dev.yml (i WAL della prova non vanno
+#   nell'archivio dei backup della produzione);
+# - caddy: monta infra/ripristino/ su /etc/caddy/prova/, che il Caddyfile importa nelle opzioni globali: lì c'è
+#   acme_ca con l'ambiente di prova di Let's Encrypt, così la prova non consuma i limiti dei certificati veri. In
+#   produzione la cartella non è montata e il glob vuoto non è un errore (DOM-T02, esiti dei [VERIFICA] di OPS-T11).
+services:
+  worker:
+    profiles: ['prova-ripristino-spento']
+  pgbackrest-init:
+    command: ['true']
+  postgres:
+    command: ['postgres', '-c', 'config_file=/etc/postgresql/postgresql.conf', '-c', 'archive_mode=off']
+  caddy:
+    volumes:
+      - ./infra/ripristino:/etc/caddy/prova:ro

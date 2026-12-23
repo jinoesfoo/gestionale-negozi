@@ -1,0 +1,3 @@
+# Solo per la prova di ripristino (08 OPS-046; infra/compose.prova-ripristino.yml): Caddy chiede i certificati
+# all'ambiente di prova di Let's Encrypt. Il Caddyfile lo importa nelle opzioni globali (import /etc/caddy/prova/*.caddy).
+acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
