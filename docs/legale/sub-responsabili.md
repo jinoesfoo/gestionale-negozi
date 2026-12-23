@@ -8,7 +8,7 @@ Restano fuori dall'elenco Cloudflare (gestisce solo i DNS, senza proxy: il traff
 
 ## Hostinger International Ltd
 
-- Servizio: Server virtuali (VPS) su cui girano la piattaforma e il database, nell’Unione europea
+- Servizio: Server virtuali (VPS) su cui girano la piattaforma e il database, nel centro dati di Vilnius (Lituania)
 - Sede: Larnaca, Cipro
 - Trasferimento fuori dall'Unione europea: nessuno
 - Aggiunto il: 23/12/2026
@@ -27,7 +27,7 @@ Restano fuori dall'elenco Cloudflare (gestisce solo i DNS, senza proxy: il traff
 - Trasferimento fuori dall'Unione europea: nessuno
 - Aggiunto il: 23/12/2026
 
-## Sendinblue SAS (Brevo)
+## Brevo SAS
 
 - Servizio: Invio delle email del servizio (inviti, avvisi di sicurezza e di pagamento)
 - Sede: Parigi, Francia
@@ -78,7 +78,7 @@ La prima pubblicazione dell'elenco (23/12/2026) è prima del lancio: non ci sono
 
 ## Da controllare (esiti dei [VERIFICA] di OPS-T11, 23/12/2026)
 
-- **Hostinger**: la società contraente per i clienti UE è Hostinger International Ltd (Larnaca, Cipro). Il luogo del centro dati della VPS di produzione si legge dal pannello: lo controlla l'utente (lista di controllo di OPS-T11, B7).
-- **Brevo**: società e sede (Sendinblue SAS, Parigi) e luogo dei dati vanno confermati dall'accordo sul trattamento dei dati nell'account (B7).
+- **Hostinger**: la società contraente per i clienti UE è Hostinger International Ltd (Larnaca, Cipro). Il centro dati della VPS di produzione `srv1874119` è a Vilnius, in Lituania (letto dall'utente nel pannello il 23/12/2026, lista di controllo di OPS-T11, B7). Una VPS ricostruita (`infra/RIPRISTINO.md`) va nello stesso centro dati; se cambia, cambia anche questa pagina.
+- **Brevo**: la società è Brevo SAS (già Sendinblue SAS), con sede a Parigi, Francia, come dice la sua «Legal Notice» (https://www.brevo.com/legal/notice/, letta dall'utente il 23/12/2026, B7). Il luogo dei dati non è su quella pagina: va letto nell'accordo sul trattamento dei dati di Brevo prima del lancio. I «Hosts» della stessa pagina, negli Stati Uniti, sono quelli del sito di Brevo, non dei dati dei clienti.
 - **Stripe**: l'accordo sul trattamento dei dati nomina Stripe, LLC; la società contraente europea va confermata con il legale.
 - **Openapi**: il luogo dei dati (Google Cloud in Belgio) viene da una sintesi del suo documento GDPR, da confermare.

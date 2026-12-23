@@ -36,7 +36,7 @@ export const SUBPROCESSORS: readonly Subprocessor[] = [
   {
     id: 'hostinger',
     name: 'Hostinger International Ltd',
-    service: 'Server virtuali (VPS) su cui girano la piattaforma e il database, nell’Unione europea',
+    service: 'Server virtuali (VPS) su cui girano la piattaforma e il database, nel centro dati di Vilnius (Lituania)',
     location: 'Larnaca',
     country: 'Cipro',
     transfer: null,
@@ -62,7 +62,7 @@ export const SUBPROCESSORS: readonly Subprocessor[] = [
   },
   {
     id: 'brevo',
-    name: 'Sendinblue SAS (Brevo)',
+    name: 'Brevo SAS',
     service: 'Invio delle email del servizio (inviti, avvisi di sicurezza e di pagamento)',
     location: 'Parigi',
     country: 'Francia',
