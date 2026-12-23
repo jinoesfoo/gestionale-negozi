@@ -7,7 +7,10 @@ import { describe, expect, it } from 'vitest';
 // ogni tag di apertura <form …> (letto fino al «>» che lo chiude, saltando quelli dentro le graffe e le stringhe, come
 // in onSubmit={() => …}):
 // - il tag ha method="get" (i filtri), method="post" oppure action={…} (un'azione server, che React rende con
-//   method="POST" e che funziona anche prima dell'idratazione);
+//   method="POST" e che funziona anche prima dell'idratazione). Un indirizzo scritto come testo (action="/x" o
+//   action={`/x`}) non conta come azione: senza method il modulo è GET (terza revisione di ACC-T08). Un indirizzo in
+//   una variabile (action={path}) non si distingue da un'azione server leggendo il sorgente: i moduli di oggi con un
+//   indirizzo in una variabile hanno comunque method;
 // - un <form onSubmit> senza action ha method="post" (se un invio partisse lo stesso, i campi vanno nel corpo);
 // - i file con un <form onSubmit> senza action sono esattamente i sette componenti dei moduli che si inviano solo con
 //   il JavaScript, e ognuno usa useHydrated() di src/lib/use-hydrated.ts per tenere disattivati i pulsanti delle
@@ -69,10 +72,13 @@ function formOpenTags(source: string): string[] {
   return tags;
 }
 
+/** action={…} con un'espressione che non è un testo: un'azione server (terza revisione di ACC-T08). */
+const SERVER_ACTION = /\saction=\{(?!\s*[`'"])/;
+
 /** Le violazioni di ACC-015 in un tag di apertura <form …>; vuoto se il tag va bene. */
 function formTagProblems(tag: string): string[] {
   const method = /\smethod="(get|post)"/.exec(tag)?.[1] ?? null;
-  const hasAction = /\saction=[{"]/.test(tag);
+  const hasAction = SERVER_ACTION.test(tag);
   const hasOnSubmit = /\sonSubmit=\{/.test(tag);
   const problems: string[] = [];
   if (method === null && !hasAction) problems.push('senza method né action');
@@ -80,7 +86,7 @@ function formTagProblems(tag: string): string[] {
   return problems;
 }
 
-const isJsOnlyForm = (tag: string) => /\sonSubmit=\{/.test(tag) && !/\saction=[{"]/.test(tag);
+const isJsOnlyForm = (tag: string) => /\sonSubmit=\{/.test(tag) && !SERVER_ACTION.test(tag);
 
 describe('moduli delle pagine: method o action su ogni <form> (ACC-015)', () => {
   const files = tsxFiles(APP_DIR);
@@ -137,5 +143,23 @@ describe('il controllo dei moduli su sorgenti costruiti (ACC-015)', () => {
     expect(formTagProblems('<form action={formAction} onSubmit={() => setLast("role")}>')).toEqual([]);
     expect(formTagProblems('<form method="get" action="/negozi" role="search">')).toEqual([]);
     expect(formTagProblems('<form method="post" action={`/n/${slug}/api/exports`}>')).toEqual([]);
+  });
+
+  it('ACC-015: un indirizzo scritto come testo in action non vale come azione server (terza revisione di ACC-T08)', () => {
+    // <form action="/x"> senza method è un modulo GET: inviato prima dell'idratazione metterebbe i campi
+    // nell'indirizzo. Conta come azione solo action={…} con un'espressione che non è un testo.
+    expect(formTagProblems('<form action="/accedi">')).toEqual(['senza method né action']);
+    expect(formTagProblems('<form action={`/accedi`}>')).toEqual(['senza method né action']);
+    expect(formTagProblems('<form action="/x" onSubmit={go}>')).toEqual([
+      'senza method né action',
+      'onSubmit senza action e senza method="post"',
+    ]);
+    expect(
+      isJsOnlyForm('<form action="/x" onSubmit={go}>'),
+      'resta nell’elenco dei moduli inviati dal JavaScript',
+    ).toBe(true);
+    expect(isJsOnlyForm('<form action={roleAction} onSubmit={go}>')).toBe(false);
+    expect(formTagProblems('<form method="post" action={`/n/${slug}/api/exports`}>')).toEqual([]);
+    expect(formTagProblems('<form method="get" action="/negozi" role="search">')).toEqual([]);
   });
 });
