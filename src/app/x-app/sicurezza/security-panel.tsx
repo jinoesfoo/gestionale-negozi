@@ -25,6 +25,7 @@ import { useRouter } from 'next/navigation';
 import { type FormEvent, useState } from 'react';
 import { platform } from '@/config/platform';
 import { authClient, errorMessage } from '@/lib/auth-client';
+import { useHydrated } from '@/lib/use-hydrated';
 import type { ButtonState, SecurityPageState, SecurityPasskey, SecuritySession } from '@/server/auth/account';
 import {
   type FlowFailure,
@@ -115,10 +116,12 @@ async function postAccount(path: string, body: unknown): Promise<FlowFailure> {
 /**
  * Le azioni di una sezione: occupata e ultimo errore. `run` toglie l'errore precedente ed esegue l'azione (un'eccezione
  * imprevista mostra il messaggio del servizio); `fail` mostra l'errore con errorMessage, o il testo dato, e se lo stato
- * mostrato non vale più chiude i campi aperti (onStale) e ricarica lo stato.
+ * mostrato non vale più chiude i campi aperti (onStale) e ricarica lo stato. La sezione è «occupata» anche finché la
+ * pagina non è idratata (ACC-015): i pulsanti delle azioni restano disattivati.
  */
 function useSectionActions(onStale?: () => void) {
   const router = useRouter();
+  const hydrated = useHydrated();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -138,7 +141,7 @@ function useSectionActions(onStale?: () => void) {
     }
   }
 
-  return { busy, error, run, fail, refresh: () => router.refresh() };
+  return { busy: busy || !hydrated, error, run, fail, refresh: () => router.refresh() };
 }
 
 /** L'errore dell'ultima azione della sezione, se c'è. */
@@ -360,7 +363,7 @@ function MethodsSection({ state }: { state: SecurityPageState }) {
                 Rimuovi
               </button>
               {removingTotp && buttons.removeTotp.allowed ? (
-                <form onSubmit={removeTotp}>
+                <form method="post" onSubmit={removeTotp}>
                   <label>
                     Password
                     <input name="password" type="password" autoComplete="current-password" required />
@@ -484,7 +487,7 @@ function RecoverySection({ state }: { state: SecurityPageState }) {
       </div>
       {allowed ? null : <p id={PHONE_HINT_ID}>{phoneHint(state)}</p>}
       {editing && allowed ? (
-        <form onSubmit={onSave}>
+        <form method="post" onSubmit={onSave}>
           <label>
             Nuovo numero, con il prefisso internazionale (+39 per l&apos;Italia)
             <input name="phone" type="tel" autoComplete="tel" inputMode="tel" required />

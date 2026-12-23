@@ -5,7 +5,7 @@ import { platform } from '@/config/platform';
 import { runMigrations } from '@/migrate';
 import { createOwnerConnection } from '@/server/db/owner-client';
 import { syncPlatformConfig } from '@/server/db/platform-config';
-import { closeRolePools, rolePool, testDatabaseUrl, type TestRole } from '../../fixtures/db';
+import { closeRolePools, dropDatabase, rolePool, testDatabaseUrl, type TestRole } from '../../fixtures/db';
 
 // Tabella dei negozi e valori di configurazione (02 NEG-T01, note (1)–(7) del piano): `shops` con i vincoli di NEG-001,
 // la policy standard su `id`, i permessi di NEG-009 (app_user: SELECT e UPDATE delle sole colonne dei dati del
@@ -705,7 +705,7 @@ describe('platform_config', () => {
     // Database usa e getta: il valore cambiato a mano non lo deve vedere nessun altro test, perché i file girano in
     // parallelo sullo stesso database, che è anche quello di sviluppo. DROP anche prima, per i resti di un'esecuzione
     // interrotta.
-    await owner().query(`DROP DATABASE IF EXISTS ${FRESH_DB} WITH (FORCE)`);
+    await dropDatabase(owner(), FRESH_DB);
     await owner().query(`CREATE DATABASE ${FRESH_DB}`);
     try {
       const url = testDatabaseUrl('owner', FRESH_DB);
@@ -719,7 +719,7 @@ describe('platform_config', () => {
         { value: platform.graceDays },
       ]);
     } finally {
-      await owner().query(`DROP DATABASE IF EXISTS ${FRESH_DB} WITH (FORCE)`);
+      await dropDatabase(owner(), FRESH_DB);
     }
   });
 });

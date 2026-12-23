@@ -11,7 +11,7 @@ import { runMigrations } from '@/migrate';
 import { createFixtureShop, type FixtureShop, SHOP_DATA_FIXTURES } from '@/server/db/isolation/fixtures';
 import { createAppBoss } from '@/server/jobs/boss';
 import { ensureQueues } from '@/server/jobs/queues';
-import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
+import { closeRolePools, dropDatabase, rolePool, testDatabaseUrl } from '../../fixtures/db';
 import { deleteTestShops } from '../../fixtures/shops';
 import { type TestEnv, validCliEnv } from '../../fixtures/env';
 
@@ -359,7 +359,7 @@ function perDatabaseStatements(database: string): string[] {
 /** Elimina il database usa e getta, dopo aver chiuso le connessioni dei pool (anche quelle verso di lui). */
 async function dropThrowaway(): Promise<void> {
   await closeRolePools();
-  await owner().query(`DROP DATABASE IF EXISTS ${THROWAWAY_DB} WITH (FORCE)`);
+  await dropDatabase(owner(), THROWAWAY_DB);
   await closeRolePools();
 }
 
@@ -448,7 +448,7 @@ describe(
 
     beforeAll(async () => {
       // DROP anche prima, per i resti di un'esecuzione interrotta.
-      await owner().query(`DROP DATABASE IF EXISTS ${THROWAWAY_DB} WITH (FORCE)`);
+      await dropDatabase(owner(), THROWAWAY_DB);
       await owner().query(`CREATE DATABASE ${THROWAWAY_DB}`);
       for (const statement of perDatabaseStatements(THROWAWAY_DB)) await onThrowaway().query(statement);
       await runMigrations(testDatabaseUrl('owner', THROWAWAY_DB));

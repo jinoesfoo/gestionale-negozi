@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createWorkerBoss } from '@/server/jobs/boss';
 import { QUEUES, ensureQueues } from '@/server/jobs/queues';
 import { startWorker } from '@/worker';
-import { closeRolePools, rolePool, testDatabaseUrl } from '../../fixtures/db';
+import { closeRolePools, dropDatabase, rolePool, testDatabaseUrl } from '../../fixtures/db';
 
 // FON-003: pg-boss si avvia come app_jobs su un database appena inizializzato creando il suo schema. Gira sul database
 // usa e getta app_fresh, creato ed eliminato qui con le credenziali del proprietario (app_owner ha CREATEDB solo con
@@ -15,7 +15,7 @@ const FRESH = 'app_fresh';
 let boss: PgBoss | undefined;
 
 async function dropFresh() {
-  await rolePool('owner').query(`DROP DATABASE IF EXISTS ${FRESH} WITH (FORCE)`);
+  await dropDatabase(rolePool('owner'), FRESH);
 }
 
 beforeAll(async () => {
@@ -27,7 +27,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await boss?.stop({ graceful: false });
   await closeRolePools();
-  await rolePool('owner').query(`DROP DATABASE IF EXISTS ${FRESH} WITH (FORCE)`);
+  await dropDatabase(rolePool('owner'), FRESH);
   await closeRolePools();
 });
 
