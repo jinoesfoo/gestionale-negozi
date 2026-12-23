@@ -244,7 +244,9 @@ describe('csvStream (src/server/exports/format.ts)', () => {
     expect(parsed[0]).toEqual(['n', 'testo']);
     parsed.slice(1).forEach((record, index) => expect(record).toEqual([String(index), big]));
     expect(counter.yielded).toBe(1000);
-  });
+    // 30 secondi invece dei 5 predefiniti (08, OPS-T08b): la verifica qui sopra, con parseCsv sui 10 MB e mille
+    // toEqual da 10 kB, dura circa 2 secondi da sola e supera i 5 con la macchina carica da pnpm test.
+  }, 30_000);
 
   it('OPS-032: un errore delle righe fa fallire lo stream (nessun CSV troncato che sembri completo)', async () => {
     async function* rows(): AsyncGenerator<Row> {
