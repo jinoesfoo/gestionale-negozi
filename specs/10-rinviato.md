@@ -12,6 +12,7 @@ Questo file conserva le decisioni di progetto già prese e gli errori già evita
 | 6 | Fondamenta fiscali del modulo cassa | modulo `cassa` / modulo `fiscale` |
 | 7 | Sito pubblico su origine separata dal gestionale | già risolto dal singolo host (nota) |
 | 8 | Attestazioni firmate delle immagini (D15 di FON-T08) | fase successiva (prima di dare a un altro account il permesso di scrittura sul repository) |
+| 9 | Rinnovo dal browser del cookie «ricordami» (ACC-T07) | fase successiva (quando rientrare ogni 30 giorni pesa agli utenti) |
 
 ## 1. Dispositivi del banco, PIN, ruolo `operator` (modulo `cassa`)
 
@@ -102,3 +103,11 @@ Nota di OPS-T09 (21/12/2026): la regola Fetch Metadata proposta nel piano di ACC
 - L'attestazione della provenienza nel job che costruisce le immagini (`actions/attest-build-provenance`, con i permessi `id-token: write` e `attestations: write` solo in quel job), per `app`, `caddy` e `postgres`.
 - La verifica prima del rilascio in produzione (`gh attestation verify` sull'immagine per digest, con il repository e il flusso attesi), che fa fallire il rilascio se l'attestazione manca o non corrisponde.
 - Va fatta prima di dare a un altro account (una persona o un servizio) il permesso di scrittura sul repository.
+
+## 9. Rinnovo dal browser del cookie «ricordami» (fase successiva)
+
+**Da dove viene.** ACC-T07 (03) è nato il 4/12/2026 dalla revisione del piano di ACC-T05, su decisione dell'utente, ma non è mai entrato nella tabella delle corsie. Nel piano di COL-T01 (24/12/2026) l'utente ha deciso di rinviarlo qui: il collaudo non lo aspetta.
+
+**Il limite che resta.** Pagine e componenti server non possono riemettere il cookie, e nessun codice del browser chiama `/api/auth/get-session`: chi usa solo le pagine deve rientrare 30 giorni dopo il login anche se è attivo. Il limite è già scritto in 03 (ACC-007).
+
+**Da progettare quando si riprende.** Quello che dice la riga di ACC-T07 in 03; il compito entra nella corsia di una postazione con una pull request del metodo, come gli altri compiti nuovi (`docs/due-postazioni.md`, «Compiti nuovi e cambi di corsia»).
