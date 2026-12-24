@@ -4333,7 +4333,65 @@ Poi, come `deploy` (C1, ultima parte): `ssh -t test-admin sudo -iu deploy`, `rcl
 
 ### COL-T01
 
-_Da scrivere in COL-T01:_ versione di `k6` da installare (utente, con `admin-personale`).
+Da COL-T01 (09, C19 e note del piano di COL-T01). Le sigle P3, P6, R8, … sono le righe di `docs/verifiche/col-t01.md`; gli esiti vanno in `docs/verifiche/col-t01-esito.md`.
+
+**k6.** Si installa **solo sul server di test**, per il test di carico di C19 (08, OPS-045). La versione è la **2.4.0**, l'ultima stabile su GitHub (pubblicata il 12/11/2026), dal pacchetto `.deb` ufficiale della pagina delle release di `grafana/k6`. L'impronta SHA-256 di `k6-v2.4.0-linux-amd64.deb`, letta il 24/12/2026 nel file `k6-v2.4.0-checksums.txt` del rilascio, è `25f2817218a45f3d9182e3302b09fb0fc1c138811b1314b36549121f1c79b84f`.
+
+**Installazione (P6, utente, con `admin-personale`).** `ssh test-admin`, poi, un comando alla volta:
+
+```bash
+hostname                                                  # srv2155002
+cd "$(mktemp -d)"
+curl -fsSLO https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.deb
+curl -fsSLO https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-checksums.txt
+sha256sum --check --ignore-missing k6-v2.4.0-checksums.txt   # k6-v2.4.0-linux-amd64.deb: OK
+sha256sum k6-v2.4.0-linux-amd64.deb                       # 25f28172…b84f, la stessa impronta di qui sopra
+sudo dpkg -i k6-v2.4.0-linux-amd64.deb
+sudo apt-mark hold k6
+k6 version                                                # k6 v2.4.0 …
+apt-mark showhold                                         # k6
+rm k6-v2.4.0-linux-amd64.deb k6-v2.4.0-checksums.txt
+cd && exit
+```
+
+- Conta solo la riga `k6-v2.4.0-linux-amd64.deb: OK`. Se dice `FAILED`, o le due impronte sono diverse, non si installa: lo si dice a Claude.
+- `sudo` chiede la password di `admin-personale`.
+- `apt-mark hold` impedisce ad `apt` di sostituire il pacchetto con uno di un'altra provenienza.
+
+Poi Claude, come `deploy`: `ssh test k6 version` (`k6 v2.4.0`).
+
+**Il test di carico (P7, R8).** Lo script è `tests/load/c19.js`. Legge da sé `/srv/app/env/load-test.env`, che scrive l'utente come `deploy` (`umask 077`, permessi 600) con quattro righe: `LOAD_TEST_EMAIL`, `LOAD_TEST_PASSWORD`, `LOAD_TEST_TOTP_SECRET` (la «Chiave segreta» mostrata all'attivazione del TOTP) e `LOAD_TEST_SHOP` (lo slug del negozio di prova del carico, creato dal pannello del server di test). Lo script entra una volta sola, in `setup()`, e non stampa mai i valori del file. Claude lo copia con `scp tests/load/c19.js test:/home/deploy/c19.js` e lo lancia con `ssh test k6 run /home/deploy/c19.js`, senza rilasci in corso sul server di test. Alla fine (Z4) l'utente cancella `load-test.env` e Claude cancella lo script e il negozio del carico.
+
+**Aggiornamento di k6.** Una versione nuova la decide un compito di yoo: cambia la versione e l'impronta qui, e l'utente rifà l'installazione con il pacchetto nuovo, togliendo prima il blocco con `sudo apt-mark unhold k6`.
+
+**L'indirizzo esente dai limiti di accesso (P3).** Durante il collaudo le prove automatiche entrano molte volte dal computer dell'utente, e i limiti di accesso per IP (03, ACC-004) le fermerebbero. Per questo `app.env` di **produzione** ha una riga in più, `AUTH_RATE_LIMIT_TEST_ALLOW_IP`, finché Stripe è in modalità test: lo schema la accetta in produzione solo con la chiave Stripe di prova, e con le chiavi reali l'app non partirebbe. Si toglie nel passaggio alle chiavi reali (09, «Pulizia dopo il collaudo»).
+
+La variabile ammette un solo indirizzo, e un IPv6 vale per il suo /64. L'indirizzo si legge dal terminale di yoo:
+
+```bash
+curl -6 -s https://api64.ipify.org; echo     # se risponde, vale questo: i domini di produzione hanno il record AAAA
+curl -4 -s https://api.ipify.org; echo       # solo se il primo non risponde
+```
+
+Se l'indirizzo cambia a metà collaudo (un altro collegamento, un nuovo prefisso dal fornitore), le prove si fermano con troppe richieste: si riscrive la riga.
+
+La riga la scrive l'utente con `ssh prod`, come `deploy`, un comando alla volta:
+
+```bash
+hostname                                                  # srv1874119
+umask 077
+set +o history
+grep -v '^AUTH_RATE_LIMIT_TEST_ALLOW_IP=' /srv/app/env/app.env > /srv/app/env/app.env.nuovo
+read -r IP && printf 'AUTH_RATE_LIMIT_TEST_ALLOW_IP=%s\n' "$IP" >> /srv/app/env/app.env.nuovo && unset IP   # incolla l'indirizzo, poi Invio
+stat -c '%U %a %n' /srv/app/env/app.env.nuovo             # deploy 600
+grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo # 24
+[ "$(grep -cvE '^[[:space:]]*(#|$)' /srv/app/env/app.env.nuovo)" = 24 ] && mv /srv/app/env/app.env.nuovo /srv/app/env/app.env && echo 'app.env: fatto'
+exit
+```
+
+Poi Claude ricrea solo l'app, che legge la variabile alla partenza: `ssh prod /srv/app/dc up -d --force-recreate app`, e controlla `https://app.foondaco.com/api/health`. Finché la riga c'è, `check-env-app.sh` sul server di produzione si ferma con «app.env AUTH_RATE_LIMIT_TEST_ALLOW_IP: non è nell'esempio»: è atteso. `deploy.sh` invece accetta il nome in più, quindi i rilasci non si fermano.
+
+**Nel passaggio alle chiavi reali** la riga si toglie con lo stesso blocco, senza la riga di `read` e con il conteggio a 23 (anche nella condizione dell'ultima riga); poi Claude ricrea l'app.
 
 ## Dipendenze e intestazioni di sicurezza (OPS-T09)
 
