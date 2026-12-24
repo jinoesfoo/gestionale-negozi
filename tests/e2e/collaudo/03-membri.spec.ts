@@ -187,7 +187,16 @@ test('C24 ACC-013: il contabile di A chiede il recupero della password; il link 
     });
     await expect(page.getByRole('main')).toContainText(/sessioni/i);
 
+    // Il secondo uso: la pagina mostra di nuovo il modulo e il link lo rifiuta solo all'invio (ACC-013, «fallisce la
+    // seconda»; come tests/e2e/password-reset.spec.ts): 400, il messaggio, e la password resta quella del primo uso.
     await page.goto(link);
+    await page.getByLabel('Nuova password', { exact: true }).fill(newPassword());
+    const reused = page.waitForResponse(
+      (response) =>
+        response.url().startsWith(`${app()}/api/auth/reset-password`) && response.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Imposta la password' }).click();
+    expect((await reused).status(), 'il link vale una volta sola: secondo uso').toBe(400);
     await expect(page.getByRole('main'), 'il link vale una volta sola').toContainText(/non (è )?più valido/i);
 
     await openPage.goto(shopPage(shop.slug));
