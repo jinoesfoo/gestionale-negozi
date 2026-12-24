@@ -63,7 +63,8 @@ test('C18 OPS-040 DOM-009: gestionale, pannello, sito del negozio e sito del pro
     `${origins.app}/accedi`,
     `${origins.admin}/accedi`,
     `${origins.shop(shop.slug)}/`,
-    `${origins.product}/`,
+    // In fase 0 il sito del prodotto ha solo le pagine di OPS-T11: la pagina iniziale non esiste ancora (404).
+    `${origins.product}/condizioni`,
   ];
   for (const url of pages) {
     const response = await request.get(url);
