@@ -29,7 +29,7 @@ Valori (non segreti):
 | Sessione del pannello | `playwright/.auth/admin.json` |
 | Negozi del giro | `col<giro>-a`, `col<giro>-b`, `col<giro>-d`, `col<giro>-e`, con il nome «Collaudo <giro> A» e così via. A: le prove automatiche, C25 e C27. B: C08 e C09. D: C26. E: C28 |
 | Indirizzi | varianti della casella di prova: `+col<giro>-titolare-a` (e `-b`, `-d`, `-e`), `+col<giro>-responsabile`, `+col<giro>-contabile`, `+col<giro>-titolare2` |
-| Carte e IBAN di prova di Stripe | `4242 4242 4242 4242` (riesce); `4000 0000 0000 0341` (si collega al cliente, gli addebiti falliscono); `4000 0000 0000 0259` (contestazione per frode); IBAN `DE62370400440532013001` (addebito SEPA che fallisce) |
+| Carte e IBAN di prova di Stripe | `4242 4242 4242 4242` (riesce); `4000 0000 0000 0341` (si collega al cliente, gli addebiti falliscono); `4000 0000 0000 0259` (contestazione per frode); IBAN `DE65370400440002222227` (addebito SEPA che fallisce per fondi insufficienti, l'unico motivo che i tentativi SEPA ripetono) |
 | `psql` in produzione | `ssh prod "/srv/app/dc exec -T -u postgres postgres psql -d app -c \"<istruzione>\""`. È il superuser: ogni `UPDATE` si scrive con `WHERE id = '<id>'` |
 | k6 | versione `2.4.0`, script `tests/load/c19.js` |
 
@@ -98,7 +98,7 @@ Ogni prova `@passo` si lancia nella forma «Una prova sola» della tabella dei v
 
 | # | Chi | Controllo | Esito atteso |
 |---|---|---|---|
-| S9 | U | Un addebito SEPA con l'IBAN `DE62370400440532013001` come metodo di pagamento predefinito dell'abbonamento di B. Poi l'orologio avanza al rinnovo successivo | Il pagamento del rinnovo resta in elaborazione e poi fallisce |
+| S9 | U | Prima, se B non è attivo: la carta 4242 come metodo predefinito del cliente e dell'abbonamento, poi «Charge customer» sulla fattura aperta. Poi l'IBAN `DE65370400440002222227` collegato al cliente di B dalla Shell del Workbench del Dashboard (il «+» dei metodi di pagamento non offre l'addebito SEPA), con `stripe setup_intents create -d customer=<cliente di B> -d "payment_method_data[type]=sepa_debit" -d "payment_method_data[sepa_debit][iban]=DE65370400440002222227" -d "payment_method_data[billing_details][name]=Collaudo B" -d "payment_method_data[billing_details][email]=collaudo-b@example.com" -d "mandate_data[customer_acceptance][type]=offline" -d "automatic_payment_methods[enabled]=true" -d "automatic_payment_methods[allow_redirects]=never" -d usage=off_session -d confirm=true`; il conto SEPA come metodo predefinito del cliente e dell'abbonamento. Poi l'orologio avanza al giorno dopo il rinnovo successivo | B è attivo prima del conto SEPA; il comando risponde `status` `succeeded`. Il pagamento del rinnovo resta in elaborazione e poi fallisce; l'abbonamento è `Past due` (Stripe ritenterà), non `Unpaid` |
 | S10 | C | `-g "C09 @passo"`, poi `psql` come in S4 | La prova passa: stato «pagamento non riuscito» con il banner. `payment_failed` (riga 5 della tabella degli stati) |
 
 **C25, sul titolare del negozio A, dopo il giro.**
