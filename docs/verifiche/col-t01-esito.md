@@ -74,9 +74,12 @@ Giro `tqk51u` (24/12/2026).
 | # | Esito |
 |---|---|
 | R1 | Come atteso (26/12/2026): `ssh prod /srv/app/dc run --rm -T migrate node dist/isolation-check.js` esce con 0: «nessuna violazione»; i due negozi di prova che crea sono cancellati dal controllo stesso («2 cancellati, 0 saltati»), senza un comando `admin:purge-test-shops` da lanciare a mano. I negozi del giro restano. |
+| R2 | Come atteso (26/12/2026, dettato dall'utente): `nmap -Pn -p 1-65535 -T4 --reason 91.108.122.251` dal terminale di yoo, `open` solo 22, 80 e 443. |
+| R3 | Come atteso (26/12/2026, dettato dall'utente): `nmap -6 -Pn -p 1-65535 -T4 --reason 2a02:4780:c:f90c::1` dal terminale di yoo, `open` solo 22, 80 e 443; la 43 risulta `closed`, come già in FON-T07b. |
 | R4 | Come atteso (26/12/2026), con una differenza di forma. Dal server di test, `curl -sI` con `-4` (91.108.122.251) e con `-6` (2a02:4780:c:f90c::1) su `https://app.foondaco.com/api/health`, `https://foondaco.com/`, `https://foondaco.com/condizioni`, `https://admin.foondaco.com/accedi` e `https://coltqk51u-a.foondaco.com/`: HTTP/2 in tutti i casi, intestazione `alt-svc` assente. `https://foondaco.com/` risponde 404 perché in fase 0 il sito del prodotto non ha la pagina iniziale (come in C18); `/condizioni` risponde 200. `dc config --no-env-resolution` (solo le righe delle porte): pubblicate solo 80 e 443 in `tcp`; `dc ps`: le porte le pubblica solo `caddy`, 80 e 443 in TCP su IPv4 e IPv6, con la 443/udp solo esposta dall'immagine e non pubblicata. La differenza di forma: per non stampare intestazioni intere (che contengono anche la chiave pubblica di Sentry nel `server-timing`), la lettura è con `-w` (versione, codice, indirizzo e `alt-svc`). |
 
 ## Z. Pulizia
 
 | # | Esito |
 |---|---|
+| Z1 | Fatto (26/12/2026, dettato dall'utente), dopo S17, l'ultima prova che usava il pannello: con `pnpm exec playwright open --load-storage=playwright/.auth/admin.json https://admin.foondaco.com` l'utente ha cliccato «Esci» e la pagina è tornata su «Accedi»; poi `rm playwright/.auth/admin.json`, e `ls -l playwright/.auth/` non lo mostra più. |
