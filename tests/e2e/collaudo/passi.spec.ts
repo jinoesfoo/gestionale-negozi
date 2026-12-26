@@ -127,7 +127,8 @@ test('C25 @passo ACC-014 ACC-013 ACC-008 ACC-003: dopo admin:reset-2fa la vecchi
     await page.getByLabel('Password').fill(shop.owner.password);
     await page.getByLabel('Ricordami').setChecked(false);
     await page.getByRole('button', { name: 'Entra', exact: true }).click();
-    await expect(page.getByRole('alert')).toContainText('Email o password non corrette.');
+    // Dentro `main`: anche l'annunciatore dei cambi di pagina di Next.js ha role="alert".
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('Email o password non corrette.');
 
     // Il recupero della password.
     const reset = await markMailboxes();
