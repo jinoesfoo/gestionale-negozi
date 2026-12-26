@@ -78,6 +78,8 @@ Giro `tqk51u` (24/12/2026).
 | R3 | Come atteso (26/12/2026, dettato dall'utente): `nmap -6 -Pn -p 1-65535 -T4 --reason 2a02:4780:c:f90c::1` dal terminale di yoo, `open` solo 22, 80 e 443; la 43 risulta `closed`, come già in FON-T07b. |
 | R4 | Come atteso (26/12/2026), con una differenza di forma. Dal server di test, `curl -sI` con `-4` (91.108.122.251) e con `-6` (2a02:4780:c:f90c::1) su `https://app.foondaco.com/api/health`, `https://foondaco.com/`, `https://foondaco.com/condizioni`, `https://admin.foondaco.com/accedi` e `https://coltqk51u-a.foondaco.com/`: HTTP/2 in tutti i casi, intestazione `alt-svc` assente. `https://foondaco.com/` risponde 404 perché in fase 0 il sito del prodotto non ha la pagina iniziale (come in C18); `/condizioni` risponde 200. `dc config --no-env-resolution` (solo le righe delle porte): pubblicate solo 80 e 443 in `tcp`; `dc ps`: le porte le pubblica solo `caddy`, 80 e 443 in TCP su IPv4 e IPv6, con la 443/udp solo esposta dall'immagine e non pubblicata. La differenza di forma: per non stampare intestazioni intere (che contengono anche la chiave pubblica di Sentry nel `server-timing`), la lettura è con `-w` (versione, codice, indirizzo e `alt-svc`). |
 
+| R6 | Come atteso (26/12/2026). Alle 19:14 `ssh prod bash /srv/app/infra/scripts/check-health-deep.sh --prova-sentry` stampa «senza token: 401», «con l'header x-health-token: 200», «con il parametro k: 200», «prova di Sentry (?sentry=prova): 500» e «riuscito»; `/api/health` dà la versione `f4efce5`. In Sentry (dettato dall'utente), progetto dell'app, ambiente `prod`: l'errore «SentryTestError: Prova di Sentry …» di verso le 19:14, con `[filtrato]` al posto dei dati, environment `prod` e release che comincia con `f4efce5`. |
+
 ## Z. Pulizia
 
 | # | Esito |
