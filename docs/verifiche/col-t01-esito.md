@@ -66,7 +66,8 @@ Giro `tqk51u` (24/12/2026).
 | S18 | Come atteso (26/12/2026): `-g "C27 @passo"` passa (5,3 s); indirizzo inventato stampato: `collaudofad240039cba49f297335631@gmail.com`. |
 | S19 | Come atteso (26/12/2026, circa 15 minuti dopo S18): `select count(*) from email_suppressions where email = '<indirizzo di S18>'` → `1`. |
 | S21 | Come atteso (26/12/2026): `-g "C28 @passo"` passa (10,2 minuti in tutto, compreso il pagamento): il titolare di E paga con la carta della contestazione e il negozio passa a «pagamento non riuscito» con il banner. |
-| S22 | Parte di Claude come attesa (26/12/2026): `psql` sul negozio E: `payment_failed`, con la tolleranza partita alle 10:50; cliente Stripe `cus_VschtnxjOt6FlV`. |
+| S20 | Come atteso (26/12/2026): nella posta dell'amministratore l'email «Indirizzo escluso dagli invii» con l'indirizzo inventato di S18, alle 10:40 (risposta dell'utente). C27 completo. |
+| S22 | Come atteso (26/12/2026). Utente: l'email «Stripe: nuova contestazione di un pagamento» alle 10:50; nel Dashboard della sandbox `server-prod` il pagamento di €49,00 del cliente di E è contestato («Fraudulent», «8 days to respond»), senza risposta (screenshot). Claude: `psql` sul negozio E: `payment_failed`, con la tolleranza partita alle 10:50; cliente Stripe `cus_VschtnxjOt6FlV`; in `stripe_events` per quel cliente `customer.subscription.created`, `invoice.paid` e `checkout.session.completed` alle 10:40:31 e `charge.dispute.created` alle 10:50:13. Il rimborso e la nota di credito di C28 si fanno dopo la partita IVA (decisione 1 del piano). |
 
 ## R. Le prove manuali
 
