@@ -63,6 +63,10 @@ Giro `tqk51u` (24/12/2026).
 | S15 | Come atteso (26/12/2026): dopo un minuto `-g "C26 @passo 2"` passa (5,7 s): l'email «… sarà chiuso per inattività» con il link (non aperto). `psql`: `trial`, `trial_inactivity_warned_at` 26/12/2026 10:36. |
 | S16 | Come atteso (26/12/2026): `update` a 61 giorni (`created_at`, `last_activity_at`) e 8 giorni (`trial_inactivity_warned_at`) → `UPDATE 1`; di nuovo `jobs:send shops.closeInactiveTrials` → «Lavoro accodato». |
 | S17 | Come atteso (26/12/2026): dopo un minuto `-g "C26 @passo 3"` passa (7,9 s): l'email «… è stato chiuso per inattività» e «Riapri il negozio» nel pannello. `psql`: `closed`. C26 completo. |
+| S18 | Come atteso (26/12/2026): `-g "C27 @passo"` passa (5,3 s); indirizzo inventato stampato: `collaudofad240039cba49f297335631@gmail.com`. |
+| S19 | Come atteso (26/12/2026, circa 15 minuti dopo S18): `select count(*) from email_suppressions where email = '<indirizzo di S18>'` → `1`. |
+| S21 | Come atteso (26/12/2026): `-g "C28 @passo"` passa (10,2 minuti in tutto, compreso il pagamento): il titolare di E paga con la carta della contestazione e il negozio passa a «pagamento non riuscito» con il banner. |
+| S22 | Parte di Claude come attesa (26/12/2026): `psql` sul negozio E: `payment_failed`, con la tolleranza partita alle 10:50; cliente Stripe `cus_VschtnxjOt6FlV`. |
 
 ## R. Le prove manuali
 
