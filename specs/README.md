@@ -33,18 +33,18 @@ Si procede nell'ordine della tabella (con una sola postazione; con due vale la s
 
 ## Compiti della fase 0
 
-42 compiti in tutto (41 più COL-T01, il collaudo, che dall'8/11/2026 ha un ID come gli altri; ACC-T04b nasce il 3/12/2026 dalla divisione di ACC-T04; ACC-T07 nasce il 4/12/2026 dalla revisione del piano di ACC-T05). Gli ID sono stabili: dopo la revisione del 6/11/2026 alcuni compiti sono stati accorpati o rinviati, quindi la numerazione ha dei **vuoti** (es. non esistono FON-T02, NEG-T03, ACC-T02, BIL-T08, OPS-T02); non vanno riusati.
+44 compiti in tutto: 43 della fase 0 (compreso COL-T01, il collaudo, che dall'8/11/2026 ha un ID come gli altri; ACC-T04b nasce il 3/12/2026 dalla divisione di ACC-T04; ACC-T08 e OPS-T08b sono correzioni nate durante la fase) e ADM-T08, correzione nata dopo il collaudo (01/01/2027). ACC-T07, nato il 4/12/2026 dalla revisione del piano di ACC-T05, è rinviato (`10-rinviato.md` §9) e non conta. Gli ID sono stabili: dopo la revisione del 6/11/2026 alcuni compiti sono stati accorpati o rinviati, quindi la numerazione ha dei **vuoti** (es. non esistono FON-T02, NEG-T03, ACC-T02, BIL-T08, OPS-T02); non vanno riusati.
 
 | Area | Compiti | Numero |
 |---|---|---|
 | FON | T01, T03, T06, T07a, T07b, T08, T10 | 7 |
 | NEG | T01, T02, T04, T05, T09 | 5 |
-| ACC | T01, T03, T04, T04b, T05, T06, T07 | 7 |
+| ACC | T01, T03, T04, T04b, T05, T06, T08 | 7 |
 | MOD | T01, T02, T03 | 3 |
 | BIL | T01, T02, T05, T06, T07, T09, T11 | 7 |
 | DOM | T01, T02 | 2 |
-| ADM | T01, T03, T07 | 3 |
-| OPS | T01a, T01b, T03, T04, T08, T09, T11 | 7 |
+| ADM | T01, T03, T07, T08 | 4 |
+| OPS | T01a, T01b, T03, T04, T08, T08b, T09, T11 | 8 |
 | COL | T01 (in `09-collaudo.md`) | 1 |
 
 Ordine di esecuzione con una sola postazione: FON-T01, FON-T03, FON-T06, FON-T07a, DOM-T01, DOM-T02, OPS-T03, OPS-T01a, FON-T10, FON-T07b, FON-T08, poi NEG, ACC, MOD, BIL, ADM (ADM-T01 può essere anticipato subito dopo ACC per avere il pannello prima di Stripe), OPS (OPS-T01b, T04, T08, T09, T11), collaudo (COL-T01).
