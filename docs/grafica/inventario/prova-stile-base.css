@@ -1,0 +1,58 @@
+/* Prova tecnica del 01/01/2027, non una proposta grafica: lo stile che basta alle pagine del negozio non ancora
+   disegnate. Si aggiunge a ../stile.css; misure in pixel. Provato in Chromium su 23 varianti e 10 schermi, da 1440 a
+   320 pixel. Punto di partenza dello stile di base di GRA-T01 e GRA-T02 (specs/11-grafica.md, GRA-050). */
+.pagina main > * + *, .pagina main > section > * + *, .pagina main form > * + *, .pagina > section > * + * { margin-top: 12px; }
+.pagina h1 { margin-bottom: 16px; }
+.pagina main > section, .pagina > section:not(.avviso) { margin-top: 28px; }
+.pagina > section + main { margin-top: 28px; }
+
+/* riquadro e dati */
+.riquadro { padding: 20px; border-radius: var(--angolo-scheda); background: var(--bianco); }
+.elenco li { padding: 12px 0; }
+.elenco li + li { border-top: 1px solid var(--linea); }
+.riga-comando { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.avviso-info { background: var(--cobalto-tinta); color: var(--inchiostro); }
+
+/* campi */
+.campi { display: grid; gap: 16px; }
+.campi > * + * { margin-top: 0 !important; }
+.campo span[id$='-errore'] { color: var(--errore); font-weight: 500; }
+.filtri { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: end; }
+.filtri > * + * { margin-top: 0 !important; }
+@container pagina (min-width: 550px) { .campi, .filtri { grid-template-columns: repeat(2, minmax(0, 1fr)); } .campi > .pulsante, .campi > .avviso, .filtri > .pulsante { grid-column: 1 / -1; justify-self: start; } }
+@container pagina (min-width: 1000px) { .filtri { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, .8fr) minmax(0, .8fr) auto; } .filtri > .pulsante { grid-column: auto; } }
+
+/* gruppo di scelte */
+.gruppo { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; }
+.gruppo legend { padding: 0; margin-bottom: 4px; font-weight: 500; }
+.gruppo .spunta { display: flex; align-items: flex-start; padding: 12px 0; }
+.spunta input[type='radio'] { border-radius: 50%; }
+.spunta input[type='radio']:checked { background-image: radial-gradient(circle, var(--bianco) 0 32%, transparent 36%); background-size: 100%; }
+
+/* tabella: scorre dentro il suo riquadro; sul telefono ogni riga diventa una scheda */
+.tabella { overflow-x: auto; border-radius: var(--angolo-scheda); background: var(--bianco); }
+.tabella table { width: 100%; border-collapse: collapse; }
+.tabella th, .tabella td { padding: 12px 14px; text-align: left; vertical-align: top; }
+.tabella th { color: var(--grigio); font-size: var(--piccolo); font-weight: 500; white-space: nowrap; }
+.tabella tr { border-top: 1px solid var(--linea); }
+.tabella thead tr { border-top: 0; }
+.tabella .fisso { white-space: nowrap; }
+.tabella .lungo { overflow-wrap: anywhere; }
+.tabella summary { min-height: var(--tocco); display: inline-flex; align-items: center; cursor: pointer; }
+.tabella pre { margin: 4px 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 20px; }
+@container pagina (max-width: 549.98px) {
+  .tabella { background: none; }
+  .tabella thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+  .tabella table, .tabella tbody, .tabella tr, .tabella td { display: block; }
+  .tabella tr { padding: 12px 16px; border: 0; border-radius: var(--angolo-scheda); background: var(--bianco); }
+  .tabella tr + tr { margin-top: 8px; }
+  .tabella td { padding: 4px 0; display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 12px; }
+  .tabella td::before { content: attr(data-etichetta); color: var(--grigio); font-size: var(--piccolo); }
+  .tabella td:empty { display: none; }
+}
+.paginazione { display: flex; flex-wrap: wrap; gap: 12px; }
+.testo-lungo { max-width: 72ch; }
+.testo-lungo p { text-wrap: pretty; }
+.nudo { overflow-wrap: anywhere; }
+/* la proposta vieta l'a capo nei collegamenti: con i nomi dei documenti legali (oltre 440px) il telefono scorre di lato */
+.pagina .collegamento { white-space: normal; }

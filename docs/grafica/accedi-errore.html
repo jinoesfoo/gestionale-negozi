@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accedi · Foondaco</title>
+<link rel="stylesheet" href="carattere.css">
+<link rel="stylesheet" href="stile.css">
+</head>
+<body class="accesso">
+<header class="accesso-marca scuro">
+  <p class="marchio"><svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" rx="24" fill="#FFFFFF"/><rect x="22" y="22" width="22" height="22" rx="6" fill="#0E1B3D"/><path d="M63 21 C64 29 66 31 75 33 C66 35 64 37 63 45 C62 37 60 35 51 33 C60 31 62 29 63 21 Z" fill="#2F5BFF"/><rect x="22" y="52" width="52" height="22" rx="6" fill="#0E1B3D"/></svg><span>foondaco</span></p>
+  <p class="accesso-motto" data-nuovo>Il tuo negozio,<br>più semplice.</p>
+</header>
+<main>
+  <div class="accesso-modulo scheda">
+    <h1>Accedi</h1>
+    <form method="post" action="negozio.html">
+      <p class="avviso avviso-errore" role="alert"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16" /></svg><span>Email o password non corrette.</span></p>
+      <div class="campo"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username webauthn" inputmode="email" autocapitalize="none" spellcheck="false" required value="lucia@example.com" aria-invalid="true"></div>
+      <div class="campo"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required value="nonegiusta1" aria-invalid="true"></div>
+      <div class="accesso-riga">
+        <label class="spunta"><input type="checkbox" name="remember" checked>Ricordami</label>
+        <a class="collegamento" href="#">Password dimenticata?</a>
+      </div>
+      <button class="pulsante principale" type="submit">Entra</button>
+      <button class="pulsante" type="button" aria-describedby="passkey-aiuto"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2" /></svg>Entra con la passkey</button>
+      <p class="aiuto" id="passkey-aiuto" data-nuovo>Con impronta, volto o PIN, se l’hai attivata.</p>
+    </form>
+  </div>
+  <p class="accesso-invito aiuto" data-nuovo>Non hai ancora un accesso?<br>Cerca l’email di invito, o chiedila al titolare del negozio.</p>
+</main>
+</body>
+</html>

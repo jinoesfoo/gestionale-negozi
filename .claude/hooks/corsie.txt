@@ -51,3 +51,11 @@ OPS-T04|yoo|BIL-T11
 OPS-T09|yoo|
 OPS-T11|yoo|OPS-T08,ACC-T08,OPS-T08b
 COL-T01|yoo|OPS-T08,ACC-T08,OPS-T08b
+
+# Dopo la fase 0: la grafica del gestionale e dell'accesso (specs/11-grafica.md)
+GRA-T01|yoo|
+GRA-T02|yoo|
+GRA-T03|yoo|
+GRA-T04|yoo|
+GRA-T05|yoo|
+GRA-T06|yoo|ADM-T08

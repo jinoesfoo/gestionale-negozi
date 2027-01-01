@@ -1,0 +1,69 @@
+/* Prova tecnica del 01/01/2027, non una proposta grafica: Fatture, Registro ed Esporta i dati con ogni riga della
+   tabella su più linee, solo con i fogli di stile. Si aggiunge a ../stile.css e a prova-stile-base.css. Provato in
+   Chromium su 8 schermi, da 1440 a 320 pixel; Safari non provato. Punto di partenza di GRA-T05 (GRA-051). */
+@container pagina (max-width: 1039.98px) {
+  .tabella { overflow: visible; background: var(--bianco); padding: 0 20px; }
+  .tabella thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+  .tabella table, .tabella tbody { display: block; }
+  .tabella tr, .tabella tr + tr { position: relative; display: grid; gap: 0 20px; margin: 0; padding: 14px 0; border-radius: 0; background: none; }
+  .tabella tr + tr { border-top: 1px solid var(--linea); }
+  .tabella td { display: block; padding: 0; white-space: normal; }
+  .tabella td::before { content: none; }
+  .tabella td:empty { display: none; }
+
+  [aria-label='Registro'] tr { grid-template: 'azione quando' auto 'chi ip' auto 'oggetto oggetto' auto 'dati dati' auto / minmax(0, 1fr) auto; padding-right: 132px; }
+  [aria-label='Registro'] td:nth-child(1) { grid-area: quando; }
+  [aria-label='Registro'] td:nth-child(2) { grid-area: chi; }
+  [aria-label='Registro'] td:nth-child(3) { grid-area: azione; font-weight: 700; overflow-wrap: anywhere; }
+  [aria-label='Registro'] td:nth-child(4) { grid-area: oggetto; color: var(--grigio); font-size: var(--piccolo); line-height: var(--piccolo-riga); }
+  [aria-label='Registro'] td:nth-child(5) { grid-area: ip; color: var(--grigio); text-align: right; }
+  [aria-label='Registro'] td:nth-child(6) { grid-area: dati; margin-right: -132px; }
+  [aria-label='Registro'] summary { position: absolute; top: 14px; right: 0; padding: 0 14px; border: 1px solid var(--bordo); border-radius: var(--angolo); font-weight: 500; }
+  [aria-label='Registro'] details[open] { margin-top: 12px; padding: 12px 16px; border-radius: var(--angolo); background: var(--nebbia); }
+
+  [aria-label='Fatture'] tr { grid-template: 'tipo importo file' auto 'numero data file' auto 'sorgente stato file' auto / minmax(0, 1fr) auto auto; align-items: center; }
+  [aria-label='Fatture'] td:nth-child(1) { grid-area: numero; }
+  [aria-label='Fatture'] td:nth-child(1)::before { content: 'Numero '; color: var(--grigio); }
+  [aria-label='Fatture'] td:nth-child(2) { grid-area: data; text-align: right; }
+  [aria-label='Fatture'] td:nth-child(3) { grid-area: tipo; font-weight: 700; }
+  [aria-label='Fatture'] td:nth-child(4) { grid-area: importo; font-weight: 700; text-align: right; }
+  [aria-label='Fatture'] td:nth-child(5) { grid-area: stato; color: var(--grigio); text-align: right; }
+  [aria-label='Fatture'] td:nth-child(6) { grid-area: sorgente; color: var(--grigio); }
+  [aria-label='Fatture'] td:nth-child(7) { grid-area: file; }
+
+  [aria-label='Esportazioni'] tr { grid-template: 'quando stato file' auto 'scadenza dimensione file' auto / minmax(0, 1fr) auto 72px; align-items: center; }
+  [aria-label='Esportazioni'] td:nth-child(1) { grid-area: quando; font-weight: 700; }
+  [aria-label='Esportazioni'] td:nth-child(2) { grid-area: stato; text-align: right; }
+  [aria-label='Esportazioni'] td:nth-child(3) { grid-area: dimensione; color: var(--grigio); text-align: right; }
+  [aria-label='Esportazioni'] td:nth-child(4) { grid-area: scadenza; color: var(--grigio); }
+  [aria-label='Esportazioni'] td:nth-child(4)::before { content: 'Scadenza '; }
+  [aria-label='Esportazioni'] td:nth-child(5) { grid-area: file; text-align: right; }
+}
+@container pagina (max-width: 549.98px) {
+  [aria-label='Registro'] tr { grid-template: 'azione' auto 'quando' auto 'chi' auto 'oggetto' auto 'ip' auto 'dati' auto / minmax(0, 1fr); padding-right: 0; }
+  [aria-label='Registro'] td:nth-child(3) { padding-right: 104px; }
+  [aria-label='Registro'] td:nth-child(5) { text-align: left; overflow-wrap: anywhere; }
+  [aria-label='Registro'] td:nth-child(6) { margin-right: 0; }
+}
+/* correzioni dopo aver guardato le immagini: il posto per «Dettagli» vale per ogni riga, e sul telefono Esporta va su piu' linee */
+@container pagina (max-width: 1039.98px) {
+  .tabella td.fisso { white-space: normal; }
+  .tabella[aria-label='Registro'] tr + tr { padding-right: 132px; }
+  .tabella tbody tr:first-child { border-top: 0; }
+}
+@container pagina (max-width: 549.98px) {
+  .tabella[aria-label='Registro'] tr + tr { padding-right: 0; }
+  .tabella[aria-label='Esportazioni'] tr { grid-template: 'quando file' auto 'stato file' auto 'scadenza file' auto 'dimensione file' auto / minmax(0, 1fr) auto; }
+  .tabella[aria-label='Esportazioni'] td:nth-child(2), .tabella[aria-label='Esportazioni'] td:nth-child(3) { text-align: left; }
+}
+/* un indirizzo IPv6 e' lungo fino a 347px a 18px: sotto i 700px di pagina il Registro va su una colonna sola */
+@container pagina (max-width: 699.98px) {
+  .tabella[aria-label='Registro'] tr, .tabella[aria-label='Registro'] tr + tr { grid-template: 'azione' auto 'quando' auto 'chi' auto 'oggetto' auto 'ip' auto 'dati' auto / minmax(0, 1fr); padding-right: 0; }
+  .tabella[aria-label='Registro'] td:nth-child(1), .tabella[aria-label='Registro'] td:nth-child(3) { padding-right: 112px; }
+  .tabella[aria-label='Registro'] td:nth-child(5) { text-align: left; overflow-wrap: anywhere; }
+  .tabella[aria-label='Registro'] td:nth-child(6) { margin-right: 0; }
+}
+@container pagina (max-width: 339.98px) {
+  .tabella[aria-label='Fatture'] tr { grid-template: 'tipo file' auto 'importo file' auto 'numero file' auto 'data file' auto 'stato file' auto 'sorgente file' auto / minmax(0, 1fr) auto; }
+  .tabella[aria-label='Fatture'] td { text-align: left !important; }
+}

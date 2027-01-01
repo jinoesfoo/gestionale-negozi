@@ -46,6 +46,7 @@ Nessuna nuova dipendenza di produzione senza motivarla nella specifica dell'area
 │  │  ├─ sentry-scrub.ts      scrubUrl, usata da app (server e browser) e worker (area 08)
 │  │  ├─ legal-links.ts       indirizzi delle tre pagine legali pubbliche (area 08, OPS-T11)
 │  │  └─ legal-documents.tsx  componenti comuni dei testi legali: fornitore, sezioni, collegamenti (area 08, OPS-T11)
+│  ├─ ui/                     aspetto del gestionale e dell'accesso: fogli di stile, carattere, icone, componenti (area 11, GRA-T01)
 │  ├─ server/
 │  │  ├─ db/                  schema, client, withShop, withUser, funzioni di piattaforma, auth-counters.ts (query degli hook di accesso, importabile da src/server/auth/**), isolation/ (elenco consentito dei permessi e costruttori delle fixture inerti, condivisi dai test di integrazione e da isolation-check.ts, NEG-T05)
 │  │  ├─ auth/                Better Auth e plugin del progetto (invites, sessionPolicy, pwnedCheck, admin-enrollment)
@@ -74,7 +75,7 @@ Nessuna nuova dipendenza di produzione senza motivarla nella specifica dell'area
 │  ├─ cli.ts                  comandi da riga di comando (admin:grant, …)
 │  └─ cli/commands/           un file per comando del CLI (FON-T06)
 ├─ drizzle/                   migrazioni SQL generate e manuali
-├─ docs/                      verifiche manuali (docs/verifiche/), documenti legali (docs/legale/)
+├─ docs/                      verifiche manuali (docs/verifiche/), documenti legali (docs/legale/), proposta grafica approvata (docs/grafica/)
 ├─ infra/                     Caddy, compose, PostgreSQL, pgBackRest, script (infra/scripts/, tra cui check-fresh-clone.sh e backup.sh), README, INCIDENTI.md, RIPRISTINO.md
 └─ tests/                     unit/ (test unitari), integration/, e2e/, fixtures/, architecture/ (test di architettura), load/ (script k6 del test di carico, OPS-045)
 ```
@@ -129,7 +130,8 @@ Cartelle vuote (nota della revisione di FON-T01, 18/11/2026). FON-T01 crea con u
 ## 7. Interfaccia
 
 - Italiano, date `gg/mm/aaaa`, valuta EUR con formato `it-IT`, fuso `Europe/Rome`.
-- Usabile da tablet e telefono (larghezza minima 360 px) e da tastiera.
+- Usabile da tablet e telefono (larghezza minima 360 px; nel gestionale e nell'accesso 320 px, 11 GRA-004) e da tastiera.
+- L'aspetto del gestionale e dell'accesso, pagine dei moduli comprese, segue `11-grafica.md` e usa i componenti di `src/ui/`.
 - Messaggi d'errore che dicono cosa è successo e cosa fare.
 
 ## 8. Glossario
@@ -174,3 +176,4 @@ Cartelle vuote (nota della revisione di FON-T01, 18/11/2026). FON-T01 crea con u
 - 15/12/2026 — dalla fase piano di BIL-T11: §1 riporta la scelta del fornitore SDI (Openapi, API «SDI»), fatta dall'utente fra i tre candidati.
 - 16/12/2026 — dal piano rivisto di BIL-T11: §1 passa all'API «Invoice» di Openapi, perché l'assistenza ha indicato l'API «SDI» come servizio in via di dismissione.
 - 23/12/2026 — dalla revisione di OPS-T11: §2 aggiunge `src/server/terms/` (accettazione delle condizioni), `src/config/privacy.ts` (informativa pubblicata), `src/lib/legal-links.ts` e `src/lib/legal-documents.tsx` (pagine legali pubbliche). I testi di `terms.ts`, `privacy.ts` e `subprocessors.ts` devono restare uguali ai modelli di `docs/legale/` (08 OPS-047), e i test lo controllano.
+- 1/1/2027 — dalla specifica della grafica: §2 aggiunge `src/ui/` e `docs/grafica/`; §7 rimanda a `11-grafica.md` per l'aspetto del gestionale e dell'accesso, dove la larghezza minima scende a 320 px.

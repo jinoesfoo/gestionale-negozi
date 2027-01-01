@@ -1,0 +1,483 @@
+/* Foondaco, gestionale: la grafica approvata il 01/01/2027. La regola è specs/11-grafica.md; qui ci sono le misure esatte.
+   Lo stesso menu ha tre forme:
+   - colonna (da 1024 pixel, o da 900 se lo schermo è orizzontale e alto almeno 560): icona e nome, sempre visibile;
+   - fascia  (da 640 pixel, tablet verticale): la stessa colonna stretta, con il nome sotto l'icona, sempre visibile;
+   - barra   (fino a 639 pixel, o schermo più basso di 560): barra in alto, il menu si apre con #menu.
+   Le misure sono in rem e le soglie in em (1rem = 16 pixel): chi ingrandisce il testo del browser ingrandisce tutto, e
+   passa alla forma più stretta quando lo spazio non basta. In pixel restano i bordi, gli angoli e l'anello del fuoco.
+   Il carattere sta in carattere.css. */
+
+:root {
+  color-scheme: light;
+  --inchiostro: #0E1B3D;
+  --cobalto: #2F5BFF;
+  --cobalto-scuro: #2148D8;
+  --cobalto-tinta: #E6EBFF;
+  --nebbia: #F6F7FB;
+  --bianco: #FFFFFF;
+  --grigio: #555B70;
+  --linea: #DCE0EC;
+  --bordo: #7F879F;
+  --errore: #B42318;
+  --errore-scuro: #8E1B12;
+  --errore-tinta: #FEF3F2;
+  --riuscito: #0A6B4A;
+  --riuscito-tinta: #E9F7F1;
+  --su-scuro: #C9D0E6;
+  --linea-scuro: #34405F;
+  --velo-scuro: #1B294E;
+
+  /* telefono e computer */
+  --testo: 1rem;      --testo-riga: 1.5rem;
+  --piccolo: 0.9375rem;    --piccolo-riga: 1.375rem;
+  --nome: 1.125rem;       --nome-riga: 1.625rem;
+  --meta: 1.25rem;       --meta-riga: 1.75rem;
+  --h1: 2rem;         --h1-riga: 2.5rem;
+  --h2: 1.25rem;         --h2-riga: 1.75rem;
+  --voce: 1rem;
+  --tocco: 3rem;
+  --comando: 3.25rem;
+  --margine: 2.25rem;
+  --riga: 1.125rem;
+  --angolo: 12px;
+  --angolo-scheda: 16px;
+}
+/* Tablet: si legge da più lontano e si tocca in piedi, quindi testi e comandi sono più grandi, anche quelli piccoli. */
+@media (min-width: 40em) and (max-width: 79.99875em) and (min-height: 35em),
+       (min-width: 40em) and (min-height: 35em) and (pointer: coarse) {
+  :root {
+    --testo: 1.125rem;    --testo-riga: 1.625rem;
+    --piccolo: 1.125rem;  --piccolo-riga: 1.625rem;
+    --nome: 1.25rem;     --nome-riga: 1.75rem;
+    --meta: 1.5rem;     --meta-riga: 1.875rem;
+    --h1: 2.25rem;       --h1-riga: 2.75rem;
+    --h2: 1.5rem;       --h2-riga: 2rem;
+    --voce: 1.0625rem;
+    --comando: 3.5rem;
+    --margine: 2rem;
+    --riga: 0.75rem;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--nebbia);
+  color: var(--inchiostro);
+  font: 400 var(--testo)/var(--testo-riga) 'Space Grotesk', system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+h1, h2, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+h1, h2 { font-weight: 700; letter-spacing: -0.03em; text-wrap: balance; overflow-wrap: anywhere; }
+h1 { font-size: var(--h1); line-height: var(--h1-riga); }
+h2 { font-size: var(--h2); line-height: var(--h2-riga); }
+svg { display: block; flex: none; }
+a { color: inherit; }
+[hidden] { display: none !important; }
+
+/* Fuoco: anello cobalto staccato sul chiaro, bianco sullo scuro. */
+:focus-visible { outline: 3px solid var(--cobalto); outline-offset: 2px; }
+.scuro :focus-visible { outline-color: var(--bianco); }
+
+.salta {
+  position: fixed; z-index: 20; top: 0.75rem; left: 0.75rem;
+  display: inline-flex; align-items: center; min-height: var(--tocco); padding: 0 1.25rem;
+  border-radius: var(--angolo); background: var(--bianco); color: var(--inchiostro); font-weight: 500;
+  transform: translateY(-5rem);
+}
+.salta:focus { transform: none; }
+
+/* ---------- Marchio ---------- */
+.marchio { display: flex; align-items: center; gap: 0.625rem; font-size: 1.625rem; line-height: 2.125rem; font-weight: 700; letter-spacing: -0.045em; }
+.marchio svg { width: 2.125rem; height: 2.125rem; }
+
+/* ---------- Menu ---------- */
+.menu { display: flex; flex-direction: column; background: var(--inchiostro); color: var(--bianco); }
+.menu:focus { outline: none; }
+#apri-menu { scroll-margin-top: 0.5rem; }
+
+.voce {
+  display: flex; align-items: center; gap: 0.75rem;
+  width: 100%; min-height: var(--tocco); padding: 0 0.75rem;
+  border: 0; border-radius: var(--angolo); background: none;
+  color: var(--su-scuro); font: 500 var(--voce)/1.5rem 'Space Grotesk', system-ui, sans-serif;
+  text-align: left; text-decoration: none; cursor: pointer;
+}
+.voce > svg { width: 1.375rem; height: 1.375rem; margin: 0 1px; }
+.voce span:last-child { max-width: 100%; overflow-wrap: anywhere; }
+@media (hover: hover) { .voce:hover { background: var(--velo-scuro); color: var(--bianco); } }
+.voce:active { background: var(--linea-scuro); color: var(--bianco); }
+.voce[aria-current='page'] { background: var(--cobalto); color: var(--bianco); }
+.voce-riquadro { padding: 0 0.6875rem; border: 1px solid var(--linea-scuro); color: var(--bianco); }
+/* Il quadratino colorato è il segno dei moduli: le pagine del negozio hanno l'icona a filo. */
+.segno { flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 7px; background: var(--modulo); color: var(--bianco); }
+.segno svg { width: 1rem; height: 1rem; }
+
+.menu-voci { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 0.5rem 2rem; scrollbar-width: thin; scrollbar-color: var(--linea-scuro) transparent; }
+.menu-voci ul, .menu-fondo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
+.menu-voci ul + ul { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--linea-scuro); }
+/* Se le voci non ci stanno tutte, l'ultima che si vede sfuma; in fondo allo scorrimento è solo lo spazio sotto l'ultima. */
+.menu-voci::after {
+  content: ''; display: block; position: sticky; bottom: 0; height: 1.5rem; pointer-events: none;
+  background: linear-gradient(rgb(14 27 61 / 0), var(--inchiostro));
+}
+.menu-fondo { border-top: 1px solid var(--linea-scuro); }
+
+/* ---------- Pagina ---------- */
+.pagina { padding: 1.75rem var(--margine) 2.5rem; container: pagina / inline-size; }
+.testata { margin-bottom: 1.25rem; }
+.testata p { color: var(--grigio); line-height: 1.5rem; }
+.scheda { background: var(--bianco); border-radius: var(--angolo-scheda); }
+.aiuto { color: var(--grigio); font-size: var(--piccolo); line-height: var(--piccolo-riga); text-wrap: pretty; }
+
+/* ---------- Pulsanti e campi ---------- */
+.pulsante {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.625rem;
+  min-width: 0; min-height: var(--comando); padding: 0.375rem 1.25rem;
+  border: 1px solid var(--bordo); border-radius: var(--angolo);
+  background: var(--bianco); color: var(--inchiostro);
+  font: inherit; font-weight: 500; text-align: center; overflow-wrap: anywhere; cursor: pointer;
+}
+.pulsante svg { width: 1.375rem; height: 1.375rem; }
+.principale { border-color: var(--cobalto); background: var(--cobalto); color: var(--bianco); }
+.toglie { color: var(--errore); }
+.pericolo { border-color: var(--errore); background: var(--errore); color: var(--bianco); }
+/* Con le dita lo stile del mouse resterebbe acceso dopo il tocco: vale solo dove c'è un puntatore vero. */
+@media (hover: hover) {
+  .pulsante:hover { border-color: var(--inchiostro); background: var(--nebbia); }
+  .principale:hover { border-color: var(--cobalto-scuro); background: var(--cobalto-scuro); }
+  .toglie:hover { border-color: var(--errore); background: var(--errore-tinta); }
+  .pericolo:hover { border-color: var(--errore-scuro); background: var(--errore-scuro); }
+}
+.pulsante:active { background: var(--linea); }
+.principale:active { border-color: var(--inchiostro); background: var(--inchiostro); }
+.toglie:active { border-color: var(--errore); background: var(--errore); color: var(--bianco); }
+.pericolo:active { border-color: var(--inchiostro); background: var(--inchiostro); }
+/* Un pulsante non ancora pronto ha l'aspetto di sempre. Durante una richiesta quello premuto tiene il suo colore e mostra
+   un segno che gira; gli altri dello stesso modulo si spengono. */
+.pulsante:disabled { cursor: default; }
+.pulsante[aria-busy='true']::before {
+  content: ''; flex: none; width: 1.25rem; height: 1.25rem; border: 3px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  animation: gira 0.9s linear infinite;
+}
+form:has([aria-busy='true']) .pulsante:not([aria-busy='true']) { border-color: var(--linea); background: var(--nebbia); color: var(--grigio); }
+@keyframes gira { to { transform: rotate(1turn); } }
+
+.campo { display: grid; gap: 0.375rem; min-width: 0; }
+.campo label { font-weight: 500; line-height: 1.625rem; }
+.campo input, .campo select {
+  width: 100%; min-width: 0; height: var(--comando); padding: 0 1rem;
+  border: 1px solid var(--bordo); border-radius: var(--angolo);
+  background-color: var(--bianco); color: var(--inchiostro); font: inherit;
+}
+.campo select {
+  appearance: none; padding-right: 2.75rem; text-overflow: ellipsis; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%230E1B3D' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 0.875rem center;
+}
+@media (hover: hover) { .campo input:hover, .campo select:hover { border-color: var(--inchiostro); } }
+.campo input:focus-visible, .campo select:focus-visible { outline-offset: 0; border-color: var(--cobalto); }
+.campo [aria-invalid='true'] { border-color: var(--errore); }
+
+.avviso { display: flex; gap: 0.75rem; padding: 0.875rem 1rem; border-radius: var(--angolo); font-weight: 500; }
+.avviso > svg { width: 1.375rem; height: 1.375rem; margin-top: 0.125rem; }
+.avviso > :not(svg) { min-width: 0; overflow-wrap: anywhere; }
+.avviso p, .avviso span { text-wrap: pretty; }
+.avviso a { display: inline-flex; align-items: center; min-height: var(--tocco); text-underline-offset: 0.25rem; }
+.avviso-errore { background: var(--errore-tinta); color: var(--errore); }
+.avviso-riuscito { background: var(--riuscito-tinta); color: var(--riuscito); }
+/* L'avviso sul pagamento sta in cima a tutte le pagine del negozio, prima del titolo. */
+.avviso-pagina { margin-bottom: 1.25rem; padding-bottom: 0.25rem; }
+
+/* ---------- Accedi ---------- */
+.accesso { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
+.accesso-marca { background: var(--inchiostro); color: var(--bianco); }
+.accesso-motto { font-size: 1.5rem; line-height: 1.875rem; font-weight: 700; letter-spacing: -0.03em; }
+.accesso-modulo { width: 100%; max-width: 31rem; }
+.accesso h1 { margin-bottom: 0.75rem; }
+.accesso form { display: grid; grid-template-columns: minmax(0, 1fr); }
+.accesso .campo + .campo { margin-top: 0.75rem; }
+.accesso-riga { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.5rem 0; }
+.spunta { display: inline-flex; align-items: center; gap: 0.75rem; min-width: 0; min-height: var(--tocco); cursor: pointer; }
+.spunta input {
+  appearance: none; flex: none; width: 1.5rem; height: 1.5rem; margin: 0; cursor: pointer;
+  border: 1px solid var(--bordo); border-radius: 7px; background: var(--bianco) center / 1.125rem no-repeat;
+}
+.spunta input:checked {
+  border-color: var(--cobalto); background-color: var(--cobalto);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+.collegamento { display: inline-flex; align-items: center; min-height: var(--tocco); border-radius: 8px; color: var(--cobalto); font-weight: 500; text-underline-offset: 0.25rem; overflow-wrap: anywhere; }
+.collegamento:active { color: var(--cobalto-scuro); }
+.accesso .pulsante + .pulsante { margin-top: 0.75rem; }
+.accesso form .aiuto { margin-top: 0.5rem; text-align: center; }
+.accesso .avviso { margin: 0 0 0.75rem; }
+.accesso-invito { width: 100%; max-width: 31rem; margin-top: 1rem; }
+
+/* ---------- Pagina iniziale del negozio ----------
+   Una scheda divisa in caselle da un filo, nell'ordine del menu. Il ruolo decide quante se ne vedono: le colonne si
+   adattano da una a sei, e i fili sono bordi veri, quindi non resta mai un riquadro grigio vuoto. */
+.destinazioni { overflow: hidden; display: grid; grid-template-columns: 1fr; }
+.destinazione {
+  position: relative; display: grid; align-items: center; column-gap: 1rem;
+  grid-template: 'icona nome freccia' auto '. testo testo' auto / 1.75rem minmax(0, 1fr) 1.375rem;
+  margin: -1px 0 0 -1px; padding: 0.375rem 1.125rem 1rem;
+  border: 1px solid var(--linea); border-width: 1px 0 0 1px;
+}
+.destinazione > svg:first-child { grid-area: icona; align-self: end; width: 1.75rem; height: 1.75rem; margin-bottom: 0.125rem; color: var(--cobalto); }
+/* il disegno della freccia occupa un terzo del suo riquadro: il margine lo porta sul bordo del contenuto */
+.destinazione > svg:last-child { grid-area: freccia; align-self: end; justify-self: end; width: 1.375rem; height: 1.375rem; margin: 0 -0.4375rem 0.3125rem 0; color: var(--bordo); }
+.destinazione a {
+  grid-area: nome; display: flex; align-items: end; min-height: var(--tocco); padding-bottom: 0.125rem;
+  min-width: 0; font-size: var(--meta); line-height: var(--meta-riga); font-weight: 700; letter-spacing: -0.02em; text-decoration: none;
+  overflow-wrap: anywhere;
+}
+/* tutta la casella si tocca, ma il nome del collegamento resta la sola parola */
+.destinazione a::after { content: ''; position: absolute; inset: 0; }
+.destinazione p { grid-area: testo; color: var(--grigio); text-wrap: pretty; }
+@media (hover: hover) {
+  .destinazione:hover { background: var(--cobalto-tinta); }
+  .destinazione:hover > svg:first-child { color: var(--cobalto-scuro); }
+  .destinazione:hover > svg:last-child { color: var(--inchiostro); }
+}
+.destinazione:active { background: var(--linea); }
+.destinazione a:focus-visible { outline: none; }
+.destinazione a:focus-visible::after { outline: 3px solid var(--cobalto); outline-offset: -7px; border-radius: 16px; }
+
+/* Il nome ha un'altezza fissa e l'avanzo va sotto la spiegazione: in una riga i nomi stanno sempre alla stessa quota. */
+@container pagina (min-width: 34.375rem) {
+  .destinazioni { grid-template-columns: repeat(auto-fit, minmax(max(15.625rem, 28.6%), 1fr)); }
+  .destinazione {
+    align-items: start; padding: 1.5rem 1.5rem 1.375rem;
+    grid-template: 'icona freccia' auto 'nome nome' auto 'testo testo' 1fr / minmax(0, 1fr) 1.375rem;
+  }
+  .destinazione > svg:first-child { align-self: start; width: 2rem; height: 2rem; margin: 0; }
+  .destinazione > svg:last-child { align-self: start; margin: 0.3125rem -0.4375rem 0 0; }
+  .destinazione a { align-self: start; min-height: 5.75rem; }
+}
+@container pagina (min-width: 62.5rem) {
+  .destinazione a { min-height: 4.75rem; }
+}
+
+/* ---------- Membri ---------- */
+.membri { container: membri / inline-size; padding: 0 1.25rem; }
+.membro { position: relative; padding: var(--riga) 0; }
+.membro + .membro { border-top: 1px solid var(--linea); }
+.membro-dati { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.875rem; }
+.membro-chi { grid-column: 1 / -1; min-width: 0; padding-right: 6.25rem; }
+.membro-nome { font-size: var(--nome); line-height: var(--nome-riga); font-weight: 700; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.membro-tu { color: var(--grigio); font-weight: 400; letter-spacing: 0; }
+.membro-email { color: var(--grigio); font-size: var(--piccolo); line-height: var(--piccolo-riga); overflow-wrap: anywhere; }
+.membro-ruolo { font-weight: 500; }
+/* Chi è attivo è il caso normale e non ha segni: un pallino verde accanto a una persona direbbe «è collegata adesso». */
+.membro-stato { color: var(--grigio); }
+.spento .membro-nome, .spento .membro-ruolo { color: var(--grigio); }
+.spento .membro-stato span { display: inline-block; margin: -1px 0; padding: 0 0.5rem; border: 1px solid var(--bordo); border-radius: 8px; }
+
+.membro summary {
+  position: absolute; top: var(--riga); right: 0; min-width: 5.75rem; min-height: var(--tocco); padding: 0 0.6875rem;
+  list-style: none; color: var(--inchiostro);
+}
+.membro summary::-webkit-details-marker { display: none; }
+.membro summary svg { display: none; width: 1.25rem; height: 1.25rem; margin-right: -0.25rem; }
+.membro details[open] summary svg { transform: rotate(180deg); }
+.membro details[open] .se-chiuso, .membro details:not([open]) .se-aperto { display: none; }
+
+.comandi { margin: 0.875rem 0 0.125rem; padding: 1rem; border-radius: var(--angolo); background: var(--nebbia); }
+.comandi form { display: grid; gap: 0.75rem; }
+.comandi form + form { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--linea); }
+/* La conferma prende il posto dei comandi, alta uguale: «Annulla» cade dove stava «Disattiva», così un secondo tocco
+   per sbaglio non disattiva nessuno. */
+.conferma { display: grid; align-content: space-between; gap: 1rem; min-height: calc(6.0625rem + 3 * var(--comando) + 0.75rem); }
+.conferma strong { font-weight: 700; }
+.conferma form { grid-template-columns: 1fr; gap: 0.75rem; }
+.membro .avviso { margin-top: 0.875rem; }
+.sotto-elenco { margin-top: 1rem; }
+
+.invito { margin-top: 1.75rem; }
+.invito .avviso { margin-top: 0.75rem; }
+.invito form { display: grid; gap: 1rem; margin-top: 0.75rem; }
+
+/* Telefono: accanto al pulsante stanno nome e ruolo, che sono corti; l'email passa sotto, a tutta larghezza. */
+@container membri (min-width: 17.5rem) and (max-width: 29.99875rem) {
+  .membro-chi { display: contents; }
+  .membro-nome { grid-column: 1 / -1; padding-right: 6.25rem; }
+  .membro-email { grid-column: 1 / -1; order: 1; }
+}
+/* Strettissimo: capita solo con il testo ingrandito. */
+@container membri (max-width: 13rem) {
+  .membro-dati { grid-template-columns: minmax(0, 1fr); }
+  .membro-chi { padding-right: 0; }
+  .membro-nome { padding-right: 6.25rem; min-height: var(--tocco); }
+}
+@container membri (min-width: 30rem) {
+  .membro-dati { grid-template-columns: minmax(0, 1fr) 8rem; grid-template-rows: var(--nome-riga) 1fr; padding-right: 9.75rem; }
+  .membro-chi { grid-column: 1; grid-row: 1 / 3; padding-right: 0; }
+  .membro-ruolo { align-self: end; }
+  .membro-stato { align-self: start; }
+  /* in colonna la parola parte dove parte «attivo», e il bordo sporge */
+  .spento .membro-stato span { margin-left: -0.5625rem; }
+  .membro summary { top: calc(var(--riga) + (var(--nome-riga) + var(--piccolo-riga) - var(--tocco)) / 2); width: 8.25rem; }
+  .membro summary svg { display: block; }
+  .comandi { padding: 1rem 1.25rem 1.25rem; }
+  .comandi form { grid-template-columns: 13.125rem auto; justify-content: start; align-items: end; }
+  .comandi form + form { justify-content: end; grid-template-columns: auto; }
+  .conferma { min-height: calc(6.3125rem + 2 * var(--comando)); }
+  .conferma form { grid-template-columns: repeat(2, minmax(9.375rem, auto)); justify-content: end; }
+}
+@container membri (min-width: 43.75rem) {
+  .membro-dati { grid-template-columns: minmax(0, 1fr) 8.625rem 8.625rem; grid-template-rows: auto; align-items: start; }
+  .membro-chi { grid-row: 1; }
+  .membro-ruolo, .membro-stato { align-self: start; margin-top: calc((var(--nome-riga) + var(--piccolo-riga) - var(--testo-riga)) / 2); }
+  .comandi { display: flex; align-items: end; justify-content: space-between; gap: 1.5rem; }
+  .comandi form + form { margin: 0; padding: 0; border: 0; }
+  .conferma { align-items: center; min-height: calc(4.25rem + var(--comando)); padding-block: 1rem; }
+}
+@container membri (min-width: 55rem) {
+  .membro-dati { grid-template-columns: minmax(0, 1.3fr) minmax(8.625rem, 1fr) minmax(8.625rem, 1fr); }
+}
+/* Invito: la spiegazione sta sempre subito sotto la scelta del ruolo, e non ne cambia mai la larghezza. */
+@container pagina (max-width: 34.37375rem) {
+  .invito .principale { order: 1; }
+  .invito .campo-ruolo-aiuto { margin-top: -0.5rem; }
+}
+@container pagina (min-width: 34.375rem) {
+  .membri { padding-inline: 1.5rem; }
+  .invito form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem 0.75rem; align-items: end; }
+  .invito .campo:first-child, .invito .campo-ruolo-aiuto { grid-column: 1 / -1; }
+  .invito .campo-ruolo-aiuto { margin-top: -0.5rem; }
+}
+@container pagina (min-width: 47.5rem) {
+  .invito form { grid-template-columns: minmax(0, 1fr) 12.375rem 13.125rem; gap: 0.375rem 0.75rem; }
+  .invito .campo:first-child { grid-column: auto; }
+  .invito .campo-ruolo-aiuto { grid-column: 2 / -1; margin-top: 0; }
+}
+
+/* ================= Colonna: tablet orizzontale e computer ================= */
+@media (min-width: 64em), (min-width: 56.25em) and (orientation: landscape) and (min-height: 35em) {
+  .barra, .menu-chiudi, .menu-velo { display: none; }
+  /* lo sfondo porta la colonna scura fino in fondo anche quando la pagina è più lunga dello schermo */
+  .con-menu {
+    display: grid; grid-template-columns: 16.5rem minmax(0, 1fr);
+    background-image: linear-gradient(to right, var(--inchiostro) 16.5rem, transparent 16.5rem);
+  }
+  .menu { position: sticky; top: 0; height: 100vh; height: 100dvh; padding-top: 1.75rem; }
+  .menu .marchio { padding: 0 1.75rem; }
+  .menu-voci { margin-top: 1.375rem; padding: 0.25rem 1rem 0; }
+  .menu-fondo { padding: 1rem; }
+
+  .accesso { align-content: stretch; grid-template-columns: 16.5rem minmax(0, 1fr); }
+  .accesso-marca { display: flex; flex-direction: column; justify-content: space-between; padding: 1.75rem 1.75rem 2rem; }
+  .accesso main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; justify-items: center; padding: 1.75rem 2rem; }
+  .accesso-modulo { padding: 1.5rem 2rem 1.75rem; }
+  .accesso-invito { padding: 0 2rem; }
+}
+/* Schermo largo ma basso: scorre tutto il menu, non solo la parte di mezzo. */
+@media (min-width: 64em) and (max-height: 34.99875em) {
+  .menu { overflow-y: auto; }
+  .menu-voci { flex: 1 0 auto; overflow: visible; }
+}
+@media (min-width: 80em) {
+  .pagina { max-width: 77.5rem; }
+}
+/* Con il mouse non c'è la tastiera sullo schermo: il modulo può stare al centro. */
+@media (min-width: 64em) and (pointer: fine) {
+  .accesso main { align-content: center; padding-bottom: 4.5rem; }
+}
+
+/* ================= Fascia: tablet verticale ================= */
+@media (min-width: 40em) and (max-width: 56.24875em) and (min-height: 35em),
+       (min-width: 56.25em) and (max-width: 63.99875em) and (orientation: portrait) {
+  :root { --margine: 1.75rem; --voce: 1rem; }
+  .barra, .menu-chiudi, .menu-velo { display: none; }
+  .con-menu {
+    display: grid; grid-template-columns: 8.5rem minmax(0, 1fr);
+    background-image: linear-gradient(to right, var(--inchiostro) 8.5rem, transparent 8.5rem);
+  }
+  .menu { position: sticky; top: 0; height: 100vh; height: 100dvh; padding-top: 1.75rem; }
+  .menu .marchio { flex-direction: column; gap: 0.375rem; font-size: 1.4375rem; line-height: 1.75rem; }
+  .menu .marchio svg { width: 2.625rem; height: 2.625rem; }
+  .menu-voci { margin-top: 1.25rem; padding: 0.25rem 0.375rem 0; }
+  .menu-fondo { padding: 0.75rem 0.375rem; }
+  .voce { flex-direction: column; justify-content: center; gap: 0.25rem; min-height: 4.125rem; padding: 0.375rem 0; line-height: 1.25rem; text-align: center; }
+  .voce > svg { width: 1.625rem; height: 1.625rem; }
+  .segno { width: 1.75rem; height: 1.75rem; border-radius: 8px; }
+  .segno svg { width: 1.125rem; height: 1.125rem; }
+
+  .accesso-marca { padding: 1.75rem; }
+  .accesso-motto { display: none; }
+  .accesso main { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; padding: 4.5rem 1.75rem; }
+  .accesso-modulo { padding: 2rem 2.25rem 2rem; }
+  .accesso-invito { padding: 0 2.25rem; }
+}
+
+/* ================= Barra: telefono ================= */
+@media (max-width: 39.99875em), (max-width: 63.99875em) and (max-height: 34.99875em) {
+  :root { --margine: 1rem; --h1: 1.75rem; --h1-riga: 2.25rem; }
+  /* la barra resta ferma in alto: quello che prende il fuoco si deve fermare sotto */
+  html { scroll-padding-top: 4.75rem; }
+  .pagina { padding: 1.25rem var(--margine) 2rem; }
+  .testata { margin-bottom: 1rem; }
+
+  .barra, .accesso-marca {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 4rem; padding: 0 1rem;
+  }
+  .barra { position: sticky; top: 0; z-index: 5; background: var(--inchiostro); color: var(--bianco); }
+  .barra .marchio, .accesso-marca .marchio, .menu .marchio { font-size: 1.5rem; }
+  .barra .marchio svg, .accesso-marca .marchio svg, .menu .marchio svg { width: 2rem; height: 2rem; }
+  .barra-menu, .menu-chiudi {
+    flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; width: 6.75rem; min-height: var(--tocco);
+    border: 1px solid var(--linea-scuro); border-radius: var(--angolo); color: var(--bianco); font-weight: 500; text-decoration: none;
+  }
+  .barra-menu:active, .menu-chiudi:active { background: var(--linea-scuro); }
+
+  .menu {
+    position: fixed; z-index: 10; inset: 0 auto 0 0; width: 100%; max-width: 39.9375rem;
+    visibility: hidden; transform: translateX(-100%);
+    transition: transform .2s ease-out, visibility 0s .2s;
+  }
+  .menu:target { visibility: visible; transform: none; transition: transform .2s ease-out; }
+  .menu .marchio { min-height: 4rem; padding-left: 1rem; }
+  .menu-chiudi { position: absolute; top: 0.5rem; right: 1rem; }
+  .menu-voci { padding: 0.5rem 0.5rem 0; }
+  .menu-fondo { grid-template-columns: 1fr 1fr; padding: 0.75rem 0.5rem 1rem; }
+  .menu-fondo .intera { grid-column: 1 / -1; }
+  .menu-velo { position: fixed; z-index: 9; inset: 0; background: rgb(14 27 61 / .5); display: none; }
+  .menu:target + .menu-velo { display: block; }
+  body:has(.menu:target) { overflow: hidden; }
+
+  .accesso-motto { display: none; }
+  .accesso main { padding: 1.25rem 1rem 2rem; }
+  .accesso-modulo { padding: 1.25rem 1.25rem 1.375rem; }
+  .accesso-invito { padding: 0 1.25rem; }
+}
+/* Telefono girato in orizzontale: il menu non copre tutto e scorre intero. */
+@media (min-width: 40em) and (max-width: 63.99875em) and (max-height: 34.99875em) {
+  .menu { width: 22.5rem; overflow-y: auto; }
+  .menu-voci { flex: 1 0 auto; overflow: visible; }
+  .accesso main { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; }
+}
+/* Telefoni stretti (320–374px) */
+@media (max-width: 23.43625em) {
+  .accesso-modulo, .accesso-invito { padding-inline: 1rem; }
+  .spunta { gap: 0.5rem; }
+}
+
+/* Telefono con il testo ingrandito: accanto a «Menu» resta il simbolo, e la parola la sente chi usa un lettore di schermo. */
+@media (max-width: 17.99875em) {
+  .barra .marchio span, .accesso-marca .marchio span, .menu .marchio span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+}
+
+/* Alto contrasto di Windows: i colori li sceglie il sistema, quindi lo stato non può stare solo nel fondo. */
+@media (forced-colors: active) {
+  .voce[aria-current='page'] { outline: 2px solid; outline-offset: -2px; }
+  .spunta input, .campo select { appearance: auto; background-image: none; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }

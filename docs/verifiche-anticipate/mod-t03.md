@@ -91,6 +91,8 @@ In ogni caso lo slug è scelto dal client. Va bene, perché `requireShopAccess(s
 
 **Esito.** Un layout non si riesegue nella navigazione (`docs/03-api-reference/03-file-conventions/layout.md` righe 154 e 240). Un menu filtrato nel layout si aggiorna solo se l'azione che attiva il modulo chiede un nuovo rendering: `refresh()` (solo nelle azioni), `revalidatePath`, un cookie cambiato o `redirect` (`server-actions.md` righe 43-48). Con la riscrittura del proxy, `revalidatePath` vuole il percorso **interno**, per esempio `revalidatePath('/x-gestione/[slug]', 'layout')` (`revalidatePath.md` righe 28-29 e 55-57). I `redirect` vanno sempre ai percorsi pubblici `/n/<slug>/…`, mai a `/x-gestione/…`, che il proxy rifiuta con 404.
 
+**Correzione (01/01/2027, `specs/11-grafica.md`).** Il solo `redirect` non basta. In due app di prova con la stessa versione di Next una volta il menu è rimasto quello di prima, l'altra si è aggiornato solo perché Next ha ripiegato su un caricamento intero. `refresh()` chiamato prima di `redirect()` lo ha aggiornato sempre: è quello che fa GRA-T02.
+
 **Per la specifica.** Nota per BIL-T06 (joo), che attiva i moduli: il ritorno da Stripe Checkout è una navigazione completa, quindi il menu si aggiorna da sé. Un'attivazione senza Checkout (prova o regalo dal pannello amministratore) avviene su un altro host, quindi non tocca il layout di chi la fa.
 
 ### 8. Il «modulo di prova» del test di MOD-003
