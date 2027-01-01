@@ -75,6 +75,8 @@ function appServerEnv(): Record<string, string> {
 
 export default defineConfig({
   testDir: 'tests/e2e',
+  // Il collaudo gira solo in produzione, con playwright.config.collaudo.ts (09, introduzione; COL-T01).
+  testIgnore: ['**/collaudo/**'],
   forbidOnly: !!process.env.CI,
   reporter: 'list',
   // next dev compila ogni percorso alla prima richiesta.
