@@ -33,6 +33,7 @@ ADM-T03|joo|
 OPS-T08|joo|OPS-T04
 ACC-T08|joo|
 OPS-T08b|joo|
+ADM-T08|joo|
 
 # --- yoo: server, DNS, HTTPS, backup, rilasci, monitoraggio, sicurezza, documenti, collaudo ---
 FON-T07a|yoo|
